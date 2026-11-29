@@ -105,6 +105,19 @@ def deduplicate_by_major(versions):
     return sorted(best.values(), key=lambda e: e['driver_version'])
 
 
+def find_driver_versions(gpu_repo, auth_file, kernel_version, architecture):
+    """List, filter, deduplicate driver tags and return driver version strings.
+
+    Convenience wrapper around list_gpu_driver_tags → filter_matching_tags →
+    deduplicate_by_major → extract driver_version.  Callers that need the
+    intermediate results (e.g. for logging) should use the individual functions.
+    """
+    tags = list_gpu_driver_tags(gpu_repo, auth_file)
+    matches = filter_matching_tags(tags, kernel_version, architecture)
+    deduplicated = deduplicate_by_major(matches)
+    return [entry['driver_version'] for entry in deduplicated]
+
+
 # ---------------------------------------------------------------------------
 # GitHub issue alerting — optional, skipped when no token is available.
 # ---------------------------------------------------------------------------
