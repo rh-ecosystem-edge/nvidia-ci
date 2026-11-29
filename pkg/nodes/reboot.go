@@ -126,11 +126,11 @@ func RebootNode(apiClient *clients.Settings, nodeName string) error {
 					podName, nodeName, lastPhase)
 			}
 
-			// The container ran. Distinguish a genuine command failure
-			// (exit code 1-127, e.g. permission denied) from a
-			// signal kill during graceful node shutdown (exit code >= 128,
-			// e.g. 137 = SIGKILL).
 			cs := p.Status.ContainerStatuses[0]
+
+			if cs.State.Terminated != nil && cs.State.Terminated.Reason == "OOMKilled" {
+				return fmt.Errorf("reboot pod %s on node %s was OOMKilled", podName, nodeName)
+			}
 
 			if cs.State.Terminated != nil &&
 				cs.State.Terminated.ExitCode > 0 && cs.State.Terminated.ExitCode < 128 {
@@ -138,10 +138,30 @@ func RebootNode(apiClient *clients.Settings, nodeName string) error {
 					nodeName, cs.State.Terminated.ExitCode)
 			}
 
-			glog.V(100).Infof("Reboot pod %s terminated after starting (phase=%s), "+
-				"reboot command was issued", podName, lastPhase)
+			// Graceful node shutdown (KEP-2000): kubelet sets the
+			// pod-level reason to "Shutdown" before terminating pods.
+			if p.Status.Reason == "Shutdown" {
+				glog.V(100).Infof("Reboot pod %s terminated during graceful node shutdown", podName)
 
-			return nil
+				return nil
+			}
+
+			// PodUnknown means the node is unreachable, which is
+			// consistent with a reboot already in progress.
+			if lastPhase == corev1.PodUnknown {
+				glog.V(100).Infof("Reboot pod %s: node %s unreachable (phase=Unknown), "+
+					"reboot likely in progress", podName, nodeName)
+
+				return nil
+			}
+
+			var exitCode int32
+			if cs.State.Terminated != nil {
+				exitCode = cs.State.Terminated.ExitCode
+			}
+
+			return fmt.Errorf("reboot pod %s on node %s terminated unexpectedly (phase=%s, exitCode=%d)",
+				podName, nodeName, lastPhase, exitCode)
 		case corev1.PodPending:
 			// continue polling
 		}
