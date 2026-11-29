@@ -19,9 +19,10 @@ from ocp_release import dtk_labels, release_info
 from gpu_drivers import (
     alert_driver_found,
     alert_missing_driver,
-    find_driver_versions,
+    find_gpu_driver_versions,
     gpu_driver_repo_for_rhel,
     rhel_major_from_kernel,
+    rhel_major_from_version,
 )
 
 
@@ -51,18 +52,19 @@ def check_ocp_version(ocp_minor, ocp_patch, architecture, auth_file):
         info = release_info(payload, architecture, auth_file)
         dtk = dtk_labels(info['toolkit'], architecture, auth_file)
 
-        if 'KERNEL_VERSION' not in dtk:
-            raise ValueError(f'DTK image missing KERNEL_VERSION label for OCP {ocp_minor}')
-        kernel_version = dtk['KERNEL_VERSION']
-        rhel_version = str(dtk.get('RHEL_VERSION', ''))
+        kernel_version = dtk.get('KERNEL_VERSION')
+        if not kernel_version:
+            raise ValueError(f'DTK metadata missing KERNEL_VERSION for OCP {ocp_minor}')
 
-        rhel_major = (rhel_version.split('.')[0] if rhel_version and '.' in rhel_version
-                      else None) or rhel_major_from_kernel(kernel_version)
+        rhel_version = str(dtk.get('RHEL_VERSION', ''))
+        rhel_major = rhel_major_from_version(rhel_version) or rhel_major_from_kernel(kernel_version)
         if not rhel_major:
-            raise ValueError(f'cannot determine RHEL major from kernel {kernel_version}')
+            raise ValueError(
+                f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
 
         gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
-        driver_versions = find_driver_versions(gpu_repo, auth_file, kernel_version, architecture)
+        driver_versions = find_gpu_driver_versions(
+            gpu_repo, auth_file, kernel_version, architecture)
 
         return dict(
             ocp_minor=ocp_minor,

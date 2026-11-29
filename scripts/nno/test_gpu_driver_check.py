@@ -31,14 +31,21 @@ GPU_TAGS_NO_MATCH = [
 ]
 
 
+def _driver_versions(tags, kernel, architecture):
+    """Compute expected driver versions from raw tags (test helper)."""
+    matches = gpu_drivers.filter_matching_tags(tags, kernel, architecture)
+    deduped = gpu_drivers.deduplicate_by_major(matches)
+    return [e['driver_version'] for e in deduped]
+
+
 class TestCheckGpuDriver(unittest.TestCase):
     """Test the check_gpu_driver function directly."""
 
     def test_returns_available_when_tags_match(self):
         """GPU drivers found → available=True with driver versions."""
-        def mock_list_tags(repo, auth):
-            return GPU_TAGS_MATCHING
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', side_effect=mock_list_tags):
+        def mock_find(repo, auth, kernel, arch):
+            return _driver_versions(GPU_TAGS_MATCHING, kernel, arch)
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', side_effect=mock_find):
             result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
         self.assertTrue(result['available'])
         self.assertIn('550.90.07', result['driver_versions'])
@@ -47,20 +54,20 @@ class TestCheckGpuDriver(unittest.TestCase):
 
     def test_returns_unavailable_when_no_match(self):
         """No matching GPU tags → available=False."""
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', return_value=GPU_TAGS_NO_MATCH):
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', return_value=[]):
             result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
         self.assertFalse(result['available'])
         self.assertEqual(result['driver_versions'], [])
 
     def test_returns_none_when_skopeo_missing(self):
         """FileNotFoundError (no skopeo) → available=None (skipped)."""
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', side_effect=FileNotFoundError('skopeo')):
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', side_effect=FileNotFoundError('skopeo')):
             result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
         self.assertIsNone(result['available'])
 
     def test_returns_unavailable_on_registry_error(self):
         """Registry/network error → available=False with error."""
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', side_effect=ValueError('registry error')):
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', side_effect=ValueError('registry error')):
             result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
         self.assertFalse(result['available'])
         self.assertIn('registry error', result.get('error', ''))
@@ -68,21 +75,20 @@ class TestCheckGpuDriver(unittest.TestCase):
     def test_uses_correct_rhel_repo(self):
         """RHEL major determines the registry repository."""
         queried = []
-        def capture(repo, auth):
+        def capture(repo, auth, kernel, arch):
             queried.append(repo)
             return []
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', side_effect=capture):
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', side_effect=capture):
             d.check_gpu_driver(KERNEL, '10', 'amd64', '/auth')
         self.assertEqual(queried, ['nvidia/gpu-driver-rhel10'])
 
     def test_uses_same_kernel_as_ofed(self):
         """GPU check uses the exact same kernel string passed to it."""
         seen_kernels = []
-        def capture(tags, kernel, arch):
+        def capture(repo, auth, kernel, arch):
             seen_kernels.append(kernel)
             return []
-        with patch.object(gpu_drivers, 'list_gpu_driver_tags', return_value=[]), \
-             patch.object(gpu_drivers, 'filter_matching_tags', side_effect=capture):
+        with patch.object(gpu_drivers, 'find_gpu_driver_versions', side_effect=capture):
             d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
         self.assertEqual(seen_kernels, [KERNEL])
 

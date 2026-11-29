@@ -49,16 +49,24 @@ def rhel_major_from_kernel(kernel_version):
     return match.group(1) if match else None
 
 
+def rhel_major_from_version(rhel_version):
+    """Extract the RHEL major version from a version string like '9.4' or '10.2'.
+
+    Returns the part before the first dot, or None if the string is empty
+    or does not contain a dot.
+    """
+    if rhel_version and '.' in rhel_version:
+        return rhel_version.split('.')[0]
+    return None
+
+
 def rhel_major_from_dtk(dtk_info):
     """Extract the RHEL major version from DTK metadata.
 
     RHEL_VERSION is e.g. '9.4' or '10.2'; returns the part before the dot.
     Returns None if the field is missing or empty.
     """
-    rhel_version = str(dtk_info.get('RHEL_VERSION', ''))
-    if rhel_version and '.' in rhel_version:
-        return rhel_version.split('.')[0]
-    return None
+    return rhel_major_from_version(str(dtk_info.get('RHEL_VERSION', '')))
 
 
 def list_gpu_driver_tags(repository, auth_file):
@@ -105,14 +113,14 @@ def deduplicate_by_major(versions):
     return sorted(best.values(), key=lambda e: e['driver_version'])
 
 
-def find_driver_versions(gpu_repo, auth_file, kernel_version, architecture):
-    """List, filter, deduplicate driver tags and return driver version strings.
+def find_gpu_driver_versions(repository, auth_file, kernel_version, architecture):
+    """List, filter, and deduplicate GPU driver versions in a single call.
 
-    Convenience wrapper around list_gpu_driver_tags → filter_matching_tags →
-    deduplicate_by_major → extract driver_version.  Callers that need the
-    intermediate results (e.g. for logging) should use the individual functions.
+    Fetches tags from the production registry, keeps only those matching the
+    given kernel and architecture, deduplicates by major version prefix, and
+    returns a sorted list of driver version strings.
     """
-    tags = list_gpu_driver_tags(gpu_repo, auth_file)
+    tags = list_gpu_driver_tags(repository, auth_file)
     matches = filter_matching_tags(tags, kernel_version, architecture)
     deduplicated = deduplicate_by_major(matches)
     return [entry['driver_version'] for entry in deduplicated]

@@ -29,12 +29,10 @@ from gpu_drivers import (
     PRODUCTION_REGISTRY,
     alert_driver_found,
     alert_missing_driver,
-    deduplicate_by_major,
-    filter_matching_tags,
+    find_gpu_driver_versions,
     gpu_driver_repo_for_rhel,
-    list_gpu_driver_tags,
-    rhel_major_from_dtk,
     rhel_major_from_kernel,
+    rhel_major_from_version,
 )
 
 
@@ -126,29 +124,29 @@ def main():
 
             info = release_info(release['payload'], args.architecture, args.registry_auth_file)
             dtk = dtk_labels(info['toolkit'], args.architecture, args.registry_auth_file)
-            kernel_version = dtk['KERNEL_VERSION']
+
+            kernel_version = dtk.get('KERNEL_VERSION')
+            if not kernel_version:
+                raise ValueError('DTK metadata missing KERNEL_VERSION')
+
             rhel_version = str(dtk.get('RHEL_VERSION', ''))
             result['kernel_version'] = kernel_version
             print(f'GPU preflight: DTK kernel={kernel_version} RHEL={rhel_version}')
 
-            rhel_major = rhel_major_from_dtk(dtk) or rhel_major_from_kernel(kernel_version)
+            rhel_major = rhel_major_from_version(rhel_version) or rhel_major_from_kernel(kernel_version)
             if not rhel_major:
                 raise ValueError(f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
 
             gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
 
-            print(f'GPU preflight: listing tags from {PRODUCTION_REGISTRY}/{gpu_repo}')
-            tags = list_gpu_driver_tags(gpu_repo, args.registry_auth_file)
-            print(f'GPU preflight: found {len(tags)} total tags')
+            print(f'GPU preflight: checking driver tags from {PRODUCTION_REGISTRY}/{gpu_repo}')
+            driver_versions = find_gpu_driver_versions(
+                gpu_repo, args.registry_auth_file, kernel_version, args.architecture)
 
-            matches = filter_matching_tags(tags, kernel_version, args.architecture)
-            deduplicated = deduplicate_by_major(matches)
-
-            if not deduplicated:
+            if not driver_versions:
                 result.update(outcome='no_work', reason='no_matching_driver_tags')
                 print(f'GPU preflight: no driver tags match kernel {kernel_version}')
             else:
-                driver_versions = [entry['driver_version'] for entry in deduplicated]
                 result.update(
                     outcome='selected',
                     reason='matching_drivers_found',

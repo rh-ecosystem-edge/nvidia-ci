@@ -67,6 +67,13 @@ SAMPLE_TAGS_RHEL10 = [
 ]
 
 
+def _driver_versions(tags, kernel, architecture):
+    """Compute expected driver versions from raw tags (test helper)."""
+    matches = gpu_drivers.filter_matching_tags(tags, kernel, architecture)
+    deduped = gpu_drivers.deduplicate_by_major(matches)
+    return [e['driver_version'] for e in deduped]
+
+
 class TagFilterTests(unittest.TestCase):
     """Test tag parsing and filtering."""
 
@@ -150,6 +157,18 @@ class RhelVersionTests(unittest.TestCase):
         dtk = {'RHEL_VERSION': '10.2', 'KERNEL_VERSION': '5.14.0-427.13.1.el9_4.x86_64'}
         self.assertEqual(gpu_drivers.rhel_major_from_dtk(dtk), '10')
 
+    def test_rhel_major_from_version_rhel9(self):
+        self.assertEqual(gpu_drivers.rhel_major_from_version('9.4'), '9')
+
+    def test_rhel_major_from_version_rhel10(self):
+        self.assertEqual(gpu_drivers.rhel_major_from_version('10.2'), '10')
+
+    def test_rhel_major_from_version_empty(self):
+        self.assertIsNone(gpu_drivers.rhel_major_from_version(''))
+
+    def test_rhel_major_from_version_no_dot(self):
+        self.assertIsNone(gpu_drivers.rhel_major_from_version('9'))
+
 
 class ReleaseStreamTests(unittest.TestCase):
     """Test OCP release stream querying."""
@@ -230,7 +249,7 @@ class DiscoveryIntegrationTests(unittest.TestCase):
 
     def run_discovery(self, ocp_version='4.18', latest_release=None,
                       release_info_mock=None, dtk_result=None,
-                      tags=None, extra_env=None):
+                      tags=None, extra_env=None, find_versions_mock=None):
         """Helper to run main() with controlled mocks.
 
         Collects all files before the temp directory is cleaned up and returns
@@ -251,11 +270,13 @@ class DiscoveryIntegrationTests(unittest.TestCase):
             if extra_env:
                 env.update(extra_env)
 
+            default_find = lambda repo, auth, kernel, arch: _driver_versions(
+                tags if tags is not None else SAMPLE_TAGS, kernel, arch)
             mocks = dict(
                 latest_accepted_release=lambda *args: latest_release,
                 release_info=release_info_mock or (lambda *args: RELEASE_INFO),
                 dtk_labels=lambda *args: dtk_result or DTK_INFO,
-                list_gpu_driver_tags=lambda repo, auth: tags if tags is not None else SAMPLE_TAGS,
+                find_gpu_driver_versions=find_versions_mock or default_find,
                 alert_missing_driver=lambda *args: None,
                 alert_driver_found=lambda *args: None,
             )
@@ -408,109 +429,52 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         """RHEL 10 kernel/DTK should query nvidia/gpu-driver-rhel10."""
         release = dict(version='4.22.5', payload='quay.io/release:4.22.5-x86_64')
         queried_repos = []
-        def capture_tags(repo, auth):
+        def capture_versions(repo, auth, kernel, arch):
             queried_repos.append(repo)
-            return SAMPLE_TAGS_RHEL10
+            return _driver_versions(SAMPLE_TAGS_RHEL10, kernel, arch)
         run = self.run_discovery(
+            ocp_version='4.22',
             latest_release=release,
             dtk_result=DTK_INFO_RHEL10,
-            tags=None,  # Unused when list_gpu_driver_tags is mocked below.
+            find_versions_mock=capture_versions,
         )
-        # Re-run with the repo capture mock.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out_dir = root / 'out'
-            shared_dir = root / 'shared'
-            auth_file = root / 'auth.json'
-            auth_file.write_text('{}')
-            argv = ['discover', '--ocp-version', '4.22',
-                    '--output-dir', str(out_dir), '--shared-dir', str(shared_dir),
-                    '--registry-auth-file', str(auth_file),
-                    '--release-stream-url', 'https://stream.example/tags']
-            mocks = dict(
-                latest_accepted_release=lambda *args: release,
-                release_info=lambda *args: RELEASE_INFO,
-                dtk_labels=lambda *args: DTK_INFO_RHEL10,
-                list_gpu_driver_tags=capture_tags,
-                alert_missing_driver=lambda *args: None,
-                alert_driver_found=lambda *args: None,
-            )
-            with patch('sys.argv', argv), patch.dict(os.environ, {'JOB_NAME': 'test', 'BUILD_ID': '1'}), \
-                    patch.dict(GLOBALS, **mocks):
-                exit_code = d.main()
-            self.assertEqual(exit_code, 0)
-            self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel10'])
-            result = json.loads((shared_dir / 'gpu-precompiled-discovery-result.json').read_text())
-            self.assertEqual(result['outcome'], 'selected')
-            self.assertIn('570.86.15', result['driver_versions'])
-            config = json.loads((shared_dir / 'gpu-precompiled-config.json').read_text())
-            self.assertEqual(config['driver_repository'], 'registry.redhat.io/nvidia/gpu-driver-rhel10')
+        self.assertEqual(run.exit_code, 0)
+        self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel10'])
+        self.assertEqual(run.result['outcome'], 'selected')
+        self.assertIn('570.86.15', run.result['driver_versions'])
+        self.assertEqual(run.config['driver_repository'], 'registry.redhat.io/nvidia/gpu-driver-rhel10')
 
     def test_rhel9_selects_gpu_driver_rhel9_repo(self):
         """RHEL 9 kernel/DTK should query nvidia/gpu-driver-rhel9."""
         release = dict(version='4.18.5', payload='quay.io/release:4.18.5-x86_64')
         queried_repos = []
-        def capture_tags(repo, auth):
+        def capture_versions(repo, auth, kernel, arch):
             queried_repos.append(repo)
-            return SAMPLE_TAGS
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out_dir = root / 'out'
-            shared_dir = root / 'shared'
-            auth_file = root / 'auth.json'
-            auth_file.write_text('{}')
-            argv = ['discover', '--ocp-version', '4.18',
-                    '--output-dir', str(out_dir), '--shared-dir', str(shared_dir),
-                    '--registry-auth-file', str(auth_file),
-                    '--release-stream-url', 'https://stream.example/tags']
-            mocks = dict(
-                latest_accepted_release=lambda *args: release,
-                release_info=lambda *args: RELEASE_INFO,
-                dtk_labels=lambda *args: DTK_INFO,
-                list_gpu_driver_tags=capture_tags,
-                alert_missing_driver=lambda *args: None,
-                alert_driver_found=lambda *args: None,
-            )
-            with patch('sys.argv', argv), patch.dict(os.environ, {'JOB_NAME': 'test', 'BUILD_ID': '1'}), \
-                    patch.dict(GLOBALS, **mocks):
-                exit_code = d.main()
-            self.assertEqual(exit_code, 0)
-            self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
-            config = json.loads((shared_dir / 'gpu-precompiled-config.json').read_text())
-            self.assertEqual(config['driver_repository'], 'registry.redhat.io/nvidia/gpu-driver-rhel9')
+            return _driver_versions(SAMPLE_TAGS, kernel, arch)
+        run = self.run_discovery(
+            latest_release=release,
+            find_versions_mock=capture_versions,
+        )
+        self.assertEqual(run.exit_code, 0)
+        self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
+        self.assertEqual(run.config['driver_repository'], 'registry.redhat.io/nvidia/gpu-driver-rhel9')
 
     def test_kernel_fallback_when_dtk_rhel_version_missing(self):
         """When DTK has no RHEL_VERSION, fall back to kernel .el<N> parsing."""
         release = dict(version='4.18.5', payload='quay.io/release:4.18.5-x86_64')
         dtk_no_rhel = dict(KERNEL_VERSION=KERNEL, RT_KERNEL_VERSION='')
         queried_repos = []
-        def capture_tags(repo, auth):
+        def capture_versions(repo, auth, kernel, arch):
             queried_repos.append(repo)
-            return SAMPLE_TAGS
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out_dir = root / 'out'
-            shared_dir = root / 'shared'
-            auth_file = root / 'auth.json'
-            auth_file.write_text('{}')
-            argv = ['discover', '--ocp-version', '4.18',
-                    '--output-dir', str(out_dir), '--shared-dir', str(shared_dir),
-                    '--registry-auth-file', str(auth_file),
-                    '--release-stream-url', 'https://stream.example/tags']
-            mocks = dict(
-                latest_accepted_release=lambda *args: release,
-                release_info=lambda *args: RELEASE_INFO,
-                dtk_labels=lambda *args: dtk_no_rhel,
-                list_gpu_driver_tags=capture_tags,
-                alert_missing_driver=lambda *args: None,
-                alert_driver_found=lambda *args: None,
-            )
-            with patch('sys.argv', argv), patch.dict(os.environ, {'JOB_NAME': 'test', 'BUILD_ID': '1'}), \
-                    patch.dict(GLOBALS, **mocks):
-                exit_code = d.main()
-            self.assertEqual(exit_code, 0)
-            # Kernel has .el9, so should select rhel9 repo.
-            self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
+            return _driver_versions(SAMPLE_TAGS, kernel, arch)
+        run = self.run_discovery(
+            latest_release=release,
+            dtk_result=dtk_no_rhel,
+            find_versions_mock=capture_versions,
+        )
+        self.assertEqual(run.exit_code, 0)
+        # Kernel has .el9, so should select rhel9 repo.
+        self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
 
 
 class ListGPUDriverTagsTests(unittest.TestCase):
@@ -554,6 +518,31 @@ class ListGPUDriverTagsTests(unittest.TestCase):
                           return_value=json.dumps({'Repository': 'x'})):
             tags = gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel9', '/path/to/auth')
         self.assertEqual(tags, [])
+
+
+class FindGPUDriverVersionsTests(unittest.TestCase):
+    """Test the combined find_gpu_driver_versions function."""
+
+    def test_returns_filtered_sorted_versions(self):
+        skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            versions = gpu_drivers.find_gpu_driver_versions(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth', KERNEL, 'amd64')
+        self.assertEqual(versions, ['550.90.07', '580.178.04'])
+
+    def test_returns_empty_list_for_no_matches(self):
+        skopeo_output = json.dumps({'Tags': ['latest', 'invalid']})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            versions = gpu_drivers.find_gpu_driver_versions(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth', KERNEL, 'amd64')
+        self.assertEqual(versions, [])
+
+    def test_rhel10_tags(self):
+        skopeo_output = json.dumps({'Tags': SAMPLE_TAGS_RHEL10})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            versions = gpu_drivers.find_gpu_driver_versions(
+                'nvidia/gpu-driver-rhel10', '/path/to/auth', KERNEL_RHEL10, 'amd64')
+        self.assertEqual(versions, ['570.86.15'])
 
 
 class DtkLabelsTests(unittest.TestCase):
