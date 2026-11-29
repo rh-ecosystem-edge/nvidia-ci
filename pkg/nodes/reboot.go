@@ -121,18 +121,27 @@ func RebootNode(apiClient *clients.Settings, nodeName string) error {
 
 			return nil
 		case corev1.PodFailed, corev1.PodUnknown:
-			if containerStarted(p) {
-				// The container ran, so the reboot command was issued.
-				// Failed/Unknown is expected when the kubelet kills pods
-				// during graceful node shutdown.
-				glog.V(100).Infof("Reboot pod %s terminated after starting (phase=%s), "+
-					"reboot command was issued", podName, lastPhase)
-
-				return nil
+			if !containerStarted(p) {
+				return fmt.Errorf("reboot pod %s on node %s failed before the container started (phase=%s)",
+					podName, nodeName, lastPhase)
 			}
 
-			return fmt.Errorf("reboot pod %s on node %s failed before the container started (phase=%s)",
-				podName, nodeName, lastPhase)
+			// The container ran. Distinguish a genuine command failure
+			// (exit code 1-127, e.g. permission denied) from a
+			// signal kill during graceful node shutdown (exit code >= 128,
+			// e.g. 137 = SIGKILL).
+			cs := p.Status.ContainerStatuses[0]
+
+			if cs.State.Terminated != nil &&
+				cs.State.Terminated.ExitCode > 0 && cs.State.Terminated.ExitCode < 128 {
+				return fmt.Errorf("reboot command failed on node %s (exit code %d)",
+					nodeName, cs.State.Terminated.ExitCode)
+			}
+
+			glog.V(100).Infof("Reboot pod %s terminated after starting (phase=%s), "+
+				"reboot command was issued", podName, lastPhase)
+
+			return nil
 		case corev1.PodPending:
 			// continue polling
 		}
