@@ -382,8 +382,10 @@ def check_gpu_driver(kernel_version, rhel_major, architecture, auth_file):
     _gpu = _get_gpu_drivers()
     gpu_repo = _gpu.gpu_driver_repo_for_rhel(rhel_major)
     try:
-        driver_versions = _gpu.find_gpu_driver_versions(
-            gpu_repo, str(auth_file), kernel_version, architecture)
+        _, drivers = _gpu.find_gpu_drivers(
+            gpu_repo, str(auth_file),
+            accept=lambda e: e['kernel'] == kernel_version and e['arch'] == architecture)
+        driver_versions = [e['driver_version'] for e in drivers]
         return dict(gpu_repo=gpu_repo, driver_versions=driver_versions, available=len(driver_versions) > 0)
     except FileNotFoundError:
         print('NNO GPU driver check: skopeo not available, skipping', file=sys.stderr)

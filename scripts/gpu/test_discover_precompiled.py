@@ -67,11 +67,33 @@ SAMPLE_TAGS_RHEL10 = [
 ]
 
 
-def _driver_versions(tags, kernel, architecture):
-    """Compute expected driver versions from raw tags (test helper)."""
-    matches = gpu_drivers.filter_matching_tags(tags, kernel, architecture)
-    deduped = gpu_drivers.deduplicate_by_major(matches)
-    return [e['driver_version'] for e in deduped]
+def _mock_find(raw_tags, capture_repos=None):
+    """Build a mock find_gpu_drivers that processes raw tags.
+
+    Replicates the parse → accept → deduplicate-by-major logic so that
+    integration tests can supply raw tag lists just like the old
+    list_gpu_driver_tags mock did.
+    """
+    def mock(repo, auth, *, accept=None):
+        if capture_repos is not None:
+            capture_repos.append(repo)
+        total = len(raw_tags)
+        best = {}
+        for tag in raw_tags:
+            m = gpu_drivers.GPU_TAG_RE.fullmatch(tag)
+            if not m:
+                continue
+            entry = dict(driver_version=m['driver_version'], tag=tag,
+                         kernel=m['kernel'], rhel=m['rhel'], arch=m['arch'])
+            if accept is not None and not accept(entry):
+                continue
+            v = entry['driver_version']
+            major = v.split('.')[0] if '.' in v else v
+            existing = best.get(major)
+            if existing is None or len(v) > len(existing['driver_version']):
+                best[major] = entry
+        return total, sorted(best.values(), key=lambda e: e['driver_version'])
+    return mock
 
 
 class TagFilterTests(unittest.TestCase):
@@ -90,36 +112,51 @@ class TagFilterTests(unittest.TestCase):
             self.assertIsNone(gpu_drivers.GPU_TAG_RE.fullmatch(tag), f'should not match: {tag}')
 
     def test_gpu_tag_regex_rejects_source_suffix_in_arch(self):
-        # Source tags have a valid structure but are filtered in filter_matching_tags.
-        # However the -source suffix is NOT in the arch group — verify regex doesn't match it.
+        # Source tags end with -source which is not a valid arch suffix —
+        # verify the regex rejects them so find_gpu_drivers skips them.
         source = '550.90.07-5.14.0-427.13.1.el9_4.x86_64-rhel9.4-amd64-source'
         self.assertIsNone(gpu_drivers.GPU_TAG_RE.fullmatch(source))
 
-    def test_filter_matching_tags_selects_kernel_and_arch(self):
-        matches = gpu_drivers.filter_matching_tags(SAMPLE_TAGS, KERNEL, 'amd64')
-        versions = [m['driver_version'] for m in matches]
-        # Should match 550.90.07, 550.54.14, 580.178.04, 580 (not source, not arm64, not different kernel)
-        self.assertEqual(set(versions), {'550.90.07', '550.54.14', '580.178.04', '580'})
+    def test_find_gpu_drivers_filters_by_kernel_and_arch(self):
+        skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth',
+                accept=lambda e: e['kernel'] == KERNEL and e['arch'] == 'amd64')
+        self.assertEqual(total, len(SAMPLE_TAGS))
+        versions = [d['driver_version'] for d in drivers]
+        # Deduplicates by major: 550.90.07 (longest in 550), 580.178.04 (longest in 580)
+        self.assertEqual(versions, ['550.90.07', '580.178.04'])
 
-    def test_filter_matching_tags_excludes_different_kernel(self):
-        matches = gpu_drivers.filter_matching_tags(SAMPLE_TAGS, '5.14.0-999.99.1.el9_4.x86_64', 'amd64')
-        self.assertEqual(matches, [])
+    def test_find_gpu_drivers_excludes_different_kernel(self):
+        skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth',
+                accept=lambda e: e['kernel'] == '5.14.0-999.99.1.el9_4.x86_64' and e['arch'] == 'amd64')
+        self.assertEqual(drivers, [])
 
-    def test_filter_matching_tags_excludes_different_arch(self):
-        # Only the arm64 tag matches this kernel
-        arm_matches = gpu_drivers.filter_matching_tags(SAMPLE_TAGS, KERNEL, 'arm64')
-        self.assertEqual(len(arm_matches), 1)
-        self.assertEqual(arm_matches[0]['architecture'], 'arm64')
+    def test_find_gpu_drivers_filters_by_arch(self):
+        skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth',
+                accept=lambda e: e['kernel'] == KERNEL and e['arch'] == 'arm64')
+        self.assertEqual(len(drivers), 1)
+        self.assertEqual(drivers[0]['arch'], 'arm64')
 
-    def test_deduplicate_by_major_keeps_longest(self):
-        entries = [
-            dict(driver_version='580.178.04', tag='t1', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
-            dict(driver_version='580', tag='t2', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
-            dict(driver_version='550.90.07', tag='t3', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
-            dict(driver_version='550.54.14', tag='t4', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
+    def test_find_gpu_drivers_dedup_keeps_longest(self):
+        tags = [
+            f'580.178.04-{KERNEL}-rhel9.4-amd64',
+            f'580-{KERNEL}-rhel9.4-amd64',
+            f'550.90.07-{KERNEL}-rhel9.4-amd64',
+            f'550.54.14-{KERNEL}-rhel9.4-amd64',
         ]
-        result = gpu_drivers.deduplicate_by_major(entries)
-        versions = [e['driver_version'] for e in result]
+        skopeo_output = json.dumps({'Tags': tags})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth')
+        versions = [d['driver_version'] for d in drivers]
         self.assertEqual(versions, ['550.90.07', '580.178.04'])
 
 
@@ -249,7 +286,7 @@ class DiscoveryIntegrationTests(unittest.TestCase):
 
     def run_discovery(self, ocp_version='4.18', latest_release=None,
                       release_info_mock=None, dtk_result=None,
-                      tags=None, extra_env=None, find_versions_mock=None):
+                      tags=None, extra_env=None, find_drivers_mock=None):
         """Helper to run main() with controlled mocks.
 
         Collects all files before the temp directory is cleaned up and returns
@@ -270,13 +307,12 @@ class DiscoveryIntegrationTests(unittest.TestCase):
             if extra_env:
                 env.update(extra_env)
 
-            default_find = lambda repo, auth, kernel, arch: _driver_versions(
-                tags if tags is not None else SAMPLE_TAGS, kernel, arch)
+            raw_tags = tags if tags is not None else SAMPLE_TAGS
             mocks = dict(
                 latest_accepted_release=lambda *args: latest_release,
                 release_info=release_info_mock or (lambda *args: RELEASE_INFO),
                 dtk_labels=lambda *args: dtk_result or DTK_INFO,
-                find_gpu_driver_versions=find_versions_mock or default_find,
+                find_gpu_drivers=find_drivers_mock or _mock_find(raw_tags),
                 alert_missing_driver=lambda *args: None,
                 alert_driver_found=lambda *args: None,
             )
@@ -406,15 +442,17 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         self.assertNotIn('my-secret-token', msg)
         self.assertIn('[redacted authorization]', msg)
 
-    def test_deduplicate_preserves_sorted_order(self):
+    def test_find_gpu_drivers_deduplicates_sorted(self):
         """When multiple versions share a major prefix, keep longest and sort ascending."""
-        entries = [
-            dict(driver_version='595.91.07', tag='t1', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
-            dict(driver_version='595', tag='t2', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
-            dict(driver_version='550.90.07', tag='t3', kernel=KERNEL, rhel='rhel9.4', architecture='amd64'),
+        dedup_tags = [
+            f'595.91.07-{KERNEL}-rhel9.4-amd64',
+            f'595-{KERNEL}-rhel9.4-amd64',
+            f'550.90.07-{KERNEL}-rhel9.4-amd64',
         ]
-        result = gpu_drivers.deduplicate_by_major(entries)
-        self.assertEqual([e['driver_version'] for e in result], ['550.90.07', '595.91.07'])
+        skopeo_output = json.dumps({'Tags': dedup_tags})
+        with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
+            _, drivers = gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
+        self.assertEqual([d['driver_version'] for d in drivers], ['550.90.07', '595.91.07'])
 
     def test_ocp_version_required(self):
         """Missing OCP version should cause an error."""
@@ -429,14 +467,11 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         """RHEL 10 kernel/DTK should query nvidia/gpu-driver-rhel10."""
         release = dict(version='4.22.5', payload='quay.io/release:4.22.5-x86_64')
         queried_repos = []
-        def capture_versions(repo, auth, kernel, arch):
-            queried_repos.append(repo)
-            return _driver_versions(SAMPLE_TAGS_RHEL10, kernel, arch)
         run = self.run_discovery(
             ocp_version='4.22',
             latest_release=release,
             dtk_result=DTK_INFO_RHEL10,
-            find_versions_mock=capture_versions,
+            find_drivers_mock=_mock_find(SAMPLE_TAGS_RHEL10, capture_repos=queried_repos),
         )
         self.assertEqual(run.exit_code, 0)
         self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel10'])
@@ -448,12 +483,9 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         """RHEL 9 kernel/DTK should query nvidia/gpu-driver-rhel9."""
         release = dict(version='4.18.5', payload='quay.io/release:4.18.5-x86_64')
         queried_repos = []
-        def capture_versions(repo, auth, kernel, arch):
-            queried_repos.append(repo)
-            return _driver_versions(SAMPLE_TAGS, kernel, arch)
         run = self.run_discovery(
             latest_release=release,
-            find_versions_mock=capture_versions,
+            find_drivers_mock=_mock_find(SAMPLE_TAGS, capture_repos=queried_repos),
         )
         self.assertEqual(run.exit_code, 0)
         self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
@@ -464,85 +496,85 @@ class DiscoveryIntegrationTests(unittest.TestCase):
         release = dict(version='4.18.5', payload='quay.io/release:4.18.5-x86_64')
         dtk_no_rhel = dict(KERNEL_VERSION=KERNEL, RT_KERNEL_VERSION='')
         queried_repos = []
-        def capture_versions(repo, auth, kernel, arch):
-            queried_repos.append(repo)
-            return _driver_versions(SAMPLE_TAGS, kernel, arch)
         run = self.run_discovery(
             latest_release=release,
             dtk_result=dtk_no_rhel,
-            find_versions_mock=capture_versions,
+            find_drivers_mock=_mock_find(SAMPLE_TAGS, capture_repos=queried_repos),
         )
         self.assertEqual(run.exit_code, 0)
         # Kernel has .el9, so should select rhel9 repo.
         self.assertEqual(queried_repos, ['nvidia/gpu-driver-rhel9'])
 
 
-class ListGPUDriverTagsTests(unittest.TestCase):
-    """Test skopeo tag listing."""
+class FindGpuDriversTests(unittest.TestCase):
+    """Test find_gpu_drivers skopeo integration and edge cases."""
 
-    def test_list_gpu_driver_tags_parses_skopeo_output(self):
+    def test_find_gpu_drivers_returns_total_count(self):
         skopeo_output = json.dumps({'Repository': 'registry.redhat.io/nvidia/gpu-driver-rhel9',
                                     'Tags': ['tag1', 'tag2', 'tag3']})
         with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
-            tags = gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel9', '/path/to/auth')
-        self.assertEqual(tags, ['tag1', 'tag2', 'tag3'])
+            total, drivers = gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
+        self.assertEqual(total, 3)
+        self.assertEqual(drivers, [])  # none match GPU_TAG_RE
 
-    def test_list_gpu_driver_tags_builds_correct_command(self):
+    def test_find_gpu_drivers_builds_correct_command(self):
         with patch.object(gpu_drivers, 'command',
                           return_value=json.dumps({'Tags': []})) as mock_cmd:
-            gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel9', '/path/to/auth')
+            gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
         mock_cmd.assert_called_once_with([
             'skopeo', 'list-tags',
             'docker://registry.redhat.io/nvidia/gpu-driver-rhel9',
             '--authfile', '/path/to/auth',
         ])
 
-    def test_list_gpu_driver_tags_builds_correct_command_rhel10(self):
+    def test_find_gpu_drivers_builds_correct_command_rhel10(self):
         with patch.object(gpu_drivers, 'command',
                           return_value=json.dumps({'Tags': []})) as mock_cmd:
-            gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel10', '/path/to/auth')
+            gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel10', '/path/to/auth')
         mock_cmd.assert_called_once_with([
             'skopeo', 'list-tags',
             'docker://registry.redhat.io/nvidia/gpu-driver-rhel10',
             '--authfile', '/path/to/auth',
         ])
 
-    def test_list_gpu_driver_tags_handles_empty_tags(self):
+    def test_find_gpu_drivers_handles_empty_tags(self):
         with patch.object(gpu_drivers, 'command',
                           return_value=json.dumps({'Tags': []})):
-            tags = gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel9', '/path/to/auth')
-        self.assertEqual(tags, [])
+            total, drivers = gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
+        self.assertEqual(total, 0)
+        self.assertEqual(drivers, [])
 
-    def test_list_gpu_driver_tags_handles_missing_tags_key(self):
+    def test_find_gpu_drivers_handles_missing_tags_key(self):
         with patch.object(gpu_drivers, 'command',
                           return_value=json.dumps({'Repository': 'x'})):
-            tags = gpu_drivers.list_gpu_driver_tags('nvidia/gpu-driver-rhel9', '/path/to/auth')
-        self.assertEqual(tags, [])
+            total, drivers = gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
+        self.assertEqual(total, 0)
+        self.assertEqual(drivers, [])
 
-
-class FindGPUDriverVersionsTests(unittest.TestCase):
-    """Test the combined find_gpu_driver_versions function."""
-
-    def test_returns_filtered_sorted_versions(self):
+    def test_find_gpu_drivers_returns_filtered_sorted(self):
         skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
         with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
-            versions = gpu_drivers.find_gpu_driver_versions(
-                'nvidia/gpu-driver-rhel9', '/path/to/auth', KERNEL, 'amd64')
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth',
+                accept=lambda e: e['kernel'] == KERNEL and e['arch'] == 'amd64')
+        versions = [d['driver_version'] for d in drivers]
         self.assertEqual(versions, ['550.90.07', '580.178.04'])
 
-    def test_returns_empty_list_for_no_matches(self):
+    def test_find_gpu_drivers_returns_empty_for_no_matches(self):
         skopeo_output = json.dumps({'Tags': ['latest', 'invalid']})
         with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
-            versions = gpu_drivers.find_gpu_driver_versions(
-                'nvidia/gpu-driver-rhel9', '/path/to/auth', KERNEL, 'amd64')
-        self.assertEqual(versions, [])
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel9', '/path/to/auth',
+                accept=lambda e: e['kernel'] == KERNEL and e['arch'] == 'amd64')
+        self.assertEqual(drivers, [])
 
-    def test_rhel10_tags(self):
+    def test_find_gpu_drivers_rhel10_tags(self):
         skopeo_output = json.dumps({'Tags': SAMPLE_TAGS_RHEL10})
         with patch.object(gpu_drivers, 'command', return_value=skopeo_output):
-            versions = gpu_drivers.find_gpu_driver_versions(
-                'nvidia/gpu-driver-rhel10', '/path/to/auth', KERNEL_RHEL10, 'amd64')
-        self.assertEqual(versions, ['570.86.15'])
+            total, drivers = gpu_drivers.find_gpu_drivers(
+                'nvidia/gpu-driver-rhel10', '/path/to/auth',
+                accept=lambda e: e['kernel'] == KERNEL_RHEL10 and e['arch'] == 'amd64')
+        self.assertEqual([d['driver_version'] for d in drivers], ['570.86.15'])
 
 
 class DtkLabelsTests(unittest.TestCase):

@@ -29,7 +29,7 @@ from gpu_drivers import (
     PRODUCTION_REGISTRY,
     alert_driver_found,
     alert_missing_driver,
-    find_gpu_driver_versions,
+    find_gpu_drivers,
     gpu_driver_repo_for_rhel,
     rhel_major_from_kernel,
     rhel_major_from_version,
@@ -140,8 +140,13 @@ def main():
             gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
 
             print(f'GPU preflight: checking driver tags from {PRODUCTION_REGISTRY}/{gpu_repo}')
-            driver_versions = find_gpu_driver_versions(
-                gpu_repo, args.registry_auth_file, kernel_version, args.architecture)
+            total, drivers = find_gpu_drivers(
+                gpu_repo, args.registry_auth_file,
+                accept=lambda e: e['kernel'] == kernel_version and e['arch'] == args.architecture)
+            print(f'GPU preflight: {total} total tags, {len(drivers)} matched')
+            for drv in drivers:
+                print(f'GPU preflight: found driver: {drv["driver_version"]} (tag: {drv["tag"]})')
+            driver_versions = [entry['driver_version'] for entry in drivers]
 
             if not driver_versions:
                 result.update(outcome='no_work', reason='no_matching_driver_tags')

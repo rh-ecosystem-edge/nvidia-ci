@@ -69,61 +69,51 @@ def rhel_major_from_dtk(dtk_info):
     return rhel_major_from_version(str(dtk_info.get('RHEL_VERSION', '')))
 
 
-def list_gpu_driver_tags(repository, auth_file):
-    """List tags from a production GPU driver repository using skopeo."""
+def find_gpu_drivers(repo, auth_file, *, accept=None):
+    """Fetch tags, parse, filter with accept predicate, deduplicate by major.
+
+    Single-pass pipeline: skopeo list-tags → parse each tag with GPU_TAG_RE →
+    apply *accept* predicate → keep the longest (most specific) driver version
+    per major prefix.
+
+    Args:
+        repo: GPU driver repository name (e.g. 'nvidia/gpu-driver-rhel9').
+        auth_file: path to a registry auth file for skopeo.
+        accept: optional callable(parsed_dict) -> bool.
+                parsed_dict has keys: driver_version, tag, kernel, rhel, arch.
+                When None, all parseable tags pass.
+
+    Returns:
+        (total_tag_count, list[dict]) — deduplicated entries sorted by version.
+    """
     output = command(['skopeo', 'list-tags',
-                      'docker://' + PRODUCTION_REGISTRY + '/' + repository,
+                      'docker://' + PRODUCTION_REGISTRY + '/' + repo,
                       '--authfile', str(auth_file)])
     data = json.loads(output)
-    return data.get('Tags', [])
+    tags = data.get('Tags', [])
+    total = len(tags)
 
-
-def filter_matching_tags(tags, kernel_version, architecture):
-    """Return driver versions whose tags match the given kernel and architecture."""
-    matches = []
-    seen = set()
+    best = {}
     for tag in tags:
         match = GPU_TAG_RE.fullmatch(tag)
         if not match:
             continue
-        if match['kernel'] != kernel_version:
+        entry = dict(
+            driver_version=match['driver_version'],
+            tag=tag,
+            kernel=match['kernel'],
+            rhel=match['rhel'],
+            arch=match['arch'],
+        )
+        if accept is not None and not accept(entry):
             continue
-        if match['arch'] != architecture:
-            continue
-        if tag.endswith('-source'):
-            continue
-        driver = match['driver_version']
-        if driver not in seen:
-            seen.add(driver)
-            matches.append(dict(driver_version=driver, tag=tag,
-                                kernel=match['kernel'], rhel=match['rhel'],
-                                architecture=match['arch']))
-    return matches
-
-
-def deduplicate_by_major(versions):
-    """Keep the longest (most specific) version per major prefix, sorted ascending."""
-    best = {}
-    for entry in versions:
         version = entry['driver_version']
         major = version.split('.')[0] if '.' in version else version
         existing = best.get(major)
         if existing is None or len(version) > len(existing['driver_version']):
             best[major] = entry
-    return sorted(best.values(), key=lambda e: e['driver_version'])
 
-
-def find_gpu_driver_versions(repository, auth_file, kernel_version, architecture):
-    """List, filter, and deduplicate GPU driver versions in a single call.
-
-    Fetches tags from the production registry, keeps only those matching the
-    given kernel and architecture, deduplicates by major version prefix, and
-    returns a sorted list of driver version strings.
-    """
-    tags = list_gpu_driver_tags(repository, auth_file)
-    matches = filter_matching_tags(tags, kernel_version, architecture)
-    deduplicated = deduplicate_by_major(matches)
-    return [entry['driver_version'] for entry in deduplicated]
+    return total, sorted(best.values(), key=lambda e: e['driver_version'])
 
 
 # ---------------------------------------------------------------------------

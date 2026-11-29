@@ -19,7 +19,7 @@ from ocp_release import dtk_labels, release_info
 from gpu_drivers import (
     alert_driver_found,
     alert_missing_driver,
-    find_gpu_driver_versions,
+    find_gpu_drivers,
     gpu_driver_repo_for_rhel,
     rhel_major_from_kernel,
     rhel_major_from_version,
@@ -63,8 +63,10 @@ def check_ocp_version(ocp_minor, ocp_patch, architecture, auth_file):
                 f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
 
         gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
-        driver_versions = find_gpu_driver_versions(
-            gpu_repo, auth_file, kernel_version, architecture)
+        _, matched = find_gpu_drivers(
+            gpu_repo, auth_file,
+            accept=lambda e: e['kernel'] == kernel_version and e['arch'] == architecture)
+        driver_versions = [d['driver_version'] for d in matched]
 
         return dict(
             ocp_minor=ocp_minor,
