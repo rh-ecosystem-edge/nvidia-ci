@@ -147,6 +147,75 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_rc_versions_included(self, mock_get, mock_settings):
+        """Test that RC versions in release data are included, not silently dropped."""
+        mock_settings.ignored_ocp_versions = ""
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.18.1', '4.18.2', '4.19.0-rc.0', '4.19.0-rc.1'],
+            '5-stable': ['5.0.0-rc.0', '5.0.0-rc.1', '5.0.0']}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        # RC versions should be included; 5.0.0 (release) is higher than 5.0.0-rc.*
+        expected = {
+            '4.18': '4.18.2',
+            '4.19': '4.19.0-rc.1',  # Only RCs exist for 4.19, highest RC kept
+            '5.0': '5.0.0',         # Final release is higher than RCs
+        }
+        self.assertEqual(result, expected)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_ignored_with_rc_versions(self, mock_get, mock_settings):
+        """Test that ignored specifiers work correctly when RC versions are present."""
+        mock_settings.ignored_ocp_versions = "<4.12"
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.10.1', '4.11.0-rc.0', '4.11.0', '4.12.3', '4.12.4-rc.0'],
+            '5-stable': []}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        # 4.10 and 4.11 are <4.12 so excluded; 4.12 stays with its RC and release versions
+        expected = {
+            '4.12': '4.12.4-rc.0',
+        }
+        self.assertEqual(result, expected)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_only_rc_for_minor(self, mock_get, mock_settings):
+        """Test that a minor version with only RC releases is still tracked."""
+        mock_settings.ignored_ocp_versions = ""
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.18.5'],
+            '5-stable': ['5.0.0-rc.0', '5.0.0-rc.2', '5.0.0-rc.1']}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        # 5.0 should still appear even though only RCs exist
+        expected = {
+            '4.18': '4.18.5',
+            '5.0': '5.0.0-rc.2',  # Highest RC
+        }
+        self.assertEqual(result, expected)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_empty_response(self, mock_get, mock_settings):
         """Test behavior when API returns an empty list of versions."""
         # Mock settings

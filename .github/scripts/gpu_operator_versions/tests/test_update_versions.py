@@ -296,6 +296,59 @@ class TestCreateTestsMatrix(unittest.TestCase):
         # 5.0 active with >=26.7: test only with 26.7
         self.assertEqual(tests, {('4.17', '26.3', None), ('5.0', '26.7', None)})
 
+    def test_prerelease_gpu_version_included_by_specifier(self):
+        """Pre-release GPU versions should be included when prereleases=True and they match."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": [">=26.3"]}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        # 26.7rc1 is a PEP 440 pre-release that satisfies >=26.3
+        tests = create_tests_matrix(
+            diff, ['5.0'], ['26.3', '26.7rc1'], support_matrix)
+        self.assertEqual(tests, {('5.0', '26.3', None), ('5.0', '26.7rc1', None)})
+
+    def test_prerelease_gpu_version_excluded_by_specifier(self):
+        """Pre-release GPU versions should be excluded when they don't match the specifier."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        # 26.7rc1 does NOT satisfy >=27.0
+        tests = create_tests_matrix(
+            diff, ['5.0'], ['26.3', '26.7rc1'], support_matrix)
+        self.assertEqual(tests, set())
+
+    def test_gpu_change_prerelease_respects_constraint(self):
+        """GPU operator pre-release change should respect per-OCP specifiers."""
+        diff = {'gpu-operator': {'26.7rc1': '26.7.0rc1'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        # 26.7rc1 satisfies >=26.7 with prereleases=True (it's a prerelease of 26.7)
+        # Note: PEP 440 treats 26.7rc1 < 26.7, so >=26.7 does NOT include 26.7rc1
+        tests = create_tests_matrix(
+            diff, ['4.20', '5.0'], ['26.3', '26.7rc1'], support_matrix)
+        # 26.7rc1 < 26.7 in PEP 440, so it should NOT satisfy >=26.7 on 5.0
+        # But it should still test on 4.20 (no specifier constraint)
+        self.assertEqual(tests, {('4.20', '26.7rc1', None)})
+
+    def test_gpu_change_prerelease_no_constraint(self):
+        """GPU operator pre-release change with no constraint should test on all active OCP."""
+        diff = {'gpu-operator': {'26.7rc1': '26.7.0rc1'}}
+        tests = create_tests_matrix(
+            diff, ['4.20', '5.0'], ['26.3', '26.7rc1'], default_support_matrix)
+        # Both OCP versions are active with no constraints
+        self.assertEqual(tests, {('4.20', '26.7rc1', None), ('5.0', '26.7rc1', None)})
+
     def test_no_changes(self):
         diff = {}
         tests = create_tests_matrix(
