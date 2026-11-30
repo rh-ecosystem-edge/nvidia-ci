@@ -320,6 +320,11 @@ class TestVersionConstraint(unittest.TestCase):
     def test_is_version_constraint_compound(self):
         self.assertTrue(is_version_constraint(">=26.7,!=27.0"))
 
+    def test_is_version_constraint_whitespace_padded(self):
+        self.assertTrue(is_version_constraint(" >=26.7"))
+        self.assertTrue(is_version_constraint("  >=26.7"))
+        self.assertTrue(is_version_constraint(" >=26.7 "))
+
     def test_is_version_constraint_false(self):
         self.assertFalse(is_version_constraint("26.7"))
         self.assertFalse(is_version_constraint(["26.7"]))

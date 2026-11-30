@@ -94,7 +94,8 @@ def is_version_constraint(value: any) -> bool:
         SpecifierSet(value)
         # A bare version like "26.7" is a valid (empty) SpecifierSet,
         # so require at least one operator character
-        return bool(value) and value[0] in ('>', '<', '=', '!', '~')
+        stripped = value.strip()
+        return bool(stripped) and stripped[0] in ('>', '<', '=', '!', '~')
     except InvalidSpecifier:
         return False
 
