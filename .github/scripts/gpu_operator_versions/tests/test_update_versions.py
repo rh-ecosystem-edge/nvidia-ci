@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import requests
 
+from packaging.specifiers import InvalidSpecifier
+
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
     create_tests_commands,
@@ -19,7 +21,6 @@ from gpu_operator_versions.update_versions import (
     is_version_constraint,
     main,
     normalize_gpu_operator_versions,
-    validate_gpu_operator_config,
 )
 
 base_versions = {
@@ -371,60 +372,11 @@ class TestVersionConstraint(unittest.TestCase):
             ["25.3", "26.3"])
 
 
-class TestValidateGpuOperatorConfig(unittest.TestCase):
-    """Tests for validate_gpu_operator_config."""
-
-    def test_none_value_passes(self):
-        """None value should not raise."""
-        validate_gpu_operator_config("4.20", "active", None)
-
-    def test_valid_constraint_on_active_passes(self):
-        """A valid constraint on an active OCP version should not raise."""
-        validate_gpu_operator_config("5.0", "active", ">=26.7")
-
-    def test_valid_compound_constraint_on_active_passes(self):
-        """A valid compound constraint on an active OCP version should not raise."""
-        validate_gpu_operator_config("5.0", "active", ">=26.7,!=27.0")
-
-    def test_valid_version_string_passes(self):
-        """A valid bare version string should not raise."""
-        validate_gpu_operator_config("4.17", "maintenance", "26.7")
-
-    def test_valid_list_passes(self):
-        """A valid list of versions should not raise."""
-        validate_gpu_operator_config("4.17", "maintenance", ["26.3", "26.7"])
-
-    def test_invalid_constraint_on_active_raises(self):
-        """An invalid constraint string on an active OCP version should raise ValueError."""
-        with self.assertRaises(ValueError) as ctx:
-            validate_gpu_operator_config("5.0", "active", "=>26.7")
-        self.assertIn("5.0", str(ctx.exception))
-        self.assertIn("=>26.7", str(ctx.exception))
-
-    def test_constraint_on_maintenance_raises(self):
-        """A constraint string on a maintenance OCP version should raise ValueError."""
-        with self.assertRaises(ValueError) as ctx:
-            validate_gpu_operator_config("4.17", "maintenance", ">=26.7")
-        self.assertIn("4.17", str(ctx.exception))
-        self.assertIn(">=26.7", str(ctx.exception))
-
-    def test_invalid_list_entry_raises(self):
-        """A list with an invalid version string should raise ValueError."""
-        with self.assertRaises(ValueError) as ctx:
-            validate_gpu_operator_config("4.17", "maintenance", ["26.3", "bad"])
-        self.assertIn("4.17", str(ctx.exception))
-
-    def test_nonsense_string_raises(self):
-        """A nonsense string should raise ValueError."""
-        with self.assertRaises(ValueError):
-            validate_gpu_operator_config("4.20", "active", "not-a-version")
-
-
 class TestSelectionPathValidation(unittest.TestCase):
     """Tests that validation is enforced in the selection code paths."""
 
     def test_ocp_change_with_invalid_constraint_raises(self):
-        """OCP version change with invalid constraint should raise ValueError."""
+        """OCP version change with invalid constraint should raise InvalidSpecifier."""
         diff = {'ocp': {'5.0': '5.0.2'}}
         support_matrix = {
             "openshift_support": {
@@ -432,11 +384,11 @@ class TestSelectionPathValidation(unittest.TestCase):
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
-        with self.assertRaises(ValueError):
+        with self.assertRaises(InvalidSpecifier):
             create_tests_matrix(diff, ['5.0'], ['26.3', '26.7'], support_matrix)
 
     def test_gpu_change_with_invalid_constraint_raises(self):
-        """GPU operator change with invalid constraint on OCP should raise ValueError."""
+        """GPU operator change with invalid constraint on OCP should raise InvalidSpecifier."""
         diff = {'gpu-operator': {'26.7': '26.7.2'}}
         support_matrix = {
             "openshift_support": {
@@ -444,7 +396,7 @@ class TestSelectionPathValidation(unittest.TestCase):
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
-        with self.assertRaises(ValueError):
+        with self.assertRaises(InvalidSpecifier):
             create_tests_matrix(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
 
     def test_ocp_change_maintenance_with_constraint_raises(self):
@@ -506,22 +458,6 @@ class TestNormalizeGpuOperatorVersions(unittest.TestCase):
         self.assertEqual(
             normalize_gpu_operator_versions(["26.3", "26.7"]),
             ["26.3", "26.7"])
-
-    def test_invalid_string_raises_valueerror(self):
-        with self.assertRaises(ValueError):
-            normalize_gpu_operator_versions("not-a-version")
-
-    def test_invalid_string_typo_raises_valueerror(self):
-        with self.assertRaises(ValueError):
-            normalize_gpu_operator_versions("26.3.x")
-
-    def test_invalid_list_entry_raises_valueerror(self):
-        with self.assertRaises(ValueError):
-            normalize_gpu_operator_versions(["26.3", "bad"])
-
-    def test_invalid_set_entry_raises_valueerror(self):
-        with self.assertRaises(ValueError):
-            normalize_gpu_operator_versions({"26.3", "bad"})
 
     def test_valid_set_returns_list(self):
         result = normalize_gpu_operator_versions({"26.3"})

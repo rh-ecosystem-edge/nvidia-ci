@@ -1,6 +1,6 @@
 import json
 
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from common.utils import logger
@@ -54,46 +54,22 @@ def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
 def normalize_gpu_operator_versions(value: any) -> list | str:
     """Normalize gpu_operator_versions value to a list of version strings or a constraint string.
 
-    For list or scalar values, returns a list of validated PEP 440 version strings.
+    For list or scalar values, returns a list of version strings.
     Constraint strings (e.g., '>=26.7') are returned as-is for the caller to handle
     via filter_gpu_versions_by_constraint.
 
-    Raises:
-        ValueError: If a string is not a valid PEP 440 version or constraint,
-                    or if a list contains invalid version strings.
+    Version strings are not validated here — the packaging library will raise
+    InvalidVersion or InvalidSpecifier when values are actually used.
     """
     if value is None:
         return []
     if isinstance(value, str):
         if is_version_constraint(value):
             return value
-        try:
-            Version(value)
-        except Exception:
-            raise ValueError(
-                f'Invalid gpu_operator_versions value "{value}": '
-                f'not a valid PEP 440 version or constraint'
-            )
         return [value]
     if isinstance(value, list):
-        for item in value:
-            try:
-                Version(item)
-            except Exception:
-                raise ValueError(
-                    f'Invalid gpu_operator_versions entry "{item}": '
-                    f'not a valid PEP 440 version string'
-                )
         return value
     if isinstance(value, set):
-        for item in value:
-            try:
-                Version(item)
-            except Exception:
-                raise ValueError(
-                    f'Invalid gpu_operator_versions entry "{item}": '
-                    f'not a valid PEP 440 version string'
-                )
         return list(value)
     return []
 
@@ -116,63 +92,16 @@ def filter_gpu_versions_by_constraint(gpu_versions: list, constraint: str) -> li
 
 
 def is_version_constraint(value: any) -> bool:
-    """Check if a gpu_operator_versions value is a PEP 440 version specifier string."""
+    """Check if a gpu_operator_versions value is a version specifier string.
+
+    Checks whether the string starts with an operator character.
+    No validation here — SpecifierSet() will raise InvalidSpecifier
+    at point of use if the syntax is invalid.
+    """
     if not isinstance(value, str):
         return False
-    try:
-        SpecifierSet(value)
-        # SpecifierSet() validates the syntax; a bare version like "26.7"
-        # raises InvalidSpecifier and falls through to return False.
-        # The operator check is an additional guard to distinguish constraint
-        # strings (starting with >, <, =, !, ~) from other inputs.
-        stripped = value.strip()
-        return bool(stripped) and stripped[0] in ('>', '<', '=', '!', '~')
-    except InvalidSpecifier:
-        return False
-
-
-def validate_gpu_operator_config(ocp_version: str, status: str, value: any):
-    """Validate gpu_operator_versions config for an OCP version.
-
-    Checks that the value is well-formed and compatible with the OCP version's
-    support status. String values must be a valid PEP 440 version or constraint.
-    Maintenance OCP versions cannot use constraint strings.
-
-    Args:
-        ocp_version: The OCP version being validated.
-        status: The OCP version's support status ('active' or 'maintenance').
-        value: The gpu_operator_versions config value.
-
-    Raises:
-        ValueError: If the value is invalid or incompatible with the status.
-    """
-    if value is None:
-        return
-    if isinstance(value, str):
-        if is_version_constraint(value):
-            if status == STATUS_MAINTENANCE:
-                raise ValueError(
-                    f'Maintenance OCP version {ocp_version} uses a constraint '
-                    f'"{value}" — use a list of pinned versions instead'
-                )
-            return
-        try:
-            Version(value)
-        except Exception:
-            raise ValueError(
-                f'OCP version {ocp_version} has invalid gpu_operator_versions '
-                f'value "{value}": not a valid PEP 440 version or constraint'
-            )
-        return
-    if isinstance(value, list):
-        for item in value:
-            try:
-                Version(str(item))
-            except Exception:
-                raise ValueError(
-                    f'OCP version {ocp_version} has invalid gpu_operator_versions '
-                    f'entry "{item}": not a valid PEP 440 version string'
-                )
+    stripped = value.strip()
+    return bool(stripped) and stripped[0] in ('>', '<', '=', '!', '~')
 
 
 def get_active_ocp_versions(ocp_releases: list, support_matrix: dict) -> list:
@@ -216,9 +145,12 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
         gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
         status = ocp_config.get(CONFIG_STATUS)
 
-        validate_gpu_operator_config(ocp_version, status, gpu_versions_config)
-
         if status == STATUS_MAINTENANCE:
+            if is_version_constraint(gpu_versions_config):
+                raise ValueError(
+                    f'Maintenance OCP version {ocp_version} uses a constraint '
+                    f'"{gpu_versions_config}" — use a list of pinned versions instead'
+                )
             # Maintenance versions: test only with explicitly listed GPU operators
             pinned_gpus = normalize_gpu_operator_versions(gpu_versions_config)
             for pinned_gpu in pinned_gpus:
@@ -277,9 +209,6 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
             # Check if GPU version satisfies version constraint for this OCP version
             ocp_config = get_ocp_support_config(ocp_version, support_matrix)
             gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
-
-            validate_gpu_operator_config(
-                ocp_version, ocp_config.get(CONFIG_STATUS), gpu_versions_config)
 
             if is_version_constraint(gpu_versions_config):
                 allowed = filter_gpu_versions_by_constraint(
