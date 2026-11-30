@@ -43,6 +43,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/dcgm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -235,7 +236,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
 			// if any of the following labels are present, the operator should be kept
-			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing"}
+			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "dcgm-monitoring"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
@@ -1636,8 +1637,114 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanup := cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck)
 			mig.TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig, burn, BurnImageName, WorkerNodeSelector, cleanup)
 		})
+
+		It("Validate DCGM metrics via OpenShift Monitoring", Label("dcgm-monitoring"), func() {
+			if !mig.IsLabelInFilter("dcgm-monitoring") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'dcgm-monitoring' label not present in ginkgo label filter")
+				Skip("Test skipped: 'dcgm-monitoring' label not present in ginkgo label filter")
+			}
+
+			startDCGMGPUBurn()
+			defer stopDCGMGPUBurn()
+			dcgm.TestDCGMMetrics(isDCGMGPUBurnRunning)
+		})
 	})
 })
+
+// ensureDCGMGPUBurnNamespace creates the gpu-burn namespace (with monitoring/PSA
+// labels) and entrypoint ConfigMap if they are not already present.
+func ensureDCGMGPUBurnNamespace() {
+	By("Ensure GPU Burn namespace and ConfigMap exist for DCGM metrics test")
+	gpuBurnNsBuilder := namespace.NewBuilder(inittools.APIClient, burn.Namespace)
+	if !gpuBurnNsBuilder.Exists() {
+		createdNs, err := gpuBurnNsBuilder.Create()
+		Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn namespace %q: %v", burn.Namespace, err)
+		labeledNs := createdNs.WithMultipleLabels(commonNamespaceLabels)
+		_, err = labeledNs.Update()
+		Expect(err).ToNot(HaveOccurred(), "error labeling gpu-burn namespace %q: %v", burn.Namespace, err)
+	}
+
+	_, err := gpuburn.CreateGPUBurnConfigMap(inittools.APIClient, burn.ConfigMapName,
+		burn.Namespace, mig.ReadBurnTime())
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn ConfigMap: %v", err)
+}
+
+// startDCGMGPUBurn creates a gpu-burn pod the same way as the nvidia-ci:gpu path
+// and waits until it is Running.
+func startDCGMGPUBurn() {
+	By("Start gpu-burn for DCGM metrics test")
+	ensureDCGMGPUBurnNamespace()
+	stopDCGMGPUBurn()
+
+	if clusterArchitecture == UndefinedValue || clusterArchitecture == "" {
+		clusterArch, err := get.GetClusterArchitecture(inittools.APIClient, WorkerNodeSelector)
+		Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture: %v", err)
+		clusterArchitecture = clusterArch
+	}
+	if gpuCount <= 0 {
+		gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
+	}
+	Expect(gpuCount).To(BeNumerically(">", 0), "expected at least one GPU for gpu-burn")
+
+	image := BurnImageName[clusterArchitecture]
+	Expect(image).ToNot(BeEmpty(), "no gpu-burn image for architecture %q", clusterArchitecture)
+	glog.V(gpuparams.GpuLogLevel).Infof(
+		"DCGM gpu-burn image=%s namespace=%s gpus=%d duration=%ds",
+		image, burn.Namespace, gpuCount, mig.ReadBurnTime())
+
+	gpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
+		image, "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)
+	Expect(err).ToNot(HaveOccurred(), "error building gpu-burn pod: %v", err)
+
+	_, err = inittools.APIClient.Pods(gpuBurnPod.Namespace).Create(context.TODO(), gpuBurnPod, metav1.CreateOptions{})
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod: %v", err)
+
+	gpuPodName, err := get.GetFirstPodNameWithLabel(inittools.APIClient, burn.Namespace, burn.PodLabel)
+	Expect(err).ToNot(HaveOccurred(), "error finding gpu-burn pod: %v", err)
+
+	gpuPodPulled, err := pod.Pull(inittools.APIClient, gpuPodName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod: %v", err)
+
+	err = gpuPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod was not scheduled: %v", err)
+
+	err = gpuPodPulled.WaitUntilRunningOrSucceeded(nvidiagpu.BurnPodRunningTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod did not reach Running/Succeeded: %v", err)
+	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod %s is Running/Succeeded", gpuPodName)
+}
+
+// isDCGMGPUBurnRunning reports whether the DCGM gpu-burn pod is still in Running phase.
+func isDCGMGPUBurnRunning() bool {
+	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
+	if err != nil || existing == nil || existing.Object == nil {
+		return false
+	}
+	phase := existing.Object.Status.Phase
+	glog.V(gpuparams.Gpu100LogLevel).Infof("gpu-burn pod phase=%s", phase)
+	return phase == corev1.PodRunning
+}
+
+// stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.
+func stopDCGMGPUBurn() {
+	By("Stop/delete gpu-burn pod for DCGM metrics test")
+	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
+	if err != nil || existing == nil {
+		named, nameErr := get.GetFirstPodNameWithLabel(inittools.APIClient, burn.Namespace, burn.PodLabel)
+		if nameErr != nil || named == "" {
+			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+			return
+		}
+		existing, err = pod.Pull(inittools.APIClient, named, burn.Namespace)
+		if err != nil || existing == nil {
+			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+			return
+		}
+	}
+
+	_, err = existing.DeleteAndWait(2 * time.Minute)
+	Expect(err).ToNot(HaveOccurred(), "error deleting gpu-burn pod: %v", err)
+	glog.V(gpuparams.GpuLogLevel).Infof("Deleted gpu-burn pod %s", existing.Definition.Name)
+}
 
 // cleanupGPUOperatorResources performs cleanup of GPU Operator resources
 // It checks if cleanup should run based on cleanupAfterTest and cleanup label
