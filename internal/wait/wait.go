@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -15,6 +16,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,37 +30,254 @@ import (
 const (
 	stateReady    = "ready"
 	stateNotReady = "notReady"
+
+	// confirmationDuration is the period the ClusterPolicy must stay "ready" before
+	// ClusterPolicyReady returns success. This catches transient ready states where the
+	// ClusterPolicy briefly reports "ready" (e.g. when the driver finishes DTK build)
+	// but the device plugin hasn't started yet.
+	confirmationDuration = 30 * time.Second
+
+	// confirmationPollInterval is how frequently we re-check the ClusterPolicy during
+	// the confirmation period.
+	confirmationPollInterval = 10 * time.Second
 )
 
-// ClusterPolicyReady Waits until clusterPolicy is Ready.
+// ClusterPolicyReady waits until the ClusterPolicy reaches and sustains the "ready" state.
+//
+// When the ClusterPolicy first reports state == "ready", the function enters a confirmation
+// period (30s) during which it re-checks every 10s. Only if the ClusterPolicy remains
+// "ready" throughout the confirmation period does the function return nil. If the state
+// flips back to "notReady" during confirmation, the function logs the regression and
+// resumes the main poll loop.
+//
+// On each poll iteration where the ClusterPolicy is not ready, diagnostic information
+// about GPU operator pods is logged (pod name, phase, container status summary).
 func ClusterPolicyReady(apiClient *clients.Settings, clusterPolicyName string, pollInterval, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(
 		context.TODO(), pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
 			clusterPolicy, err := nvidiagpu.Pull(apiClient, clusterPolicyName)
 
 			if err != nil {
-				glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy pull from cluster error: %s\n", err)
+				glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy pull from cluster error: %s", err)
 
 				return false, err
 			}
 
-			if clusterPolicy.Object != nil && clusterPolicy.Object.Status.State == stateReady {
-				glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy %s in now in %s state",
-					clusterPolicy.Object.Name, clusterPolicy.Object.Status.State)
-
-				// this exits out of the PollUntilContextTimeout()
-				return true, nil
-			}
 			if clusterPolicy.Object == nil {
 				glog.V(gpuparams.GpuLogLevel).Info("ClusterPolicy object is nil")
+
 				return false, nil
 			}
 
-			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy %s in now in %s state",
-				clusterPolicy.Object.Name, clusterPolicy.Object.Status.State)
+			currentState := clusterPolicy.Object.Status.State
+
+			if currentState != stateReady {
+				glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy %s is currently in %q state",
+					clusterPolicy.Object.Name, currentState)
+				logGPUOperatorPodDiagnostics(apiClient)
+				logGPUNodeLabels(apiClient)
+
+				return false, nil
+			}
+
+			// First observation of "ready" — enter confirmation period.
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"ClusterPolicy %s reached %q state, starting %s confirmation period",
+				clusterPolicy.Object.Name, stateReady, confirmationDuration)
+
+			confirmed, err := confirmClusterPolicyReady(apiClient, clusterPolicyName)
+			if err != nil {
+				return false, err
+			}
+
+			if !confirmed {
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"ClusterPolicy %s reverted from %q during confirmation, resuming main poll loop",
+					clusterPolicyName, stateReady)
+				logGPUOperatorPodDiagnostics(apiClient)
+
+				return false, nil
+			}
+
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"ClusterPolicy %s confirmed %q for %s — readiness sustained",
+				clusterPolicyName, stateReady, confirmationDuration)
+
+			return true, nil
+		})
+}
+
+// confirmClusterPolicyReady re-checks the ClusterPolicy over the confirmation period.
+// It returns true only if every check during the period reports "ready".
+func confirmClusterPolicyReady(apiClient *clients.Settings, clusterPolicyName string) (bool, error) {
+	deadline := time.Now().Add(confirmationDuration)
+	checkCount := 0
+
+	for time.Now().Before(deadline) {
+		time.Sleep(confirmationPollInterval)
+		checkCount++
+
+		clusterPolicy, err := nvidiagpu.Pull(apiClient, clusterPolicyName)
+		if err != nil {
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"ClusterPolicy pull error during confirmation check %d: %s", checkCount, err)
+
+			return false, err
+		}
+
+		if clusterPolicy.Object == nil {
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"ClusterPolicy object is nil during confirmation check %d", checkCount)
 
 			return false, nil
-		})
+		}
+
+		currentState := clusterPolicy.Object.Status.State
+		if currentState != stateReady {
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"ClusterPolicy %s flipped to %q during confirmation check %d (after %s)",
+				clusterPolicyName, currentState, checkCount, time.Since(deadline.Add(-confirmationDuration)))
+
+			return false, nil
+		}
+
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"ClusterPolicy %s still %q at confirmation check %d",
+			clusterPolicyName, stateReady, checkCount)
+	}
+
+	return true, nil
+}
+
+// logGPUOperatorPodDiagnostics logs a one-line summary per pod in the nvidia-gpu-operator
+// namespace, including pod phase and container status. This aids debugging when the
+// ClusterPolicy is not yet ready.
+func logGPUOperatorPodDiagnostics(apiClient *clients.Settings) {
+	pods, err := pod.List(apiClient, nvidiagpu.NvidiaGPUNamespace)
+	if err != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"[diagnostics] failed to list pods in %s: %v", nvidiagpu.NvidiaGPUNamespace, err)
+
+		return
+	}
+
+	if len(pods) == 0 {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"[diagnostics] no pods found in %s", nvidiagpu.NvidiaGPUNamespace)
+
+		return
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof(
+		"[diagnostics] GPU operator pod status in %s (%d pods):", nvidiagpu.NvidiaGPUNamespace, len(pods))
+
+	for _, p := range pods {
+		if p.Object == nil {
+			continue
+		}
+
+		summary := formatPodStatusSummary(p.Object)
+		glog.V(gpuparams.GpuLogLevel).Infof("  [diagnostics] %s", summary)
+	}
+}
+
+// formatPodStatusSummary returns a concise one-line summary of a pod's status including
+// phase and container states for both init and regular containers.
+func formatPodStatusSummary(p *corev1.Pod) string {
+	var parts []string
+	parts = append(parts, fmt.Sprintf("pod=%s phase=%s", p.Name, p.Status.Phase))
+
+	initSummary := formatContainerStatuses("init", p.Status.InitContainerStatuses)
+	if initSummary != "" {
+		parts = append(parts, initSummary)
+	}
+
+	containerSummary := formatContainerStatuses("container", p.Status.ContainerStatuses)
+	if containerSummary != "" {
+		parts = append(parts, containerSummary)
+	}
+
+	return strings.Join(parts, " ")
+}
+
+// formatContainerStatuses returns a compact summary of container states grouped by kind
+// (init or container). Example: "init:[build-dtk:running driver-validation:waiting(PodInitializing)]".
+func formatContainerStatuses(kind string, statuses []corev1.ContainerStatus) string {
+	if len(statuses) == 0 {
+		return ""
+	}
+
+	var entries []string
+
+	for _, cs := range statuses {
+		state := "unknown"
+
+		switch {
+		case cs.State.Running != nil:
+			state = "running"
+		case cs.State.Waiting != nil:
+			reason := cs.State.Waiting.Reason
+			if reason != "" {
+				state = fmt.Sprintf("waiting(%s)", reason)
+			} else {
+				state = "waiting"
+			}
+		case cs.State.Terminated != nil:
+			reason := cs.State.Terminated.Reason
+			if reason != "" {
+				state = fmt.Sprintf("terminated(%s)", reason)
+			} else {
+				state = fmt.Sprintf("terminated(exit:%d)", cs.State.Terminated.ExitCode)
+			}
+		}
+
+		entries = append(entries, fmt.Sprintf("%s:%s", cs.Name, state))
+	}
+
+	return fmt.Sprintf("%s:[%s]", kind, strings.Join(entries, " "))
+}
+
+// logGPUNodeLabels logs GPU-related labels (nvidia.com/gpu.count, nvidia.com/gpu.product)
+// on nodes that have the nvidia.com/gpu.present label.
+func logGPUNodeLabels(apiClient *clients.Settings) {
+	gpuNodes, err := nodes.List(apiClient, metav1.ListOptions{
+		LabelSelector: nvidiagpu.GPUPresentLabel,
+	})
+	if err != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"[diagnostics] failed to list GPU nodes: %v", err)
+
+		return
+	}
+
+	if len(gpuNodes) == 0 {
+		glog.V(gpuparams.GpuLogLevel).Info(
+			"[diagnostics] no nodes with nvidia.com/gpu.present label found")
+
+		return
+	}
+
+	for _, n := range gpuNodes {
+		if n.Object == nil {
+			continue
+		}
+
+		gpuCount := n.Object.Labels[nvidiagpu.GPUCountLabelKey]
+		gpuProduct := n.Object.Labels[nvidiagpu.GPUProductLabelKey]
+
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"[diagnostics] node=%s gpu.count=%s gpu.product=%s",
+			n.Object.Name, valueOrNA(gpuCount), valueOrNA(gpuProduct))
+	}
+}
+
+// valueOrNA returns the value if non-empty, or "n/a" otherwise.
+func valueOrNA(s string) string {
+	if s == "" {
+		return "n/a"
+	}
+
+	return s
 }
 
 // ClusterPolicyNotReady Waits until clusterPolicy is NotReady.
