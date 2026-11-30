@@ -25,7 +25,7 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     """
 
     logger.info(f'Ignored OCP versions: {settings.ignored_ocp_versions}')
-    spec = SpecifierSet(settings.ignored_ocp_versions) if settings.ignored_ocp_versions else None
+    spec = SpecifierSet(settings.ignored_ocp_versions, prereleases=True) if settings.ignored_ocp_versions else None
     versions: dict = {}
 
     logger.info('Listing accepted OpenShift versions')
