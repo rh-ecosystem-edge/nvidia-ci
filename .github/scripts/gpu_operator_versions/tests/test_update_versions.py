@@ -15,12 +15,9 @@ from gpu_operator_versions.update_versions import (
     calculate_diffs,
     create_tests_commands,
     create_tests_matrix,
-    filter_gpu_versions_by_constraint,
     filter_new_gpu_versions_by_catalog,
     get_gpu_releases_for_tests,
-    is_version_constraint,
     main,
-    normalize_gpu_operator_versions,
 )
 
 base_versions = {
@@ -306,72 +303,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
         self.assertEqual(tests, set())
 
 
-class TestVersionConstraint(unittest.TestCase):
-    """Tests for PEP 440 version constraint parsing and filtering."""
-
-    def test_is_version_constraint_gte(self):
-        self.assertTrue(is_version_constraint(">=26.7"))
-        self.assertTrue(is_version_constraint(">=1.0"))
-
-    def test_is_version_constraint_other_operators(self):
-        self.assertTrue(is_version_constraint("!=27.0"))
-        self.assertTrue(is_version_constraint("<28.0"))
-        self.assertTrue(is_version_constraint("<=26.7"))
-        self.assertTrue(is_version_constraint(">26.3"))
-        self.assertTrue(is_version_constraint("==26.7"))
-        self.assertTrue(is_version_constraint("~=26.7"))
-
-    def test_is_version_constraint_compound(self):
-        self.assertTrue(is_version_constraint(">=26.7,!=27.0"))
-
-    def test_is_version_constraint_whitespace_padded(self):
-        self.assertTrue(is_version_constraint(" >=26.7"))
-        self.assertTrue(is_version_constraint("  >=26.7"))
-        self.assertTrue(is_version_constraint(" >=26.7 "))
-
-    def test_is_version_constraint_false(self):
-        self.assertFalse(is_version_constraint("26.7"))
-        self.assertFalse(is_version_constraint(["26.7"]))
-        self.assertFalse(is_version_constraint(None))
-
-    def test_filter_gte_constraint(self):
-        versions = ["25.3", "26.3", "26.7", "27.0"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, ">=26.7"),
-            ["26.7", "27.0"])
-
-    def test_filter_gte_constraint_exact_match(self):
-        versions = ["26.3", "26.7"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, ">=26.7"),
-            ["26.7"])
-
-    def test_filter_gte_constraint_none_match(self):
-        versions = ["25.3", "26.3"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, ">=26.7"),
-            [])
-
-    def test_filter_gte_constraint_all_match(self):
-        versions = ["26.7", "27.0", "28.1"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, ">=26.7"),
-            ["26.7", "27.0", "28.1"])
-
-    def test_filter_compound_constraint(self):
-        """Compound specifiers like '>=26.7,!=27.0' should exclude both."""
-        versions = ["26.3", "26.7", "27.0", "27.1"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, ">=26.7,!=27.0"),
-            ["26.7", "27.1"])
-
-    def test_filter_lt_constraint(self):
-        versions = ["25.3", "26.3", "26.7"]
-        self.assertEqual(
-            filter_gpu_versions_by_constraint(versions, "<26.7"),
-            ["25.3", "26.3"])
-
-
 class TestSelectionPathValidation(unittest.TestCase):
     """Tests that validation is enforced in the selection code paths."""
 
@@ -430,38 +361,6 @@ class TestSelectionPathValidation(unittest.TestCase):
         tests = create_tests_matrix(
             diff, ['4.20'], ['26.3', '26.7'], default_support_matrix)
         self.assertEqual(tests, {('4.20', '26.3', None), ('4.20', '26.7', None)})
-
-
-class TestNormalizeGpuOperatorVersions(unittest.TestCase):
-    """Tests for PEP 440 validation in normalize_gpu_operator_versions."""
-
-    def test_none_returns_empty_list(self):
-        self.assertEqual(normalize_gpu_operator_versions(None), [])
-
-    def test_valid_version_string_returns_list(self):
-        self.assertEqual(normalize_gpu_operator_versions("26.3"), ["26.3"])
-
-    def test_valid_version_string_with_patch(self):
-        self.assertEqual(normalize_gpu_operator_versions("26.3.1"), ["26.3.1"])
-
-    def test_constraint_string_returned_as_is(self):
-        result = normalize_gpu_operator_versions(">=26.7")
-        self.assertEqual(result, ">=26.7")
-        self.assertIsInstance(result, str)
-
-    def test_compound_constraint_returned_as_is(self):
-        result = normalize_gpu_operator_versions(">=26.7,!=27.0")
-        self.assertEqual(result, ">=26.7,!=27.0")
-        self.assertIsInstance(result, str)
-
-    def test_valid_version_list(self):
-        self.assertEqual(
-            normalize_gpu_operator_versions(["26.3", "26.7"]),
-            ["26.3", "26.7"])
-
-    def test_valid_set_returns_list(self):
-        result = normalize_gpu_operator_versions({"26.3"})
-        self.assertEqual(result, ["26.3"])
 
 
 class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
