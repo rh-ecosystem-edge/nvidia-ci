@@ -51,59 +51,6 @@ def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
     })
 
 
-def normalize_gpu_operator_versions(value: any) -> list | str:
-    """Normalize gpu_operator_versions value to a list of version strings or a constraint string.
-
-    For list or scalar values, returns a list of version strings.
-    Constraint strings (e.g., '>=26.7') are returned as-is for the caller to handle
-    via filter_gpu_versions_by_constraint.
-
-    Version strings are not validated here — the packaging library will raise
-    InvalidVersion or InvalidSpecifier when values are actually used.
-    """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        if is_version_constraint(value):
-            return value
-        return [value]
-    if isinstance(value, list):
-        return value
-    if isinstance(value, set):
-        return list(value)
-    return []
-
-
-def filter_gpu_versions_by_constraint(gpu_versions: list, constraint: str) -> list:
-    """Filter GPU versions by a PEP 440 version specifier string.
-
-    Supports all PEP 440 operators (>=, !=, <, <=, >, ==, ~=) and
-    compound specifiers like '>=26.7,!=27.0'.
-
-    Args:
-        gpu_versions: List of GPU operator version strings (e.g., ['26.3', '26.7']).
-        constraint: A PEP 440 version specifier string (e.g., '>=26.7').
-
-    Returns:
-        List of GPU versions that satisfy the constraint.
-    """
-    spec = SpecifierSet(constraint)
-    return [v for v in gpu_versions if Version(v) in spec]
-
-
-def is_version_constraint(value: any) -> bool:
-    """Check if a gpu_operator_versions value is a version specifier string.
-
-    Checks whether the string starts with an operator character.
-    No validation here — SpecifierSet() will raise InvalidSpecifier
-    at point of use if the syntax is invalid.
-    """
-    if not isinstance(value, str):
-        return False
-    stripped = value.strip()
-    return bool(stripped) and stripped[0] in ('>', '<', '=', '!', '~')
-
-
 def get_active_ocp_versions(ocp_releases: list, support_matrix: dict) -> list:
     """Get list of active (non-maintenance) OpenShift versions."""
     return [
@@ -146,14 +93,12 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
         status = ocp_config.get(CONFIG_STATUS)
 
         if status == STATUS_MAINTENANCE:
-            if is_version_constraint(gpu_versions_config):
+            if not isinstance(gpu_versions_config, list):
                 raise ValueError(
-                    f'Maintenance OCP version {ocp_version} uses a constraint '
-                    f'"{gpu_versions_config}" — use a list of pinned versions instead'
+                    f"OCP {ocp_version}: maintenance requires a list of GPU versions, "
+                    f"got {type(gpu_versions_config).__name__}"
                 )
-            # Maintenance versions: test only with explicitly listed GPU operators
-            pinned_gpus = normalize_gpu_operator_versions(gpu_versions_config)
-            for pinned_gpu in pinned_gpus:
+            for pinned_gpu in gpu_versions_config:
                 if pinned_gpu not in gpu_releases:
                     logger.warning(
                         f'Maintenance OCP version "{ocp_version}" has pinned GPU operator "{pinned_gpu}" '
@@ -162,13 +107,11 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
                     continue
 
                 tests.add((ocp_version, pinned_gpu, None))
-        else:
-            # Active versions: test with latest 2 GPU operator versions,
-            # filtered by version constraint if configured
+        elif status == STATUS_ACTIVE:
             effective_gpu_releases = gpu_releases
-            if is_version_constraint(gpu_versions_config):
-                effective_gpu_releases = filter_gpu_versions_by_constraint(
-                    gpu_releases, gpu_versions_config)
+            if isinstance(gpu_versions_config, str):
+                spec = SpecifierSet(gpu_versions_config)
+                effective_gpu_releases = [v for v in gpu_releases if Version(v) in spec]
                 logger.info(
                     f'OCP {ocp_version}: filtered GPU releases by constraint '
                     f'"{gpu_versions_config}": {effective_gpu_releases}')
@@ -210,10 +153,9 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
             ocp_config = get_ocp_support_config(ocp_version, support_matrix)
             gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
 
-            if is_version_constraint(gpu_versions_config):
-                allowed = filter_gpu_versions_by_constraint(
-                    [gpu_version], gpu_versions_config)
-                if not allowed:
+            if isinstance(gpu_versions_config, str):
+                spec = SpecifierSet(gpu_versions_config)
+                if Version(gpu_version) not in spec:
                     logger.info(
                         f'GPU operator {gpu_version} does not satisfy constraint '
                         f'"{gpu_versions_config}" for OCP {ocp_version} - skipping')
