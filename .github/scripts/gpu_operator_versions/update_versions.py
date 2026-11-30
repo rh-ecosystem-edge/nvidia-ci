@@ -89,35 +89,28 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
             continue
 
         ocp_config = get_ocp_support_config(ocp_version, support_matrix)
-        gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
+        gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
         status = ocp_config.get(CONFIG_STATUS)
 
-        if status == STATUS_MAINTENANCE:
-            if not isinstance(gpu_versions_config, list):
-                raise ValueError(
-                    f"OCP {ocp_version}: maintenance requires a list of GPU versions, "
-                    f"got {type(gpu_versions_config).__name__}"
-                )
-            for pinned_gpu in gpu_versions_config:
-                if pinned_gpu not in gpu_releases:
-                    logger.warning(
-                        f'Maintenance OCP version "{ocp_version}" has pinned GPU operator "{pinned_gpu}" '
-                        f'which is not in the list of supported releases.'
-                    )
-                    continue
-
-                tests.add((ocp_version, pinned_gpu, None))
+        if gpu_versions_config:
+            # Filter GPU releases: union of all specifiers (OR semantics)
+            effective_gpu_releases = set()
+            for spec_str in gpu_versions_config:
+                spec = SpecifierSet(spec_str)  # InvalidSpecifier propagates naturally
+                effective_gpu_releases.update(v for v in gpu_releases if Version(v) in spec)
+            effective_gpu_releases = sorted(effective_gpu_releases)
+            logger.info(
+                f'OCP {ocp_version}: filtered GPU releases by specifiers '
+                f'{gpu_versions_config}: {effective_gpu_releases}')
         elif status == STATUS_ACTIVE:
+            # Active OCP with no specifiers: test with all GPU releases
             effective_gpu_releases = gpu_releases
-            if isinstance(gpu_versions_config, str):
-                spec = SpecifierSet(gpu_versions_config)
-                effective_gpu_releases = [v for v in gpu_releases if Version(v) in spec]
-                logger.info(
-                    f'OCP {ocp_version}: filtered GPU releases by constraint '
-                    f'"{gpu_versions_config}": {effective_gpu_releases}')
+        else:
+            # Maintenance with no specifiers: no tests
+            effective_gpu_releases = []
 
-            for gpu_version in effective_gpu_releases:
-                tests.add((ocp_version, gpu_version, None))
+        for gpu_version in effective_gpu_releases:
+            tests.add((ocp_version, gpu_version, None))
 
     return tests
 
@@ -149,16 +142,16 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
             continue
 
         for ocp_version in active_ocp_versions:
-            # Check if GPU version satisfies version constraint for this OCP version
+            # Check if GPU version satisfies version specifiers for this OCP version
             ocp_config = get_ocp_support_config(ocp_version, support_matrix)
-            gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
+            gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
 
-            if isinstance(gpu_versions_config, str):
-                spec = SpecifierSet(gpu_versions_config)
-                if Version(gpu_version) not in spec:
+            if gpu_versions_config:
+                version = Version(gpu_version)
+                if not any(version in SpecifierSet(spec_str) for spec_str in gpu_versions_config):
                     logger.info(
-                        f'GPU operator {gpu_version} does not satisfy constraint '
-                        f'"{gpu_versions_config}" for OCP {ocp_version} - skipping')
+                        f'GPU operator {gpu_version} does not satisfy specifiers '
+                        f'{gpu_versions_config} for OCP {ocp_version} - skipping')
                     continue
 
             comment = None
