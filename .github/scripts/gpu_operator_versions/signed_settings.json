@@ -1,5 +1,10 @@
 {
-  "openshift_support": {},
+  "openshift_support": {
+    "5.0": {
+      "status": "active",
+      "gpu_operator_versions": ">=26.7"
+    }
+  },
   "defaults": {
     "unlisted_versions": {
       "status": "active"
