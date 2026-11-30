@@ -51,20 +51,49 @@ def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
     })
 
 
-def normalize_gpu_operator_versions(value: any) -> list:
-    """Normalize gpu_operator_versions list value to a list of version strings.
+def normalize_gpu_operator_versions(value: any) -> list | str:
+    """Normalize gpu_operator_versions value to a list of version strings or a constraint string.
 
-    For list or scalar values, returns a list of version strings.
-    Constraint strings (e.g., '>=26.7') should be handled separately
+    For list or scalar values, returns a list of validated PEP 440 version strings.
+    Constraint strings (e.g., '>=26.7') are returned as-is for the caller to handle
     via filter_gpu_versions_by_constraint.
+
+    Raises:
+        ValueError: If a string is not a valid PEP 440 version or constraint,
+                    or if a list contains invalid version strings.
     """
     if value is None:
         return []
-    if isinstance(value, list):
-        return value
-    if isinstance(value, str) and not is_version_constraint(value):
+    if isinstance(value, str):
+        if is_version_constraint(value):
+            return value
+        try:
+            Version(value)
+        except Exception:
+            raise ValueError(
+                f'Invalid gpu_operator_versions value "{value}": '
+                f'not a valid PEP 440 version or constraint'
+            )
         return [value]
+    if isinstance(value, list):
+        for item in value:
+            try:
+                Version(item)
+            except Exception:
+                raise ValueError(
+                    f'Invalid gpu_operator_versions entry "{item}": '
+                    f'not a valid PEP 440 version string'
+                )
+        return value
     if isinstance(value, set):
+        for item in value:
+            try:
+                Version(item)
+            except Exception:
+                raise ValueError(
+                    f'Invalid gpu_operator_versions entry "{item}": '
+                    f'not a valid PEP 440 version string'
+                )
         return list(value)
     return []
 
