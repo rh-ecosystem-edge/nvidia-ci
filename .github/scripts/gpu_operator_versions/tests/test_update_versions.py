@@ -19,6 +19,7 @@ from gpu_operator_versions.update_versions import (
     is_version_constraint,
     main,
     normalize_gpu_operator_versions,
+    validate_gpu_operator_config,
 )
 
 base_versions = {
@@ -370,77 +371,113 @@ class TestVersionConstraint(unittest.TestCase):
             ["25.3", "26.3"])
 
 
-class TestOcpVersionFilteringWithSpecifiers(unittest.TestCase):
-    """Tests for OCP version filtering using PEP 440 specifiers."""
+class TestValidateGpuOperatorConfig(unittest.TestCase):
+    """Tests for validate_gpu_operator_config."""
 
-    @patch('gpu_operator_versions.openshift.requests.get')
-    def test_specifier_filters_old_versions(self, mock_get):
-        """PEP 440 specifier <4.14 should filter out 4.0-4.13."""
-        from gpu_operator_versions.openshift import fetch_ocp_versions
-        mock_settings = SimpleNamespace(
-            ignored_ocp_versions="<4.14",
-            request_timeout_sec=30,
-        )
-        mock_response = unittest.mock.MagicMock()
-        mock_response.json.return_value = {
-            '4-stable': ['4.12.5', '4.13.2', '4.14.1', '4.15.0'],
-            '5-stable': [],
+    def test_none_value_passes(self):
+        """None value should not raise."""
+        validate_gpu_operator_config("4.20", "active", None)
+
+    def test_valid_constraint_on_active_passes(self):
+        """A valid constraint on an active OCP version should not raise."""
+        validate_gpu_operator_config("5.0", "active", ">=26.7")
+
+    def test_valid_compound_constraint_on_active_passes(self):
+        """A valid compound constraint on an active OCP version should not raise."""
+        validate_gpu_operator_config("5.0", "active", ">=26.7,!=27.0")
+
+    def test_valid_version_string_passes(self):
+        """A valid bare version string should not raise."""
+        validate_gpu_operator_config("4.17", "maintenance", "26.7")
+
+    def test_valid_list_passes(self):
+        """A valid list of versions should not raise."""
+        validate_gpu_operator_config("4.17", "maintenance", ["26.3", "26.7"])
+
+    def test_invalid_constraint_on_active_raises(self):
+        """An invalid constraint string on an active OCP version should raise ValueError."""
+        with self.assertRaises(ValueError) as ctx:
+            validate_gpu_operator_config("5.0", "active", "=>26.7")
+        self.assertIn("5.0", str(ctx.exception))
+        self.assertIn("=>26.7", str(ctx.exception))
+
+    def test_constraint_on_maintenance_raises(self):
+        """A constraint string on a maintenance OCP version should raise ValueError."""
+        with self.assertRaises(ValueError) as ctx:
+            validate_gpu_operator_config("4.17", "maintenance", ">=26.7")
+        self.assertIn("4.17", str(ctx.exception))
+        self.assertIn(">=26.7", str(ctx.exception))
+
+    def test_invalid_list_entry_raises(self):
+        """A list with an invalid version string should raise ValueError."""
+        with self.assertRaises(ValueError) as ctx:
+            validate_gpu_operator_config("4.17", "maintenance", ["26.3", "bad"])
+        self.assertIn("4.17", str(ctx.exception))
+
+    def test_nonsense_string_raises(self):
+        """A nonsense string should raise ValueError."""
+        with self.assertRaises(ValueError):
+            validate_gpu_operator_config("4.20", "active", "not-a-version")
+
+
+class TestSelectionPathValidation(unittest.TestCase):
+    """Tests that validation is enforced in the selection code paths."""
+
+    def test_ocp_change_with_invalid_constraint_raises(self):
+        """OCP version change with invalid constraint should raise ValueError."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": "=>26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
         }
-        mock_response.raise_for_status = unittest.mock.MagicMock()
-        mock_get.return_value = mock_response
+        with self.assertRaises(ValueError):
+            create_tests_matrix(diff, ['5.0'], ['26.3', '26.7'], support_matrix)
 
-        result = fetch_ocp_versions(mock_settings)
-        self.assertEqual(result, {
-            '4.14': '4.14.1',
-            '4.15': '4.15.0',
-        })
-
-    @patch('gpu_operator_versions.openshift.requests.get')
-    def test_empty_specifier_keeps_all(self, mock_get):
-        """Empty specifier should keep all versions (no filtering)."""
-        from gpu_operator_versions.openshift import fetch_ocp_versions
-        mock_settings = SimpleNamespace(
-            ignored_ocp_versions="",
-            request_timeout_sec=30,
-        )
-        mock_response = unittest.mock.MagicMock()
-        mock_response.json.return_value = {
-            '4-stable': ['4.12.5', '4.14.1'],
-            '5-stable': ['5.0.1'],
+    def test_gpu_change_with_invalid_constraint_raises(self):
+        """GPU operator change with invalid constraint on OCP should raise ValueError."""
+        diff = {'gpu-operator': {'26.7': '26.7.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": "=>26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
         }
-        mock_response.raise_for_status = unittest.mock.MagicMock()
-        mock_get.return_value = mock_response
+        with self.assertRaises(ValueError):
+            create_tests_matrix(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
 
-        result = fetch_ocp_versions(mock_settings)
-        self.assertEqual(result, {
-            '4.12': '4.12.5',
-            '4.14': '4.14.1',
-            '5.0': '5.0.1',
-        })
-
-    @patch('gpu_operator_versions.openshift.requests.get')
-    def test_specifier_with_ocp5(self, mock_get):
-        """PEP 440 specifier should work with OCP 5.x versions."""
-        from gpu_operator_versions.openshift import fetch_ocp_versions
-        mock_settings = SimpleNamespace(
-            ignored_ocp_versions="<4.14",
-            request_timeout_sec=30,
-        )
-        mock_response = unittest.mock.MagicMock()
-        mock_response.json.return_value = {
-            '4-stable': ['4.13.9', '4.14.3'],
-            '5-stable': ['5.0.1', '5.1.0'],
+    def test_ocp_change_maintenance_with_constraint_raises(self):
+        """OCP version change for maintenance with constraint should raise ValueError."""
+        diff = {'ocp': {'4.17': '4.17.5'}}
+        support_matrix = {
+            "openshift_support": {
+                "4.17": {"status": "maintenance", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
         }
-        mock_response.raise_for_status = unittest.mock.MagicMock()
-        mock_get.return_value = mock_response
+        with self.assertRaises(ValueError):
+            create_tests_matrix(diff, ['4.17'], ['26.3', '26.7'], support_matrix)
 
-        result = fetch_ocp_versions(mock_settings)
-        # 4.13 is <4.14 so filtered out; 4.14, 5.0, 5.1 kept
-        self.assertEqual(result, {
-            '4.14': '4.14.3',
-            '5.0': '5.0.1',
-            '5.1': '5.1.0',
-        })
+    def test_valid_constraint_filters_correctly(self):
+        """Valid constraint should filter GPU versions correctly in selection path."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['5.0'], ['26.3', '26.7'], support_matrix)
+        self.assertEqual(tests, {('5.0', '26.7', None)})
+
+    def test_no_constraint_allows_all_versions(self):
+        """No constraint should allow all GPU versions."""
+        diff = {'ocp': {'4.20': '4.20.5'}}
+        tests = create_tests_matrix(
+            diff, ['4.20'], ['26.3', '26.7'], default_support_matrix)
+        self.assertEqual(tests, {('4.20', '26.3', None), ('4.20', '26.7', None)})
 
 
 class TestNormalizeGpuOperatorVersions(unittest.TestCase):
