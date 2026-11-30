@@ -47,11 +47,11 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
   "openshift_support": {
     "4.12": {
       "status": "maintenance",
-      "gpu_operator_versions": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     },
     "4.13": {
       "status": "maintenance",
-      "gpu_operator_versions": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     }
   },
   "defaults": {
