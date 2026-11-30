@@ -93,7 +93,7 @@ const (
 	CsvSucceededTimeout       = 15 * time.Minute
 
 	ClusterPolicyReadyCheckInterval = 60 * time.Second
-	ClusterPolicyReadyTimeout       = 12 * time.Minute
+	ClusterPolicyReadyTimeout       = 15 * time.Minute
 
 	BurnPodCreationTimeout = 5 * time.Minute
 
