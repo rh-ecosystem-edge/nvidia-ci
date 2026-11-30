@@ -32,6 +32,7 @@ jobs:
       SIGNED_PERIODIC_JOB: periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto
       SIGNED_PR_JOB: pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed
       REPORT_OUTPUT: nno-pair-report-output
+      PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}/.github/scripts
     steps:
       - name: Check out report code
         uses: actions/checkout@v6
@@ -71,14 +72,14 @@ jobs:
           if [[ -f nno-pages-baseline/nno_doca2_history.json ]]; then
             args+=(--baseline nno-pages-baseline/nno_doca2_history.json)
           fi
-          PYTHONPATH=.github/scripts python3 -m nno_pair_report.collect "${args[@]}"
+          python3 -m nno_pair_report.collect "${args[@]}"
 
       - name: Summarize collected data
         id: report_data
         shell: bash
         run: |
           set -euo pipefail
-          PYTHONPATH=.github/scripts python3 -m nno_pair_report.workflow summarize \
+          python3 -m nno_pair_report.workflow summarize \
             --history "$RUNNER_TEMP/nno-pair-report/history.json" \
             --collection "$RUNNER_TEMP/nno-pair-report/collection.json" \
             --baseline nno-pages-baseline/nno_doca2_history.json \
@@ -108,7 +109,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PYTHONPATH=.github/scripts python3 -m nno_pair_report.workflow diff \
+          python3 -m nno_pair_report.workflow diff \
             --output-dir "$REPORT_OUTPUT" \
             --baseline-dir nno-pages-baseline \
             --github-output "$GITHUB_OUTPUT"

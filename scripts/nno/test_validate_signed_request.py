@@ -68,12 +68,17 @@ class RequestTests(unittest.TestCase):
             normalized = json.loads((root / "shared/nno-doca2-signed-request.json").read_text())
             self.assertEqual(normalized["pairs"][0]["driver_requested"]["digest"], "sha256:" + "a" * 64)
 
-    def test_legacy_rhcos_tag(self):
+    def test_legacy_rhcos_tag_with_arm64_64k_kernel(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             request = copy.deepcopy(REQUEST)
             request["pairs"][0]["openshift_version"] = "4.16.0"
-            request["pairs"][0]["driver_requested"]["image"] = IMAGE.replace("rhel9.8", "rhcos4.16")
+            kernel = KERNEL.replace("x86_64", "aarch64_64k")
+            request["pairs"][0]["driver_requested"].update(
+                image=IMAGE.replace(KERNEL, kernel).replace("rhel9.8-amd64", "rhcos4.16-arm64"),
+                kernel=kernel,
+                architecture="arm64",
+            )
             result = self.invoke(root, request)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -122,6 +127,7 @@ class RequestTests(unittest.TestCase):
             ("kernel-mismatch", "kernel", "wrong"), ("kernel-type", "kernel", 123),
             ("arch-mismatch", "architecture", "arm64"), ("arch-invalid", "architecture", "x86_64"),
             ("digest-invalid", "digest", "sha256:short"),
+            ("digest-reference", "digest", IMAGE + "@sha256:" + "a" * 64),
         ]:
             request = copy.deepcopy(REQUEST)
             request["pairs"][0]["driver_requested"][key] = value

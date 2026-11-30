@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
+from nvidia_ci.container_images import STAGING_DRIVER_TAG, qualified_sha256_digest
+from nvidia_ci.openshift import OPENSHIFT_VERSION, strip_installer_suffix
+from nvidia_ci.test_artifacts import DISCOVERY_RESULT as DISCOVERY
+from nvidia_ci.test_artifacts import SIGNED_DRIVER_IMAGES as WORKERS
+from nvidia_ci.test_artifacts import SIGNED_REQUEST as REQUEST
+from nvidia_ci.test_artifacts import STEP_RESULT_STEM
+
 MANUAL_JOB = "pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed"
 AUTOMATIC_JOB = "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto"
-REQUEST = "nno-doca2-signed-request.json"
-DISCOVERY = "nno-discovery-result.json"
-WORKERS = "nno-signed-driver-images.json"
 STAGES = {
     "deploy": "nno-install-signed-driver",
     "gpu": "nno-install-gpu-operator-rdma",
     "gpudirect": "nno-test-gpudirect",
 }
-DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
-DRIVER_TAG = re.compile(
-    r"(?P<version>.+)-(?P<kernel>\d+\.\d+\.\d+-[A-Za-z0-9._+]+\."
-    r"(?:x86_64|aarch64(?:_64k)?|ppc64le|s390x))-"
-    r"(?P<os>[A-Za-z0-9][A-Za-z0-9._-]*)-(?P<architecture>amd64|arm64|ppc64le|s390x)"
-)
 
 
 def is_signed_job(job: str) -> bool:
@@ -96,7 +93,7 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
     if discovery and discovery["outcome"] == "selected" and not isinstance(discovery.get("selected"), dict):
         raise ValueError("selected discovery requires a target")
 
-    steps = [(path, data) for path, data in records if path.rsplit("/", 1)[-1].startswith("nno-step-result")]
+    steps = [(path, data) for path, data in records if path.rsplit("/", 1)[-1].startswith(STEP_RESULT_STEM)]
     start = timestamp(by_path.get(root + "/started.json", {}).get("timestamp"))
     start = start or (discovery or {}).get("started_at") or next((data.get("recorded_at") for _, data in steps), "")
     run = {
@@ -120,12 +117,12 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
         raise ValueError("signed request requires exactly one pair and schema_version 1")
     target = request["pairs"][0]
     image = target["driver_requested"]["image"]
-    tag = DRIVER_TAG.fullmatch(image.rsplit(":", 1)[-1])
+    tag = STAGING_DRIVER_TAG.fullmatch(image.rsplit(":", 1)[-1])
     if not tag:
         return blocked_manifest(records, identity, "cannot extract driver version from requested image tag")
     driver = {**tag.groupdict(), **target["driver_requested"]}
-    ocp = re.sub(r"-(?:x86_64|aarch64|amd64|arm64|ppc64le|s390x|multi)$", "", target["openshift_version"])
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?", ocp):
+    ocp = strip_installer_suffix(target["openshift_version"])
+    if OPENSHIFT_VERSION.fullmatch(ocp) is None:
         raise ValueError("signed request requires an exact OCP version")
     run["ocp_version"] = ocp
     checks: dict[str, str] = {}
@@ -216,9 +213,8 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
             versions.add(nno)
         else:
             check("nno_csv", "blocked")
-        image_id = str(configured.get("image_id", ""))
-        digest = image_id.rsplit("@", 1)[-1]
-        valid_digest = bool(DIGEST.fullmatch(digest))
+        digest = qualified_sha256_digest(str(configured.get("image_id", "")))
+        valid_digest = digest is not None
         check("driver_image_id", "passed" if valid_digest else "blocked")
         if valid_digest:
             digests.add(digest)
@@ -234,7 +230,7 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
             workers = data.get("workers") or {}
             if isinstance(workers, dict) and len(workers) == 2 and all(workers):
                 worker_sets.append(set(workers))
-                observed = {str(value).rsplit("@", 1)[-1] for value in workers.values()}
+                observed = {qualified_sha256_digest(str(value)) for value in workers.values()}
                 valid = data.get("pull_spec") == image and observed == {digest} and valid_digest
                 valid = valid and (not driver.get("digest") or driver["digest"] == digest)
                 if discovery:

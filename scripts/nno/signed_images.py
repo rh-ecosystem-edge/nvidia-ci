@@ -7,26 +7,14 @@ import re
 import subprocess
 import tempfile
 
-version_re = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?$")
+from _repo_python import container_images
+
 image_re = re.compile(
     r"^registry\.stage\.redhat\.io/nvidia/"
     r"(?P<image>doca-driver-rhel9|doca-driver-rhel10):(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*)$"
 )
-tag_re = re.compile(
-    r"^(?P<version>[A-Za-z0-9][A-Za-z0-9._-]*)-"
-    r"(?P<kernel>[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9._+-]*\.el[0-9]+_[0-9]+\."
-    r"(?:x86_64|aarch64(?:_64k)?|ppc64le|s390x))-"
-    r"(?P<os_tag>[A-Za-z0-9][A-Za-z0-9._-]*)-"
-    r"(?P<architecture>amd64|arm64|ppc64le|s390x)$"
-)
 pair_id_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 architecture_re = re.compile(r"^(?:amd64|arm64|ppc64le|s390x)$")
-digest_re = re.compile(r"^sha256:[a-f0-9]{64}$")
-installer_suffix_re = re.compile(r"-(?:x86_64|aarch64|amd64|arm64|ppc64le|s390x|multi)$")
-
-
-def strip_installer_suffix(version):
-    return installer_suffix_re.sub("", version)
 
 
 def error_message(error):
@@ -44,17 +32,17 @@ def command(arguments, cwd=None, env=None):
 
 def metadata(image):
     match = image_re.fullmatch(image)
-    tag = tag_re.fullmatch(match['tag']) if match else None
+    tag = container_images.STAGING_DRIVER_TAG.fullmatch(match['tag']) if match else None
     if not tag:
         raise ValueError(f"unsupported staging driver tag: {image}")
     return dict(image=image, repository=image.rsplit(':', 1)[0], kernel=tag['kernel'],
-                os_tag=tag['os_tag'], architecture=tag['architecture'], rhel_major=match['image'].removeprefix('doca-driver-rhel'))
+                os_tag=tag['os'], architecture=tag['architecture'], rhel_major=match['image'].removeprefix('doca-driver-rhel'))
 
 
 def nno_channel(image):
     """CI policy: test a signed driver with its matching quarterly NNO channel."""
     match = image_re.fullmatch(image)
-    tag = tag_re.fullmatch(match['tag']) if match else None
+    tag = container_images.STAGING_DRIVER_TAG.fullmatch(match['tag']) if match else None
     release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+',
                            tag['version']) if tag else None
     if not release:
@@ -108,7 +96,7 @@ def nno_version_matches(channel, version):
 
 
 def digest(value):
-    if not isinstance(value, str) or not digest_re.fullmatch(value):
+    if not container_images.is_sha256_digest(value):
         raise ValueError(f"invalid image digest: {value!r}")
     return value
 

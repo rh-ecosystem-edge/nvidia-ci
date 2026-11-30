@@ -18,11 +18,11 @@ from typing import Any
 import requests
 from common import gcs_utils
 
+from nvidia_ci.test_artifacts import STEP_RESULT_PREFIX, STEP_RESULT_STEM, presubmit_index_build_path
 from nno_pair_report import signed
 
 BUCKET = gcs_utils.GCS_BUCKET
-STEP_RESULT_NAME = "nno-step-result.json"
-STEP_RESULT_PREFIX = "nno-step-result-"
+STEP_RESULT_NAME = f"{STEP_RESULT_STEM}.json"
 PR_PATH = re.compile(
     r"^pr-logs/pull/(?P<repo>[^/]+)/(?P<pr>\d+)/(?P<job>[^/]+)/(?P<build>[^/]+)/"
 )
@@ -585,8 +585,9 @@ def _is_not_found(error: requests.HTTPError) -> bool:
 
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
     """List sidecars and, for signed jobs, requests and Prow outcomes."""
-    names = "{nno-step-result*.json,nno-doca2-signed-request.json,nno-discovery-result.json,nno-signed-driver-images.json,started.json,finished.json}"
-    pattern = f"{prefix}**/" + (names if include_metadata else "nno-step-result*.json")
+    sidecars = f"{STEP_RESULT_STEM}*.json"
+    names = f"{{{sidecars},{signed.REQUEST},{signed.DISCOVERY},{signed.WORKERS},started.json,finished.json}}"
+    pattern = f"{prefix}**/" + (names if include_metadata else sidecars)
     if gcs_utils.gcsweb_enabled():
         # The curated client implements only *, ** and ?. Apply the name filter
         # locally instead of relying on GCS's brace expansion in that backend.
@@ -630,13 +631,10 @@ def list_presubmit_builds(job: str, max_builds: int | None) -> list[str]:
         if not re.fullmatch(r"\d+\.txt", filename):
             continue
         link = item.get("metadata", {}).get("x-goog-meta-link", "")
-        match = re.fullmatch(
-            rf"gs://{re.escape(BUCKET)}/(pr-logs/pull/rh-ecosystem-edge_nvidia-ci/\d+/"
-            + re.escape(job) + "/" + re.escape(filename[:-4]) + ")", link,
-        )
-        if not match:
+        build_path = presubmit_index_build_path(link, job, filename[:-4])
+        if build_path is None:
             raise ValueError(f"invalid Prow job index link: {item['name']}")
-        builds.add(match[1])
+        builds.add(build_path)
     return sorted(builds, key=lambda path: int(path.rsplit("/", 1)[-1]), reverse=True)[:max_builds]
 
 

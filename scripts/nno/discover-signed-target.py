@@ -16,8 +16,9 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from _repo_python import openshift, test_artifacts
 from signed_images import (command, config_digest, digest, error_message, identity, image_info, metadata, nno_channel,
-                           release_info, rpm_info, runtime_digests, strip_installer_suffix, toolkit_info, version_re)
+                           release_info, rpm_info, runtime_digests, toolkit_info)
 
 STAGE_REGISTRY = 'registry.stage.redhat.io'
 CATALOG_REGISTRY = 'registry.access.redhat.com'  # Pyxis key for these staging repositories.
@@ -94,12 +95,10 @@ def builds(job, scan_started):
         if created < scan_started - timedelta(days=8):
             continue
         link = item['metadata']['x-goog-meta-link']
-        expected = (r'gs://test-platform-results-public/(pr-logs/pull/rh-ecosystem-edge_nvidia-ci/[0-9]+/'
-                    + re.escape(job) + '/' + re.escape(filename[:-4]) + ')')
-        match = re.fullmatch(expected, link)
-        if not match:
+        build_path = test_artifacts.presubmit_index_build_path(link, job, filename[:-4])
+        if build_path is None:
             raise ValueError('invalid Prow index build link')
-        yield match[1]
+        yield build_path
 
 
 def attempted(images, scan_started, jobs):
@@ -115,7 +114,9 @@ def attempted(images, scan_started, jobs):
                 raise ValueError(f'invalid Prow start timestamp: {started_path}')
             if started < (scan_started - timedelta(days=8)).timestamp() or (job, build_id) == current:
                 continue
-            pattern = build + '/**/{finished.json,nno-discovery-result.json,nno-signed-driver-images.json}'
+            pattern = (
+                f'{build}/**/{{finished.json,{test_artifacts.DISCOVERY_RESULT},{test_artifacts.SIGNED_DRIVER_IMAGES}}}'
+            )
             paths = list(objects(build + '/', pattern))
             if (build + '/finished.json' not in paths
                     and scan_started.timestamp() - started <= UNFINISHED_BUILD_MAX_AGE.total_seconds()):
@@ -126,14 +127,14 @@ def attempted(images, scan_started, jobs):
                 if not path.startswith(build + '/artifacts/'):
                     continue
                 name = path.rsplit('/', 1)[-1]
-                if name not in ('nno-discovery-result.json', 'nno-signed-driver-images.json'):
+                if name not in (test_artifacts.DISCOVERY_RESULT, test_artifacts.SIGNED_DRIVER_IMAGES):
                     continue
-                if name == 'nno-signed-driver-images.json':
+                if name == test_artifacts.SIGNED_DRIVER_IMAGES:
                     if worker_evidence_read:
                         continue
                     worker_evidence_read = True
                 record = read(path)
-                if name == 'nno-discovery-result.json':
+                if name == test_artifacts.DISCOVERY_RESULT:
                     if record['job_name'] != job or str(record['build_id']) != build_id:
                         raise ValueError(f'selection belongs to another build: {path}')
                     if record['outcome'] == 'selected':
@@ -287,7 +288,7 @@ def releases(args):
         supported = installer_versions(args.cluster_profile_dir, args.installer_versions_url)
     else:
         supported = get_json(args.installer_versions_url)
-    exact = {identifier: data for identifier, data in supported.items() if version_re.fullmatch(identifier)}
+    exact = {identifier: data for identifier, data in supported.items() if openshift.OPENSHIFT_VERSION.fullmatch(identifier)}
     if not exact:
         raise ValueError('Assisted must expose exact installer versions; minor-only identifiers cannot select a payload')
     architecture = {'amd64': 'x86_64'}.get(args.architecture, args.architecture)
@@ -298,7 +299,7 @@ def releases(args):
         for tag in stream['tags']:
             if tag['phase'] != 'Accepted':
                 continue
-            key = strip_installer_suffix(tag['name']), multi
+            key = openshift.strip_installer_suffix(tag['name']), multi
             payload = tag['pullSpec']
             # Older stable tags may refer to a protected CI mirror, not the installer image.
             if payload.startswith('registry.ci.openshift.org/'):
@@ -309,7 +310,7 @@ def releases(args):
             payloads[key] = payload
     result = []
     for identifier, data in exact.items():
-        version = strip_installer_suffix(identifier)
+        version = openshift.strip_installer_suffix(identifier)
         payload = payloads.get((version, identifier.endswith('-multi')))
         if payload and architecture in data['cpu_architectures']:
             result.append(dict(version=version, installer_version=identifier, payload=payload))
@@ -389,7 +390,7 @@ def main():
     result = dict(schema_version=1, job_name=os.environ.get('JOB_NAME', 'local'), build_id=os.environ.get('BUILD_ID', 'local'),
                   started_at=started.isoformat(), outcome='failed', selected=None)
     try:
-        names = ['nno-discovery-result.json', 'nno-selected-request.json', 'nno-doca2-signed-request.json',
+        names = [test_artifacts.DISCOVERY_RESULT, 'nno-selected-request.json', test_artifacts.SIGNED_REQUEST,
                  'dpf-openshift-version', 'ofed-pullspec', 'skip-work-steps']
         if any((directory / name).exists() for directory in (args.output_dir, args.shared_dir) for name in names):
             raise ValueError('discovery requires fresh output and signed handoff directories')
@@ -421,7 +422,7 @@ def main():
         print('NNO discovery failed: ' + result['error'], file=sys.stderr)
     result['finished_at'] = datetime.now(timezone.utc).isoformat()
     for directory in (args.output_dir, args.shared_dir):
-        write_json(directory / 'nno-discovery-result.json', result)
+        write_json(directory / test_artifacts.DISCOVERY_RESULT, result)
     if result['outcome'] == 'no_work':
         (args.shared_dir / 'skip-work-steps').touch()
     print('NNO discovery outcome=' + result['outcome'])
