@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 
-import re
 import requests
 import semver
 
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
 from gpu_operator_versions.settings import Settings
-from typing import Pattern, AnyStr
 from common.utils import logger
 from gpu_operator_versions.version_utils import max_version
 
@@ -16,15 +17,15 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     """
     Fetches accepted OpenShift versions from the 4-stable and 5-stable release streams.
 
-    The function filters out versions based on the regex pattern defined in settings.ignored_versions.
+    The function filters out versions based on the PEP 440 specifier in settings.ignored_ocp_versions.
     For each minor version (e.g., 4.12 and 5.0), only the highest patch version is kept.
 
     Returns:
         dict: A dictionary mapping minor versions (e.g., '4.12') to their highest patch version (e.g., '4.12.3').
     """
 
-    logger.info(f'Ignored versions: {settings.ignored_versions}')
-    ignored_regex: Pattern[AnyStr] = re.compile(settings.ignored_versions)
+    logger.info(f'Ignored OCP versions: {settings.ignored_ocp_versions}')
+    spec = SpecifierSet(settings.ignored_ocp_versions) if settings.ignored_ocp_versions else None
     versions: dict = {}
 
     logger.info('Listing accepted OpenShift versions')
@@ -39,14 +40,10 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     logger.debug(f'Received OpenShift versions: {accepted_versions}')
 
     for ver in accepted_versions:
-        if ignored_regex.fullmatch(ver):
-            logger.debug(f'Exact version {ver} is ignored')
-            continue
-
         sem_ver = semver.VersionInfo.parse(ver)
         minor = f'{sem_ver.major}.{sem_ver.minor}'
-        if ignored_regex.fullmatch(minor):
-            logger.debug(f'Version {ver} is ignored because all {minor} are ignored')
+        if spec is not None and Version(minor) in spec:
+            logger.debug(f'Version {ver} is ignored because {minor} matches specifier "{settings.ignored_ocp_versions}"')
             continue
 
         patches = versions.get(minor)

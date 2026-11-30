@@ -2,8 +2,10 @@ import os
 import json
 from pathlib import Path
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
 class Settings:
-    ignored_versions: str
+    ignored_ocp_versions: str
     version_file_path: str
     tests_to_trigger_file_path: str
     settings_file_path: str
@@ -33,11 +35,18 @@ class Settings:
         # Load support matrix
         self.support_matrix = self._load_support_matrix()
 
-        # Get ignored_versions from support matrix or fall back to env var
-        self.ignored_versions = self.support_matrix.get(
-            "ignored_versions_regex",
-            os.getenv("OCP_IGNORED_VERSIONS_REGEX", "x^")
-        ).rstrip()
+        # Get ignored_ocp_versions from support matrix or fall back to env var
+        raw = self.support_matrix.get(
+            "ignored_ocp_versions",
+            os.getenv("OCP_IGNORED_VERSIONS", "")
+        ).strip()
+        try:
+            SpecifierSet(raw)
+        except InvalidSpecifier as e:
+            raise ValueError(
+                f'Invalid ignored_ocp_versions specifier "{raw}": {e}'
+            ) from e
+        self.ignored_ocp_versions = raw
 
     def _load_support_matrix(self) -> dict:
         """Load the OpenShift support matrix configuration."""

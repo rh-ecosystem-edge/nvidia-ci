@@ -59,7 +59,7 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
       "status": "active"
     }
   },
-  "ignored_versions_regex": "^4.[0-9]$|^4.1[0-1]$"
+  "ignored_ocp_versions": "<4.12"
 }
 ```
 
