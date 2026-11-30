@@ -40,6 +40,11 @@ const (
 	// confirmationPollInterval is how frequently we re-check the ClusterPolicy during
 	// the confirmation period.
 	confirmationPollInterval = 10 * time.Second
+
+	// diagnosticTimeout is the maximum time allowed for a single diagnostic
+	// API call. This prevents diagnostic helpers from blocking the poll loop
+	// if the API server becomes unresponsive.
+	diagnosticTimeout = 30 * time.Second
 )
 
 // ClusterPolicyReady waits until the ClusterPolicy reaches and sustains the "ready" state.
@@ -74,8 +79,8 @@ func ClusterPolicyReady(apiClient *clients.Settings, clusterPolicyName string, p
 			if currentState != stateReady {
 				glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy %s is currently in %q state",
 					clusterPolicy.Object.Name, currentState)
-				logGPUOperatorPodDiagnostics(apiClient)
-				logGPUNodeLabels(apiClient)
+				logGPUOperatorPodDiagnostics(ctx, apiClient)
+				logGPUNodeLabels(ctx, apiClient)
 
 				return false, nil
 			}
@@ -94,7 +99,7 @@ func ClusterPolicyReady(apiClient *clients.Settings, clusterPolicyName string, p
 				glog.V(gpuparams.GpuLogLevel).Infof(
 					"ClusterPolicy %s reverted from %q during confirmation, resuming main poll loop",
 					clusterPolicyName, stateReady)
-				logGPUOperatorPodDiagnostics(apiClient)
+				logGPUOperatorPodDiagnostics(ctx, apiClient)
 
 				return false, nil
 			}
@@ -149,11 +154,67 @@ func confirmClusterPolicyReady(apiClient *clients.Settings, clusterPolicyName st
 	return true, nil
 }
 
+// listPodsWithContext wraps pod.List with context cancellation support. Because
+// pod.List uses context.TODO() internally and cannot be cancelled, this function
+// runs the list in a goroutine and returns early if the context expires.
+func listPodsWithContext(ctx context.Context, apiClient *clients.Settings, namespace string) ([]*pod.Builder, error) {
+	type result struct {
+		pods []*pod.Builder
+		err  error
+	}
+
+	ch := make(chan result, 1)
+
+	go func() {
+		pods, err := pod.List(apiClient, namespace)
+		ch <- result{pods, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.pods, r.err
+	}
+}
+
+// listNodesWithContext wraps nodes.List with context cancellation support. Because
+// nodes.List uses context.TODO() internally and cannot be cancelled, this function
+// runs the list in a goroutine and returns early if the context expires.
+func listNodesWithContext(ctx context.Context, apiClient *clients.Settings,
+	options metav1.ListOptions) ([]*nodes.Builder, error) {
+	type result struct {
+		nodes []*nodes.Builder
+		err   error
+	}
+
+	ch := make(chan result, 1)
+
+	go func() {
+		n, err := nodes.List(apiClient, options)
+		ch <- result{n, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.nodes, r.err
+	}
+}
+
 // logGPUOperatorPodDiagnostics logs a one-line summary per pod in the nvidia-gpu-operator
 // namespace, including pod phase and container status. This aids debugging when the
 // ClusterPolicy is not yet ready.
-func logGPUOperatorPodDiagnostics(apiClient *clients.Settings) {
-	pods, err := pod.List(apiClient, nvidiagpu.NvidiaGPUNamespace)
+//
+// The ctx parameter bounds how long the diagnostic API call may take. If the context
+// expires before the list completes, the function logs the timeout and returns without
+// affecting the caller's readiness decision.
+func logGPUOperatorPodDiagnostics(ctx context.Context, apiClient *clients.Settings) {
+	diagCtx, diagCancel := context.WithTimeout(ctx, diagnosticTimeout)
+	defer diagCancel()
+
+	pods, err := listPodsWithContext(diagCtx, apiClient, nvidiagpu.NvidiaGPUNamespace)
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"[diagnostics] failed to list pods in %s: %v", nvidiagpu.NvidiaGPUNamespace, err)
@@ -239,8 +300,15 @@ func formatContainerStatuses(kind string, statuses []corev1.ContainerStatus) str
 
 // logGPUNodeLabels logs GPU-related labels (nvidia.com/gpu.count, nvidia.com/gpu.product)
 // on nodes that have the nvidia.com/gpu.present label.
-func logGPUNodeLabels(apiClient *clients.Settings) {
-	gpuNodes, err := nodes.List(apiClient, metav1.ListOptions{
+//
+// The ctx parameter bounds how long the diagnostic API call may take. If the context
+// expires before the list completes, the function logs the timeout and returns without
+// affecting the caller's readiness decision.
+func logGPUNodeLabels(ctx context.Context, apiClient *clients.Settings) {
+	diagCtx, diagCancel := context.WithTimeout(ctx, diagnosticTimeout)
+	defer diagCancel()
+
+	gpuNodes, err := listNodesWithContext(diagCtx, apiClient, metav1.ListOptions{
 		LabelSelector: nvidiagpu.GPUPresentLabel,
 	})
 	if err != nil {
