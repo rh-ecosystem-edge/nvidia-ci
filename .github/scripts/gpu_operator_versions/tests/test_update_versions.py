@@ -12,9 +12,11 @@ from gpu_operator_versions.update_versions import (
     calculate_diffs,
     create_tests_commands,
     create_tests_matrix,
+    filter_gpu_versions_by_constraint,
     filter_new_gpu_versions_by_catalog,
     get_gpu_releases_for_tests,
-    main
+    is_version_constraint,
+    main,
 )
 
 base_versions = {
@@ -122,7 +124,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         diff = {'gpu-main-latest': 'B'}
         support_matrix = {
             "openshift_support": {
-                "4.10": {"status": "maintenance", "pinned_gpu_operator": ["21.3"]},
+                "4.10": {"status": "maintenance", "gpu_operator_versions": ["21.3"]},
                 "4.11": {"status": "active"}
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
@@ -145,7 +147,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         diff = {'gpu-operator': {'25.1': '25.1.1'}}
         support_matrix = {
             "openshift_support": {
-                "4.11": {"status": "maintenance", "pinned_gpu_operator": ["25.1"]}
+                "4.11": {"status": "maintenance", "gpu_operator_versions": ["25.1"]}
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
@@ -159,7 +161,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         diff = {'gpu-operator': {'25.3': '25.3.0'}}
         support_matrix = {
             "openshift_support": {
-                "4.11": {"status": "maintenance", "pinned_gpu_operator": ["25.1"]}
+                "4.11": {"status": "maintenance", "gpu_operator_versions": ["25.1"]}
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
@@ -180,7 +182,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         diff = {'ocp': {'4.12': '4.12.2'}}
         support_matrix = {
             "openshift_support": {
-                "4.12": {"status": "maintenance", "pinned_gpu_operator": ["25.3"]}
+                "4.12": {"status": "maintenance", "gpu_operator_versions": ["25.3"]}
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
@@ -194,7 +196,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         diff = {'ocp': {'4.12': '4.12.2'}}
         support_matrix = {
             "openshift_support": {
-                "4.12": {"status": "maintenance", "pinned_gpu_operator": ["24.4", "25.3"]}
+                "4.12": {"status": "maintenance", "gpu_operator_versions": ["24.4", "25.3"]}
             },
             "defaults": {"unlisted_versions": {"status": "active"}}
         }
@@ -222,11 +224,143 @@ class TestCreateTestsMatrix(unittest.TestCase):
             ('5.0', '26.7', None),
         })
 
+    def test_active_ocp_with_version_constraint(self):
+        """Active OCP with >=X.Y constraint should filter GPU versions."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
+        # 26.3 should be excluded from OCP 5.0 tests (doesn't satisfy >=26.7)
+        self.assertEqual(tests, {('5.0', '26.7', None)})
+
+    def test_active_ocp_constraint_excludes_all(self):
+        """When no GPU versions satisfy the constraint, no tests are generated."""
+        diff = {'ocp': {'5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=27.0"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['5.0'], ['26.3', '26.7'], support_matrix)
+        self.assertEqual(tests, set())
+
+    def test_gpu_change_respects_ocp_constraint(self):
+        """GPU operator changes should respect per-OCP version constraints."""
+        diff = {'gpu-operator': {'26.3': '26.3.5'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
+        # 26.3 should only test on 4.20 (active, no constraint), not on 5.0
+        self.assertEqual(tests, {('4.20', '26.3', None)})
+
+    def test_gpu_change_satisfies_constraint(self):
+        """GPU operator changes that satisfy the constraint should include that OCP version."""
+        diff = {'gpu-operator': {'26.7': '26.7.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
+        # 26.7 satisfies >=26.7, so both OCP versions should be tested
+        self.assertEqual(tests, {('4.20', '26.7', None), ('5.0', '26.7', None)})
+
+    def test_mixed_maintenance_and_constraint(self):
+        """Mixed maintenance (list) and active (constraint) OCP versions."""
+        diff = {'ocp': {'4.17': '4.17.5', '5.0': '5.0.2'}}
+        support_matrix = {
+            "openshift_support": {
+                "4.17": {"status": "maintenance", "gpu_operator_versions": ["26.3"]},
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        tests = create_tests_matrix(
+            diff, ['4.17', '5.0'], ['26.3', '26.7'], support_matrix)
+        # 4.17 maintenance: test with pinned 26.3
+        # 5.0 active with >=26.7: test only with 26.7
+        self.assertEqual(tests, {('4.17', '26.3', None), ('5.0', '26.7', None)})
+
     def test_no_changes(self):
         diff = {}
         tests = create_tests_matrix(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], default_support_matrix)
         self.assertEqual(tests, set())
+
+
+class TestVersionConstraint(unittest.TestCase):
+    """Tests for PEP 440 version constraint parsing and filtering."""
+
+    def test_is_version_constraint_gte(self):
+        self.assertTrue(is_version_constraint(">=26.7"))
+        self.assertTrue(is_version_constraint(">=1.0"))
+
+    def test_is_version_constraint_other_operators(self):
+        self.assertTrue(is_version_constraint("!=27.0"))
+        self.assertTrue(is_version_constraint("<28.0"))
+        self.assertTrue(is_version_constraint("<=26.7"))
+        self.assertTrue(is_version_constraint(">26.3"))
+        self.assertTrue(is_version_constraint("==26.7"))
+        self.assertTrue(is_version_constraint("~=26.7"))
+
+    def test_is_version_constraint_compound(self):
+        self.assertTrue(is_version_constraint(">=26.7,!=27.0"))
+
+    def test_is_version_constraint_false(self):
+        self.assertFalse(is_version_constraint("26.7"))
+        self.assertFalse(is_version_constraint(["26.7"]))
+        self.assertFalse(is_version_constraint(None))
+
+    def test_filter_gte_constraint(self):
+        versions = ["25.3", "26.3", "26.7", "27.0"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, ">=26.7"),
+            ["26.7", "27.0"])
+
+    def test_filter_gte_constraint_exact_match(self):
+        versions = ["26.3", "26.7"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, ">=26.7"),
+            ["26.7"])
+
+    def test_filter_gte_constraint_none_match(self):
+        versions = ["25.3", "26.3"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, ">=26.7"),
+            [])
+
+    def test_filter_gte_constraint_all_match(self):
+        versions = ["26.7", "27.0", "28.1"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, ">=26.7"),
+            ["26.7", "27.0", "28.1"])
+
+    def test_filter_compound_constraint(self):
+        """Compound specifiers like '>=26.7,!=27.0' should exclude both."""
+        versions = ["26.3", "26.7", "27.0", "27.1"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, ">=26.7,!=27.0"),
+            ["26.7", "27.1"])
+
+    def test_filter_lt_constraint(self):
+        versions = ["25.3", "26.3", "26.7"]
+        self.assertEqual(
+            filter_gpu_versions_by_constraint(versions, "<26.7"),
+            ["25.3", "26.3"])
 
 
 class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
