@@ -73,7 +73,7 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 
 	// Get the actual GPU count from the nodes and apply the nvidia-ci.max-gpu parameter
 	By("Get GPU count and apply nvidia-ci.max-gpu parameter")
-	effectiveGPUCount := EffectiveGPUCount(workerNodeSelector)
+	effectiveGPUCount := nvidiagpu.EffectiveGPUCount(workerNodeSelector)
 
 	// Read MIG parameter from CLI parameter, returns -1 for random selection
 	// Select MIG profile and index to be used later
@@ -254,7 +254,7 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	var SumOfMixedCnt int
 	if migInstanceCounts != nil {
 		migDefaults = MigDefaultsFromCounts(migInstanceCounts, migCapabilities)
-		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, EffectiveGPUCount(workerNodeSelector))
+		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Updated MigCapabilities: %v", migCapabilities)
 		if SumOfMixedCnt == 0 {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("%s strategy=%s instances=%s count=%d", colorLog(colorGreen+colorBold,
@@ -336,7 +336,7 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 		var migErr error
 		migDefaults, migErr = ReadMIGDefaultsFromNode(workerNodeSelector)
 		Expect(migErr).ToNot(HaveOccurred(), "error reading MIG defaults from node labels")
-		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, EffectiveGPUCount(workerNodeSelector))
+		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Updated MigCapabilities from node defaults: %v", migCapabilities)
 		if SumOfMixedCnt == 0 {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("%s strategy=%s count=%d", colorLog(colorGreen+colorBold,
@@ -457,7 +457,7 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 	burnImageName map[string]string, workerNodeSelector map[string]string, cleanupAfterTest bool) {
 
 	By("Check GPU count on GPU nodes")
-	gpuCount := EffectiveGPUCount(workerNodeSelector)
+	gpuCount := nvidiagpu.EffectiveGPUCount(workerNodeSelector)
 
 	By("Read and validate time.slicing.instances")
 	_ = ReadTimeSlicingParameters(gpuCount)
@@ -1075,71 +1075,6 @@ sharing:
 	return map[string]string{gpuProduct: yaml}
 }
 
-// GPUCountFromNode returns the number of GPUs on the first node matching nodeSelector.
-// It reads the GFD label nvidia.com/gpu.count from the node description, then falls
-// back to status.capacity nvidia.com/gpu.
-func GPUCountFromNode(apiClient *clients.Settings, nodeSelector map[string]string) (int, error) {
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "GPUCountFromNode"))
-	if apiClient == nil {
-		return 0, fmt.Errorf("apiClient is nil")
-	}
-	if len(nodeSelector) == 0 {
-		return 0, fmt.Errorf("nodeSelector is empty")
-	}
-
-	nodeBuilders, err := nodes.List(apiClient, metav1.ListOptions{LabelSelector: labels.Set(nodeSelector).String()})
-	if err != nil {
-		return 0, fmt.Errorf("list nodes matching %v: %w", nodeSelector, err)
-	}
-	if len(nodeBuilders) == 0 {
-		return 0, fmt.Errorf("no nodes found matching selector %v", nodeSelector)
-	}
-
-	for _, nb := range nodeBuilders {
-		count, source, err := gpuCountFromNodeObject(nb.Object)
-		if err != nil {
-			glog.V(gpuparams.GpuLogLevel).Infof("Node %s: %v", nb.Object.Name, err)
-			continue
-		}
-		glog.V(gpuparams.GpuLogLevel).Infof("Node %s GPU count=%d (%s)", nb.Object.Name, count, source)
-		return count, nil
-	}
-	return 0, fmt.Errorf("no GPU count found on nodes matching %v (looked at %s and capacity %s)",
-		nodeSelector, gpuCountLabelKey, nvidiagpu.GPUCapacityKey)
-}
-
-// EffectiveGPUCount reads the physical GPU count from a worker node, clamps it
-// via ClampMaxGPU, and returns the effective count for gpu-burn workloads.
-func EffectiveGPUCount(workerNodeSelector map[string]string) int {
-	nodeGPUCount, err := GPUCountFromNode(inittools.APIClient, workerNodeSelector)
-	Expect(err).ToNot(HaveOccurred(), "error getting GPU count from GPU nodes: %v", err)
-	gpuCount := ClampMaxGPU(nodeGPUCount)
-	glog.V(gpuparams.GpuLogLevel).Infof("GPU count: node=%d, effective=%d", nodeGPUCount, gpuCount)
-	return gpuCount
-}
-
-// ClampMaxGPU returns the effective GPU count for gpu-burn pods based on
-// the --nvidia-ci.max-gpu CLI parameter and the physical GPU count on the node.
-// If the parameter was not given (defaultMaxGPU), returns 1.
-// Otherwise clamps the value to [1, nodeGPUCount].
-func ClampMaxGPU(nodeGPUCount int) int {
-	if MaxGPUParam == defaultMaxGPU {
-		glog.V(gpuparams.GpuLogLevel).Infof("--nvidia-ci.max-gpu not set, defaulting to 1")
-		return 1
-	}
-	result := MaxGPUParam
-	if result < 1 {
-		glog.V(gpuparams.GpuLogLevel).Infof("--nvidia-ci.max-gpu=%d below minimum, clamping to 1", result)
-		result = 1
-	}
-	if result > nodeGPUCount {
-		glog.V(gpuparams.GpuLogLevel).Infof("--nvidia-ci.max-gpu=%d exceeds node GPU count %d, clamping to %d", result, nodeGPUCount, nodeGPUCount)
-		result = nodeGPUCount
-	}
-	glog.V(gpuparams.GpuLogLevel).Infof("Effective max GPU count for gpu-burn: %d (param=%d, node=%d)", result, MaxGPUParam, nodeGPUCount)
-	return result
-}
-
 // GetDefaultsForMixedStrategy reads GFD node labels of the form
 // nvidia.com/mig-<profile>.count=<N> from the first matching GPU node and
 // returns them as a slice of MigDefaultInfo in label-iteration order.
@@ -1201,63 +1136,6 @@ func GetDefaultsForMixedStrategy(apiClient *clients.Settings,
 	return nil, fmt.Errorf("no nvidia.com/mig-*.count labels found on nodes matching %v", nodeSelector)
 }
 
-func gpuCountFromNodeObject(node *corev1.Node) (int, string, error) {
-	if node == nil {
-		return 0, "", fmt.Errorf("node is nil")
-	}
-	if node.Labels != nil {
-		if s := node.Labels[gpuCountLabelKey]; s != "" {
-			n, err := strconv.Atoi(s)
-			if err != nil {
-				return 0, "", fmt.Errorf("label %s=%q is not an integer: %w", gpuCountLabelKey, s, err)
-			}
-			if n <= 0 {
-				return 0, "", fmt.Errorf("label %s=%d, expected > 0", gpuCountLabelKey, n)
-			}
-			return n, gpuCountLabelKey, nil
-		}
-	}
-	qty, ok := node.Status.Capacity[corev1.ResourceName(nvidiagpu.GPUCapacityKey)]
-	if !ok {
-		return 0, "", fmt.Errorf("missing %s label and %s capacity", gpuCountLabelKey, nvidiagpu.GPUCapacityKey)
-	}
-	n := int(qty.Value())
-	if n <= 0 {
-		return 0, "", fmt.Errorf("capacity %s=%d, expected > 0", nvidiagpu.GPUCapacityKey, n)
-	}
-	return n, "status.capacity " + nvidiagpu.GPUCapacityKey, nil
-}
-
-func firstGPUProductFromNodes(apiClient *clients.Settings, nodeSelector map[string]string) string {
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "firstGPUProductFromNodes"))
-	nodeBuilders, err := nodes.List(apiClient, metav1.ListOptions{LabelSelector: labels.Set(nodeSelector).String()})
-	if err != nil || len(nodeBuilders) == 0 {
-		return ""
-	}
-	for _, nb := range nodeBuilders {
-		if nb.Definition.Labels == nil {
-			continue
-		}
-		if v := nb.Definition.Labels[gpuProductLabelKey]; v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func waitForGPUProductLabel(apiClient *clients.Settings, nodeSelector map[string]string, poll, timeout time.Duration) (string, error) {
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "waitForGPUProductLabel"))
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if p := firstGPUProductFromNodes(apiClient, nodeSelector); p != "" {
-			return p, nil
-		}
-		time.Sleep(poll)
-	}
-	return "", fmt.Errorf("timeout after %v waiting for label %s on nodes matching %v",
-		timeout, gpuProductLabelKey, nodeSelector)
-}
-
 // applyDevicePluginConfigNodeLabels sets nvidia.com/device-plugin.config to the stable ConfigMap key on GPU
 // worker nodes. Nodes are matched when base(nvidia.com/gpu.product) equals the ConfigMap key, so labeling
 // works whether or not GFD has already appended -SHARED to gpu.product.
@@ -1273,16 +1151,16 @@ func applyDevicePluginConfigNodeLabels(apiClient *clients.Settings, cmData map[s
 		if nb.Definition.Labels == nil {
 			continue
 		}
-		gpuProduct := nb.Definition.Labels[gpuProductLabelKey]
+		gpuProduct := nb.Definition.Labels[nvidiagpu.GPUProductLabelKey]
 		if gpuProduct == "" {
 			glog.V(gpuparams.GpuLogLevel).Infof("Node %s has no %s label; skipping %s",
-				nb.Definition.Name, gpuProductLabelKey, devicePluginConfigLabel)
+				nb.Definition.Name, nvidiagpu.GPUProductLabelKey, devicePluginConfigLabel)
 			continue
 		}
 		configKey := baseGPUProductName(gpuProduct)
 		if _, ok := cmData[configKey]; !ok {
 			glog.V(gpuparams.GpuLogLevel).Infof("Node %s %s=%q (base %q) has no device-plugin ConfigMap entry; skipping %s",
-				nb.Definition.Name, gpuProductLabelKey, gpuProduct, configKey, devicePluginConfigLabel)
+				nb.Definition.Name, nvidiagpu.GPUProductLabelKey, gpuProduct, configKey, devicePluginConfigLabel)
 			continue
 		}
 		nb = nb.WithLabel(devicePluginConfigLabel, configKey)
@@ -1290,7 +1168,7 @@ func applyDevicePluginConfigNodeLabels(apiClient *clients.Settings, cmData map[s
 			return fmt.Errorf("label node %s with %s=%s: %w", nb.Definition.Name, devicePluginConfigLabel, configKey, err)
 		}
 		glog.V(gpuparams.GpuLogLevel).Infof("Labeled node %s: %s=%s (%s=%q)",
-			nb.Definition.Name, devicePluginConfigLabel, configKey, gpuProductLabelKey, gpuProduct)
+			nb.Definition.Name, devicePluginConfigLabel, configKey, nvidiagpu.GPUProductLabelKey, gpuProduct)
 	}
 	return nil
 }
@@ -1304,7 +1182,7 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 		return nil, fmt.Errorf("time-slicing replicas must be > 0, got %d", replicas)
 	}
 	if len(workerNodeSelector) == 0 {
-		return nil, fmt.Errorf("workerNodeSelector must not be empty (needed to discover %s when gpuProduct is empty)", gpuProductLabelKey)
+		return nil, fmt.Errorf("workerNodeSelector must not be empty (needed to discover %s when gpuProduct is empty)", nvidiagpu.GPUProductLabelKey)
 	}
 
 	cpBuilder, err := nvidiagpu.Pull(apiClient, nvidiagpu.ClusterPolicyName)
@@ -1321,12 +1199,12 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 	product := baseGPUProductName(gpuProduct)
 	if product == "" {
 		var werr error
-		discovered, werr := waitForGPUProductLabel(apiClient, workerNodeSelector, nvidiagpu.LabelCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
+		discovered, werr := nvidiagpu.WaitForGPUProductLabel(apiClient, workerNodeSelector, nvidiagpu.LabelCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 		if werr != nil {
 			return nil, werr
 		}
 		product = baseGPUProductName(discovered)
-		glog.V(gpuparams.GpuLogLevel).Infof("Discovered %s=%q (stable key %q)", gpuProductLabelKey, discovered, product)
+		glog.V(gpuparams.GpuLogLevel).Infof("Discovered %s=%q (stable key %q)", nvidiagpu.GPUProductLabelKey, discovered, product)
 	}
 	if product == "" {
 		return nil, fmt.Errorf("empty GPU product name after stripping %q suffix", gpuProductSharedSuffix)
@@ -2274,9 +2152,9 @@ func LogCLIParameterValues() {
 
 	wasProvided := IsFlagProvided("nvidia-ci.max-gpu")
 	if !wasProvided {
-		GinkgoWriter.Printf("Flag --nvidia-ci.max-gpu not provided, using default: %d\n", MaxGPUParam)
+		GinkgoWriter.Printf("Flag --nvidia-ci.max-gpu not provided, using default: %d\n", nvidiagpu.MaxGPUParam)
 	} else {
-		glog.V(gpuparams.Gpu10LogLevel).Infof("%s %d", colorLog(colorCyan+colorBold, "Value of --nvidia-ci.max-gpu parameter: "), MaxGPUParam)
+		glog.V(gpuparams.Gpu10LogLevel).Infof("%s %d", colorLog(colorCyan+colorBold, "Value of --nvidia-ci.max-gpu parameter: "), nvidiagpu.MaxGPUParam)
 	}
 
 	wasProvided = IsFlagProvided("nvidia-ci.burntime")

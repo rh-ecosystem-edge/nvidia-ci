@@ -888,7 +888,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			By("Check GPU count on GPU nodes and apply --nvidia-ci.max-gpu")
-			gpuCount = mig.EffectiveGPUCount(WorkerNodeSelector)
+			gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
 
 			By("Create GPU Burn namespace 'test-gpu-burn'")
 			gpuBurnNsBuilder := namespace.NewBuilder(inittools.APIClient, burn.Namespace)
@@ -1529,7 +1529,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				"namespace '%s'", BurnImageName[clusterArchitecture], burn.Namespace)
 
 			By("Check GPU count on GPU nodes and apply --nvidia-ci.max-gpu")
-			gpuCount = mig.EffectiveGPUCount(WorkerNodeSelector)
+			gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
 
 			By("Get Cluster Architecture from first GPU enabled worker node")
 			glog.V(gpuparams.GpuLogLevel).Infof("Getting cluster architecture from nodes with "+
