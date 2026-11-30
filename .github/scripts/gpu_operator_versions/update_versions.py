@@ -96,7 +96,7 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
             # Filter GPU releases: union of all specifiers (OR semantics)
             effective_gpu_releases = set()
             for spec_str in gpu_versions_config:
-                spec = SpecifierSet(spec_str)  # InvalidSpecifier propagates naturally
+                spec = SpecifierSet(spec_str, prereleases=True)  # InvalidSpecifier propagates naturally
                 effective_gpu_releases.update(v for v in gpu_releases if Version(v) in spec)
             effective_gpu_releases = sorted(effective_gpu_releases)
             logger.info(
@@ -148,7 +148,7 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
 
             if gpu_versions_config:
                 version = Version(gpu_version)
-                if not any(version in SpecifierSet(spec_str) for spec_str in gpu_versions_config):
+                if not any(version in SpecifierSet(spec_str, prereleases=True) for spec_str in gpu_versions_config):
                     logger.info(
                         f'GPU operator {gpu_version} does not satisfy specifiers '
                         f'{gpu_versions_config} for OCP {ocp_version} - skipping')
