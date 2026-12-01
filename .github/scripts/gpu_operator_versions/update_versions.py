@@ -41,6 +41,12 @@ def save_tests_commands(tests_commands: set, file_path: str):
             f.write(command + "\n")
 
 
+def save_config_warnings(config_warnings: list[str], file_path: str):
+    with open(file_path, "w+") as f:
+        for warning in sorted(set(config_warnings)):
+            f.write(warning + "\n")
+
+
 def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
     """Get and validate support configuration for an OpenShift version."""
     ocp_support = support_matrix.get(CONFIG_OPENSHIFT_SUPPORT, {})
@@ -85,6 +91,40 @@ def filter_gpu_releases(gpu_releases: list, specifiers: list[SpecifierSet]) -> l
         release for release in gpu_releases
         if any(Version(release) in specifier for specifier in specifiers)
     ]
+
+
+def collect_config_warnings(ocp_releases: list, gpu_releases: list,
+                           support_matrix: dict) -> list[str]:
+    """Return short, actionable warnings for support entries that select nothing."""
+    warnings = []
+
+    for ocp_version in ocp_releases:
+        config = get_ocp_support_config(ocp_version, support_matrix)
+        status = config.get(CONFIG_STATUS)
+        configured = config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
+
+        if not configured:
+            if status == STATUS_MAINTENANCE:
+                warnings.append(
+                    f'OCP {ocp_version}: maintenance support has no GPU operator constraint; '
+                    f'update or remove the entry'
+                )
+            continue
+
+        specifiers = parse_gpu_operator_specifiers(config)
+        if not filter_gpu_releases(gpu_releases, specifiers):
+            if status == STATUS_ACTIVE:
+                warnings.append(
+                    f'OCP {ocp_version}: GPU operator constraint {configured} matched no eligible '
+                    f'releases; update the constraint or wait for a compatible release'
+                )
+            else:
+                warnings.append(
+                    f'OCP {ocp_version}: maintenance GPU operator constraint {configured} matched '
+                    f'no eligible releases; update or remove the maintenance entry'
+                )
+
+    return sorted(set(warnings))
 
 
 def get_active_ocp_versions(ocp_releases: list, support_matrix: dict) -> list:
@@ -405,6 +445,19 @@ def main():
         for channel in latest_gpu_channels
     }
 
+    ocp_releases = list(ocp_versions.keys())
+    config_warnings = collect_config_warnings(
+        ocp_releases,
+        list(gpu_versions),
+        settings.support_matrix
+    )
+    if settings.allowed_ocp_versions and not ocp_releases:
+        config_warnings.append(
+            f'No OpenShift versions match allowed_ocp_versions '
+            f'"{settings.allowed_ocp_versions}"; update the allow-list'
+        )
+    save_config_warnings(config_warnings, settings.config_warnings_file_path)
+
     new_versions = {
         VERSION_GPU_MAIN_LATEST: sha,
         VERSION_GPU_OPERATOR: gpu_versions,
@@ -433,7 +486,6 @@ def main():
 
     # Use final_versions (after catalog filtering) instead of raw gpu_versions
     # to ensure tests are only generated for versions actually tracked in versions.json.
-    ocp_releases = list(ocp_versions.keys())
     gpu_releases = get_gpu_releases_for_tests(final_versions, latest_gpu_channels)
 
     # Parse every consumed constraint and build test commands before changing
