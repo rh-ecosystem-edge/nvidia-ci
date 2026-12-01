@@ -139,8 +139,18 @@ var _ = Describe("EnvPrep", Label(tsparams.EnvPrepLabelSuite), func() {
 		// test PVC: bound, written to and read back through the volume.
 		It("Configure and validate VM storage (HostPath Provisioner)", Label("vm-storage"), func() {
 
+			By("Check that the HostPath Provisioner CRD is served")
+			hppCRDServed, err := cnv.IsHostPathProvisionerCRDServed(inittools.APIClient)
+			Expect(err).ToNot(HaveOccurred(), "error checking the HostPathProvisioner CRD: %v", err)
+
+			if !hppCRDServed {
+				Skip("the HostPathProvisioner CRD is not served - OpenShift Virtualization (CNV) " +
+					"is not installed (the CRD comes with the CNV operator). Run the cnv suite " +
+					"first, then re-run this testcase to configure and validate VM storage")
+			}
+
 			By("Ensure the HostPathProvisioner resource")
-			err := cnv.EnsureHostPathProvisioner(inittools.APIClient,
+			err = cnv.EnsureHostPathProvisioner(inittools.APIClient,
 				cnv.HostPathStoragePoolName, cnv.HostPathStoragePoolPath)
 			Expect(err).ToNot(HaveOccurred(), "failed to ensure HostPathProvisioner: %v", err)
 

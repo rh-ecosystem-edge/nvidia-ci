@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 )
 
 // hostPathProvisionerGVR identifies the HostPathProvisioner CRD. No generated Go
@@ -19,6 +20,34 @@ var hostPathProvisionerGVR = schema.GroupVersionResource{
 	Group:    HPPAPIGroup,
 	Version:  HPPAPIVersion,
 	Resource: HPPResource,
+}
+
+// IsHostPathProvisionerCRDServed returns true if the HostPathProvisioner CRD is
+// being served by the API server. The CRD is installed by the OpenShift
+// Virtualization (CNV) operator, so VM storage can only be configured once the
+// cnv suite has installed CNV.
+func IsHostPathProvisionerCRDServed(apiClient *clients.Settings) (bool, error) {
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(apiClient.Config)
+	if err != nil {
+		return false, fmt.Errorf("failed to create discovery client: %w", err)
+	}
+
+	groupVersion := fmt.Sprintf("%s/%s", HPPAPIGroup, HPPAPIVersion)
+
+	resourceList, err := discoveryClient.ServerResourcesForGroupVersion(groupVersion)
+	if err != nil {
+		glog.V(LogLevel).Infof("API group/version %s not found: %s", groupVersion, err.Error())
+
+		return false, nil
+	}
+
+	for _, resource := range resourceList.APIResources {
+		if resource.Name == HPPResource {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // EnsureHostPathProvisioner ensures the HostPathProvisioner resource exists with

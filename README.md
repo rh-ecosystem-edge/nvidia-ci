@@ -146,6 +146,12 @@ assumptions before any of this runs:
 KUBECONFIG=<path> TEST_FEATURES=preflight TEST_LABELS='nvidia-ci,preflight' make run-tests
 ```
 
+NOTE on ordering: the `vm-storage` step requires OpenShift Virtualization to be
+installed first (the HostPath Provisioner CRD comes with the CNV operator) - it
+skips with a pointer to the `cnv` suite when CNV is absent. The recommended
+order on a fresh cluster is therefore: `preflight` -> `cnv` -> `envprep` (or
+re-run `envprep` after `cnv` to pick up `vm-storage`).
+
 NOTE on label filters: combine labels with `&&` (AND). In current Ginkgo
 versions a comma in `--label-filter` acts as OR, e.g. to run a single envprep
 step use `TEST_LABELS='nvidia-ci && vm-storage'`.
