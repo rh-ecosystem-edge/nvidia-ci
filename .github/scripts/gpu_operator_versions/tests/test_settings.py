@@ -33,7 +33,6 @@ class TestSettings(unittest.TestCase):
                     "gpu_operator_versions": [">=26.7"]
                 }
             },
-            "defaults": {"unlisted_versions": {"status": "active"}},
             "allowed_ocp_versions": ">=4.20"
         })
 

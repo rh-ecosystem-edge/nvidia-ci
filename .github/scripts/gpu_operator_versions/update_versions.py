@@ -31,8 +31,6 @@ STATUS_MAINTENANCE = "maintenance"
 CONFIG_STATUS = "status"
 CONFIG_GPU_OPERATOR_VERSIONS = "gpu_operator_versions"
 CONFIG_OPENSHIFT_SUPPORT = "openshift_support"
-CONFIG_DEFAULTS = "defaults"
-CONFIG_UNLISTED_VERSIONS = "unlisted_versions"
 
 
 def save_tests_commands(tests_commands: set, file_path: str):
@@ -53,16 +51,11 @@ def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
     if not isinstance(ocp_support, dict):
         raise ValueError(f"{CONFIG_OPENSHIFT_SUPPORT} must be an object")
 
-    if ocp_version in ocp_support:
-        config = ocp_support[ocp_version]
-        location = f"{CONFIG_OPENSHIFT_SUPPORT}.{ocp_version}"
-    else:
-        config = support_matrix.get(CONFIG_DEFAULTS, {}).get(
-            CONFIG_UNLISTED_VERSIONS,
-            {CONFIG_STATUS: STATUS_ACTIVE}
-        )
-        location = f"{CONFIG_DEFAULTS}.{CONFIG_UNLISTED_VERSIONS}"
+    if ocp_version not in ocp_support:
+        return {CONFIG_STATUS: STATUS_ACTIVE}
 
+    config = ocp_support[ocp_version]
+    location = f"{CONFIG_OPENSHIFT_SUPPORT}.{ocp_version}"
     if not isinstance(config, dict):
         raise ValueError(f"{location} must be an object")
     if config.get(CONFIG_STATUS) not in (STATUS_ACTIVE, STATUS_MAINTENANCE):

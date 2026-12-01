@@ -68,13 +68,7 @@ class Settings:
         for ocp_version, config in openshift_support.items():
             self._validate_support_entry(f"openshift_support.{ocp_version}", config)
 
-        defaults = self.support_matrix.get("defaults", {})
-        if not isinstance(defaults, dict):
-            raise ValueError("defaults must be an object")
-
-        unlisted_versions = defaults.get("unlisted_versions")
-        if unlisted_versions is not None:
-            self._validate_support_entry("defaults.unlisted_versions", unlisted_versions)
+        # Unlisted versions are active by default and require no fallback entry.
 
     def _validate_support_entry(self, location: str, config: object) -> None:
         if not isinstance(config, dict):
