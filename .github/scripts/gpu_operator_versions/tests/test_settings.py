@@ -34,10 +34,10 @@ class TestSettings(unittest.TestCase):
                 }
             },
             "defaults": {"unlisted_versions": {"status": "active"}},
-            "ignored_ocp_versions": "<4.20"
+            "allowed_ocp_versions": ">=4.20"
         })
 
-        self.assertEqual(settings.ignored_ocp_versions, "<4.20")
+        self.assertEqual(settings.allowed_ocp_versions, ">=4.20")
 
     def test_invalid_gpu_specifier_propagates(self):
         with self.assertRaises(InvalidSpecifier):

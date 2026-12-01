@@ -59,7 +59,7 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
       "status": "active"
     }
   },
-  "ignored_ocp_versions": "<4.12"
+  "allowed_ocp_versions": ">=4.12"
 }
 ```
 
@@ -68,6 +68,7 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
 - Use constraints such as `[">=26.7"]` for active versions that cannot test older GPU Operator channels.
 
 **Key behavior:**
+- Configuration warnings are written to the warnings file and surfaced in generated PRs and issues
 - **Active versions** (unlisted or `status: "active"`):
   - Test with new GPU operator releases that match `gpu_operator_versions`, or all eligible releases when no constraint is configured
   - Test with GPU operator patch updates (if in latest 2)
@@ -81,7 +82,7 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
 
 To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify exact GPU Operator specifiers.
 
-`ignored_ocp_versions` is also a PEP 440 specifier. A release is excluded when either its full patch version or its minor version matches it; this supports both ranges such as `<4.20` and exact patches such as `==4.12.5`.
+`allowed_ocp_versions` is also a PEP 440 specifier. It is evaluated against the full OpenShift release version before the result is reduced to a minor-version key. Use ranges such as `>=4.20`, exact patches such as `==4.12.5`, or whole-minor specifiers such as `==4.12.*`.
 
 ## Signed/Precompiled Driver Testing
 
@@ -131,7 +132,8 @@ The workflow supports several environment variables:
 - `SETTINGS_FILE_PATH` - Path to settings.json (Optional, defaults to same directory)
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
-- `OCP_IGNORED_VERSIONS` - PEP 440 specifier used when `ignored_ocp_versions` is absent from the settings file (Optional, defaults to no exclusions)
+- `OCP_ALLOWED_VERSIONS` - PEP 440 specifier used when `allowed_ocp_versions` is absent from the settings file (Optional, defaults to all versions)
+- `CONFIG_WARNINGS_FILE_PATH` - File where version-selection warnings are written (Optional, defaults to `<tests-file>.warnings`)
 - `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
 - `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
 

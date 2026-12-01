@@ -13,6 +13,7 @@ from packaging.specifiers import InvalidSpecifier
 
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
+    collect_config_warnings,
     create_tests_commands,
     create_tests_matrix,
     filter_new_gpu_versions_by_catalog,
@@ -641,6 +642,35 @@ class TestGetGpuReleasesForTests(unittest.TestCase):
         )
 
 
+class TestConfigWarnings(unittest.TestCase):
+    def test_active_constraint_with_no_matches_warns(self):
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+
+        warnings = collect_config_warnings(["5.0"], ["26.3", "26.7"], support_matrix)
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("OCP 5.0", warnings[0])
+        self.assertIn("matched no eligible releases", warnings[0])
+
+    def test_maintenance_entry_without_constraint_warns(self):
+        support_matrix = {
+            "openshift_support": {
+                "4.14": {"status": "maintenance"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+
+        warnings = collect_config_warnings(["4.14"], ["26.3", "26.7"], support_matrix)
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("maintenance support has no GPU operator constraint", warnings[0])
+
+
 class TestMain(unittest.TestCase):
 
     def run_update(self, version_content: str, latest_sha: str):
@@ -648,12 +678,15 @@ class TestMain(unittest.TestCase):
             temp_path = Path(temp_dir)
             version_file = temp_path / "versions.json"
             tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
             version_file.write_text(version_content)
             tests_file.write_text("stale command\n")
 
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
+                config_warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
                 support_matrix=default_support_matrix,
                 check_catalog_availability=False,
                 test_command_suffix=""
@@ -671,7 +704,7 @@ class TestMain(unittest.TestCase):
                  ):
                 main()
 
-            return version_file.read_bytes(), tests_file.read_bytes()
+            return version_file.read_bytes(), tests_file.read_bytes(), warnings_file.read_bytes()
 
     def test_no_changes_leave_version_file_byte_identical(self):
         """A no-op update must not rewrite the tracked version file."""
@@ -682,12 +715,13 @@ class TestMain(unittest.TestCase):
             ("without trailing newline", version_json),
         ):
             with self.subTest(description):
-                version_bytes, tests_bytes = self.run_update(
+                version_bytes, tests_bytes, warnings_bytes = self.run_update(
                     version_content, base_versions["gpu-main-latest"]
                 )
 
                 self.assertEqual(version_bytes, version_content.encode())
                 self.assertEqual(tests_bytes, b"")
+                self.assertEqual(warnings_bytes, b"")
 
     def test_invalid_config_fails_before_version_file_write(self):
         """A malformed constraint must fail before tracked state or triggers change."""
@@ -695,6 +729,7 @@ class TestMain(unittest.TestCase):
             temp_path = Path(temp_dir)
             version_file = temp_path / "versions.json"
             tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
             version_content = json.dumps(base_versions, indent=4) + "\n"
             tests_content = b"stale command\n"
             version_file.write_text(version_content)
@@ -703,6 +738,8 @@ class TestMain(unittest.TestCase):
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
+                config_warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
                 support_matrix={
                     "openshift_support": {
                         "5.0": {
@@ -736,7 +773,7 @@ class TestMain(unittest.TestCase):
     def test_changes_write_canonical_json_with_trailing_newline(self):
         """A real update should use stable JSON formatting."""
         version_json = json.dumps(base_versions, indent=4)
-        version_bytes, tests_bytes = self.run_update(
+        version_bytes, tests_bytes, warnings_bytes = self.run_update(
             version_json, "B"
         )
 
@@ -746,6 +783,7 @@ class TestMain(unittest.TestCase):
         self.assertTrue(version_bytes.endswith(b"\n"))
         self.assertEqual(json.loads(version_bytes), expected_versions)
         self.assertIn(b"/test ", tests_bytes)
+        self.assertEqual(warnings_bytes, b"")
 
 
 class TestCreateTestsCommands(unittest.TestCase):

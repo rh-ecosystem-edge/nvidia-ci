@@ -1,14 +1,12 @@
 #!/usr/bin/env python
 
 import requests
-import semver
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from gpu_operator_versions.settings import Settings
 from common.utils import logger
-from gpu_operator_versions.version_utils import max_version
 
 RELEASE_URL_API = 'https://amd64.ocp.releases.ci.openshift.org/api/v1/releasestreams/accepted'
 OPENSHIFT_STREAMS = ('4-stable', '5-stable')
@@ -17,15 +15,16 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     """
     Fetches accepted OpenShift versions from the 4-stable and 5-stable release streams.
 
-    The function filters out versions based on the PEP 440 specifier in settings.ignored_ocp_versions.
-    For each minor version (e.g., 4.12 and 5.0), only the highest patch version is kept.
+    The function keeps full release versions matching the PEP 440 allow-list in
+    settings.allowed_ocp_versions. For each minor version (for example, 4.12 and
+    5.0), only the highest matching patch version is retained.
 
     Returns:
         dict: A dictionary mapping minor versions (e.g., '4.12') to their highest patch version (e.g., '4.12.3').
     """
 
-    logger.info(f'Ignored OCP versions: {settings.ignored_ocp_versions}')
-    spec = SpecifierSet(settings.ignored_ocp_versions, prereleases=True) if settings.ignored_ocp_versions else None
+    logger.info(f'Allowed OCP versions: {settings.allowed_ocp_versions or "<all>"}')
+    spec = SpecifierSet(settings.allowed_ocp_versions, prereleases=True) if settings.allowed_ocp_versions else None
     versions: dict = {}
 
     logger.info('Listing accepted OpenShift versions')
@@ -40,16 +39,17 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     logger.debug(f'Received OpenShift versions: {accepted_versions}')
 
     for ver in accepted_versions:
-        sem_ver = semver.VersionInfo.parse(ver)
-        minor = f'{sem_ver.major}.{sem_ver.minor}'
-        if spec is not None and (Version(ver) in spec or Version(minor) in spec):
+        version = Version(ver)
+        if spec is not None and version not in spec:
             logger.debug(
-                f'Version {ver} is ignored because it or minor version {minor} '
-                f'matches specifier "{settings.ignored_ocp_versions}"'
+                f'Version {ver} skipped: does not match allowed specifier '
+                f'"{settings.allowed_ocp_versions}"'
             )
             continue
 
-        patches = versions.get(minor)
-        versions[minor] = max_version(patches, ver) if patches else ver
+        minor = f'{version.major}.{version.minor}'
+        current = versions.get(minor)
+        if current is None or version > Version(current):
+            versions[minor] = ver
 
     return versions
