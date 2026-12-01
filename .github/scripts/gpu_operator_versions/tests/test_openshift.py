@@ -301,7 +301,8 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_invalid_semver(self, mock_get, mock_settings):
-        """Test behavior when API returns an invalid version."""
+        """Test that invalid PEP 440 versions are skipped gracefully."""
+
         # Mock settings
         mock_settings.allowed_ocp_versions = ""
         mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
@@ -315,9 +316,40 @@ class TestOpenShift(unittest.TestCase):
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        # Call the function - it should skip the invalid version
-        with self.assertRaises(ValueError):
-            fetch_ocp_versions(mock_settings)
+        # Invalid version should be skipped, not raise an error
+        result = fetch_ocp_versions(mock_settings)
+        expected = {
+            '4.10': '4.10.1',
+            '4.11': '4.11.0',
+        }
+        self.assertEqual(result, expected)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_skips_unparseable_entries(self, mock_get, mock_settings):
+        """Test that multiple unparseable entries are all skipped without aborting."""
+        mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': [
+                '4.10.1', 'bad-version', '4.11.0',
+                'also-invalid', '4.12.3'
+            ],
+            '5-stable': ['5.0.1']}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+        expected = {
+            '4.10': '4.10.1',
+            '4.11': '4.11.0',
+            '4.12': '4.12.3',
+            '5.0': '5.0.1',
+        }
+        self.assertEqual(result, expected)
 
 
 if __name__ == '__main__':

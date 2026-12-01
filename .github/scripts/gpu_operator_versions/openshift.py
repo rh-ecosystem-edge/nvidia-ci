@@ -2,7 +2,7 @@
 
 import requests
 
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from gpu_operator_versions.settings import Settings
 from common.utils import logger
@@ -38,7 +38,12 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     logger.debug(f'Received OpenShift versions: {accepted_versions}')
 
     for ver in accepted_versions:
-        version = Version(ver)
+        try:
+            version = Version(ver)
+        except InvalidVersion:
+            logger.debug(f'Skipping version {ver}: not a valid PEP 440 version')
+            continue
+
         if version not in spec:
             logger.debug(
                 f'Version {ver} skipped: does not match allowed specifier '
@@ -50,5 +55,6 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
         current = versions.get(minor)
         if current is None or version > Version(current):
             versions[minor] = ver
+
 
     return versions
