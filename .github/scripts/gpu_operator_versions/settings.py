@@ -5,6 +5,9 @@ from pathlib import Path
 from packaging.specifiers import SpecifierSet
 
 
+REQUEST_TIMEOUT_SECONDS = 30
+
+
 class Settings:
     allowed_ocp_versions: str
     warnings_file_path: str
@@ -19,7 +22,7 @@ class Settings:
     def __init__(self):
         self.version_file_path = os.getenv("VERSION_FILE_PATH")
         self.tests_to_trigger_file_path = os.getenv("TEST_TO_TRIGGER_FILE_PATH")
-        self.request_timeout_sec = int(os.getenv("REQUEST_TIMEOUT_SECONDS", 30))
+        self.request_timeout_sec = REQUEST_TIMEOUT_SECONDS
         self.check_catalog_availability = os.getenv("CHECK_CATALOG_AVAILABILITY", "false").lower() == "true"
         self.test_command_suffix = os.getenv("TEST_COMMAND_SUFFIX", "")
 
@@ -39,11 +42,7 @@ class Settings:
         self.support_matrix = self._load_support_matrix()
         self._validate_support_matrix()
 
-        # Get allowed_ocp_versions from support matrix or fall back to env var.
-        raw = self.support_matrix.get(
-            "allowed_ocp_versions",
-            os.getenv("OCP_ALLOWED_VERSIONS", "")
-        )
+        raw = self.support_matrix.get("allowed_ocp_versions", "")
         if not isinstance(raw, str):
             raise ValueError("allowed_ocp_versions must be a string")
         raw = raw.strip()
@@ -51,10 +50,7 @@ class Settings:
         SpecifierSet(raw, prereleases=True)
         self.allowed_ocp_versions = raw
 
-        self.warnings_file_path = os.getenv(
-            "WARNINGS_FILE_PATH",
-            str(Path(self.tests_to_trigger_file_path).with_suffix(".warnings"))
-        )
+        self.warnings_file_path = f"{self.tests_to_trigger_file_path}.warnings"
 
     def _validate_support_matrix(self) -> None:
         """Validate every support-matrix entry that update_versions consumes."""
@@ -74,9 +70,11 @@ class Settings:
         if not isinstance(config, dict):
             raise ValueError(f"{location} must be an object")
 
-        status = config.get("status")
+        status = config.get("status", "active")
         if status not in ("active", "maintenance"):
-            raise ValueError(f"{location}.status must be 'active' or 'maintenance', got {status!r}")
+            raise ValueError(
+                f"{location}.status must be 'active' or 'maintenance', got {status!r}"
+            )
 
         gpu_versions = config.get("gpu_operator_versions", [])
         if not isinstance(gpu_versions, list) or not all(

@@ -20,10 +20,6 @@ on:
         description: 'File where generated test commands are written'
         required: true
         type: string
-      warnings-file:
-        description: 'File where generated configuration warnings are written'
-        required: true
-        type: string
       test-command-suffix:
         description: 'Suffix appended to generated test command job names'
         required: false
@@ -51,7 +47,6 @@ jobs:
     outputs:
       new_gpu_channels: ${{ steps.new_gpu_channels.outputs.channels }}
       config_warnings: ${{ steps.read_tests.outputs.config_warnings }}
-      config_warnings_markdown: ${{ steps.read_tests.outputs.config_warnings_markdown }}
     steps:
       - name: Check out the Repo
         uses: actions/checkout@v6
@@ -66,7 +61,7 @@ jobs:
         run: |
           pip install -r .github/scripts/gpu_operator_versions/requirements.txt
           mkdir -p "$(dirname "${TEST_TO_TRIGGER_FILE_PATH}")"
-          mkdir -p "$(dirname "${WARNINGS_FILE_PATH}")"
+          warnings_file="${TEST_TO_TRIGGER_FILE_PATH}.warnings"
           PYTHONPATH=.github/scripts python -m gpu_operator_versions.update_versions
           {
            echo 'TEST_TRIGGERS<<EOF'
@@ -74,26 +69,19 @@ jobs:
            echo 'EOF'
           } >> $GITHUB_OUTPUT
 
-          if [ -s "${WARNINGS_FILE_PATH}" ]; then
+          if [ -s "${warnings_file}" ]; then
             {
               echo 'config_warnings<<EOF'
-              cat "${WARNINGS_FILE_PATH}"
-              echo 'EOF'
-              echo 'config_warnings_markdown<<EOF'
-              echo '### Configuration warnings'
-              echo ''
-              sed 's/^/- /' "${WARNINGS_FILE_PATH}"
+              cat "${warnings_file}"
               echo 'EOF'
             } >> $GITHUB_OUTPUT
           else
             echo 'config_warnings=' >> "$GITHUB_OUTPUT"
-            echo 'config_warnings_markdown=' >> "$GITHUB_OUTPUT"
           fi
         env:
           VERSION_FILE_PATH: ${{ inputs.version-file }}
           SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
-          WARNINGS_FILE_PATH: ${{ inputs.warnings-file }}
           TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
           CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
       - name: Detect new GPU operator channels
@@ -113,6 +101,23 @@ jobs:
             echo "${new_gpu}"
             echo "channels=$(echo "${new_gpu}" | paste -sd, -)" >> "$GITHUB_OUTPUT"
           fi
+      - name: Render configuration warnings for PR body
+        id: render_warnings
+        env:
+          CONFIG_WARNINGS: ${{ steps.read_tests.outputs.config_warnings }}
+        run: |
+          if [ -z "${CONFIG_WARNINGS}" ]; then
+            echo "markdown=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo 'markdown<<EOF'
+            echo '### Configuration warnings'
+            echo ''
+            printf '%s\n' "${CONFIG_WARNINGS}" | sed 's/^/- /'
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
       - name: Create Pull Request
         id: create-pr
         uses: peter-evans/create-pull-request@v8
@@ -131,7 +136,7 @@ jobs:
 
             Update the NVIDIA GPU operator on OpenShift test matrix
             ---
-            ${{ steps.read_tests.outputs.config_warnings_markdown }}
+            ${{ steps.render_warnings.outputs.markdown }}
             ${{ vars.VERSION_UPDATE_FLOW_NOTIFY_USERS }}
           delete-branch: true
           labels: ${{ inputs.verification-label }}
