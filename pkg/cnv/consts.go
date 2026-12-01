@@ -55,6 +55,20 @@ const (
 
 	// LogLevel is the custom glog verbosity level of CNV-related functions.
 	LogLevel = 90
+
+	// PreflightNamespace is the namespace where preflight host-check pods run. It is
+	// created (with the privileged Pod Security label) and deleted by the preflight
+	// testcase.
+	PreflightNamespace = "cnv-preflight"
+
+	// GPUWorkerNodeCheckInterval and GPUWorkerNodeTimeout bound the preflight wait
+	// for a worker node carrying the NFD GPU label (NFD labels nodes asynchronously,
+	// so a freshly joined worker may take a short while).
+	GPUWorkerNodeCheckInterval = 15 * time.Second
+	GPUWorkerNodeTimeout       = 5 * time.Minute
+
+	// HostCheckTimeout bounds each preflight host-check debug pod.
+	HostCheckTimeout = 3 * time.Minute
 )
 
 // ComponentDeployments are the key CNV component deployments whose readiness is
