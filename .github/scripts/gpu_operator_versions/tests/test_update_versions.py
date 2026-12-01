@@ -652,7 +652,7 @@ class TestMain(unittest.TestCase):
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
-                config_warnings_file_path=str(warnings_file),
+                warnings_file_path=str(warnings_file),
                 allowed_ocp_versions="",
                 support_matrix=default_support_matrix,
                 check_catalog_availability=False,
@@ -705,7 +705,7 @@ class TestMain(unittest.TestCase):
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
-                config_warnings_file_path=str(warnings_file),
+                warnings_file_path=str(warnings_file),
                 allowed_ocp_versions="",
                 support_matrix={
                     "openshift_support": {
