@@ -56,10 +56,10 @@ const (
 	// LogLevel is the custom glog verbosity level of CNV-related functions.
 	LogLevel = 90
 
-	// PreflightNamespace is the namespace where preflight host-check pods run. It is
-	// created (with the privileged Pod Security label) and deleted by the preflight
-	// testcase.
-	PreflightNamespace = "cnv-preflight"
+	// CNVTestNamespace is the scratch namespace used by CNV-related testcases for
+	// host-check debug pods and storage validation pods. It is created (with the
+	// privileged Pod Security label) and deleted by the using testcase.
+	CNVTestNamespace = "cnv-test"
 
 	// GPUWorkerNodeCheckInterval and GPUWorkerNodeTimeout bound the preflight wait
 	// for a worker node carrying the NFD GPU label (NFD labels nodes asynchronously,
@@ -69,6 +69,39 @@ const (
 
 	// HostCheckTimeout bounds each preflight host-check debug pod.
 	HostCheckTimeout = 3 * time.Minute
+
+	// HostPathProvisioner (HPP) constants: HPP provides node-local storage for VM
+	// disks, needed because cloud-backed PVCs (e.g. EBS) cannot be mounted by VMs
+	// running on bare-metal workers.
+	HPPAPIGroup   = "hostpathprovisioner.kubevirt.io"
+	HPPAPIVersion = "v1beta1"
+	HPPResource   = "hostpathprovisioners"
+	HPPKind       = "HostPathProvisioner"
+
+	// HostPathProvisionerCRName is the name of the HostPathProvisioner resource in
+	// OperatorNamespace.
+	HostPathProvisionerCRName = "hostpath-provisioner"
+
+	// HostPathCSIDaemonSetName is the name of the HPP CSI DaemonSet.
+	HostPathCSIDaemonSetName = "hostpath-provisioner-csi"
+
+	// HostPathStorageClassName, HostPathStoragePoolName and HostPathStoragePoolPath
+	// define the StorageClass and storage pool created for VM disks.
+	HostPathStorageClassName = "hostpath-cnv"
+	HostPathStoragePoolName  = "local"
+	HostPathStoragePoolPath  = "/var/hpp-volumes"
+
+	// HostPathProvisionerDriver is the CSI driver name of the HostPath Provisioner.
+	// NOTE: the dots form - the slash form ("kubevirt.io/hostpath-provisioner")
+	// seen in some examples never provisions, leaving PVCs stuck in
+	// ExternalProvisioning forever.
+	HostPathProvisionerDriver = "kubevirt.io.hostpath-provisioner"
+
+	// HPPDaemonSetReadyCheckInterval, HPPDaemonSetReadyTimeout and
+	// StorageValidationTimeout bound the waits in the VM storage testcase.
+	HPPDaemonSetReadyCheckInterval = 15 * time.Second
+	HPPDaemonSetReadyTimeout       = 5 * time.Minute
+	StorageValidationTimeout       = 5 * time.Minute
 )
 
 // ComponentDeployments are the key CNV component deployments whose readiness is

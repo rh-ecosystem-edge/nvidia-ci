@@ -10,7 +10,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	_ "github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/cnv"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
@@ -144,26 +143,18 @@ var _ = Describe("Preflight", Ordered, Label(tsparams.PreflightLabelSuite), func
 			}
 
 			By("GPU worker supports passthrough on the host (IOMMU active, /dev/kvm present)")
-			preflightNs := namespace.NewBuilder(inittools.APIClient, cnv.PreflightNamespace)
-			if !preflightNs.Exists() {
-				createdNs, err := preflightNs.Create()
-				Expect(err).ToNot(HaveOccurred(), "cannot create preflight namespace: %v", err)
-
-				_, err = createdNs.WithMultipleLabels(map[string]string{
-					"pod-security.kubernetes.io/enforce": "privileged",
-				}).Update()
-				Expect(err).ToNot(HaveOccurred(), "cannot label preflight namespace: %v", err)
-			}
+			testNs, err := cnv.EnsureTestNamespace(inittools.APIClient)
+			Expect(err).ToNot(HaveOccurred(), "cannot ensure test namespace: %v", err)
 
 			defer func() {
 				defer GinkgoRecover()
-				err := preflightNs.Delete()
-				Expect(err).ToNot(HaveOccurred(), "cannot delete preflight namespace: %v", err)
+				err := testNs.Delete()
+				Expect(err).ToNot(HaveOccurred(), "cannot delete test namespace: %v", err)
 			}()
 
 			for _, gpuWorker := range gpuWorkerNodes {
 				hostInfo, err := cnv.CheckHostPassthroughSupport(inittools.APIClient,
-					gpuWorker.Object.Name, cnv.PreflightNamespace, cnv.HostCheckTimeout)
+					gpuWorker.Object.Name, cnv.CNVTestNamespace, cnv.HostCheckTimeout)
 				Expect(err).ToNot(HaveOccurred(), "host check failed on %s: %v",
 					gpuWorker.Object.Name, err)
 
