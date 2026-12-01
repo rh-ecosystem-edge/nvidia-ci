@@ -2291,7 +2291,7 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 	// |   0  MIG 1g.5gb          19     7/7        4.75       No     14     0     0   |
 	// Captures: GPU, MIG, name, ID, available/total, memory, P2P, SM, DEC, ENC
 	// NOTE: Available is zero when mig.strategy is single or mixed
-	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:\+[a-z]+)?)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
+	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:[\+,\-,\w?])*)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
 	// Regex to match second line with CE, JPEG, OFA, e.g:
 	// |                                                               1     0     0   |
 	line2Regex := regexp.MustCompile(`\|\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
