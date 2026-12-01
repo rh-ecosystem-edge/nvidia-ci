@@ -11,6 +11,7 @@ import requests
 
 from packaging.specifiers import InvalidSpecifier
 
+from gpu_operator_versions.settings import build_explicit_support_policies, build_support_policies
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
     get_ocp_support_config,
@@ -21,6 +22,26 @@ from gpu_operator_versions.update_versions import (
     get_gpu_releases_for_tests,
     main,
 )
+
+
+def create_tests_matrix_from_support(
+    diff, ocp_releases, gpu_releases, support_matrix, gpu_catalog_entries=None
+):
+    policies = build_support_policies(ocp_releases, support_matrix)
+    return create_tests_matrix(
+        diff, ocp_releases, gpu_releases, policies, gpu_catalog_entries
+    )
+
+
+def create_tests_commands_from_support(
+    diff, ocp_releases, gpu_releases, support_matrix,
+    gpu_catalog_entries=None, test_command_suffix=""
+):
+    policies = build_support_policies(ocp_releases, support_matrix)
+    return create_tests_commands(
+        diff, ocp_releases, gpu_releases, policies,
+        gpu_catalog_entries, test_command_suffix
+    )
 
 base_versions = {
     'gpu-main-latest': 'A',
@@ -134,7 +155,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
 
     def test_bundle_changed_generates_master_tests(self):
         diff = {'gpu-main-latest': 'B'}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.14', '4.10', '4.11', '4.13'], ['21.3', '22.3'], default_support_matrix)
         self.assertEqual(tests, {('4.14', 'master', None), ('4.10', 'master', None)})
 
@@ -147,7 +168,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.11": {"status": "active"}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.14', '4.10', '4.11', '4.13'], ['21.3', '22.3'], support_matrix)
         # Should only test with active versions: 4.14 (newest), 4.11 (oldest active)
         self.assertEqual(tests, {('4.14', 'master', None), ('4.11', 'master', None)})
@@ -155,7 +176,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
     def test_gpu_version_changed_existing(self):
         """When existing GPU version is updated, test only with active OCP versions."""
         diff = {'gpu-operator': {'25.1': '25.1.1'}}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.11', '4.13'], ['24.3', '25.1'], default_support_matrix)
         # Should test with both OCP versions since both are active and use latest 2 GPU versions
         self.assertEqual(tests, {('4.11', '25.1', None), ('4.13', '25.1', None)})
@@ -168,7 +189,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.11": {"status": "maintenance", "gpu_operator_versions": ["==25.1"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], support_matrix)
         # Should only test with active OCP (4.13), NOT maintenance (4.11) even though 25.1 is pinned
         self.assertEqual(tests, {('4.13', '25.1', None)})
@@ -181,7 +202,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.11": {"status": "maintenance", "gpu_operator_versions": ["==25.1"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], support_matrix)
         # Should only test with active OCP (4.13), not maintenance (4.11)
         self.assertEqual(tests, {('4.13', '25.3', None)})
@@ -189,7 +210,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
     def test_ocp_version_changed_active(self):
         """When active OCP version gets patch, test with latest 2 GPU versions."""
         diff = {'ocp': {'4.12': '4.12.2'}}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.12', '4.13'], ['24.4', '25.3'], default_support_matrix)
         self.assertEqual(tests, {('4.12', '24.4', None), ('4.12', '25.3', None)})
 
@@ -201,7 +222,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.12": {"status": "maintenance", "gpu_operator_versions": ["==25.3"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.12', '4.13'], ['24.4', '25.3'], support_matrix)
         # Should only test with pinned version
         self.assertEqual(tests, {('4.12', '25.3', None)})
@@ -214,7 +235,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.12": {"status": "maintenance", "gpu_operator_versions": ["==24.4", "==25.3"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.12', '4.13'], ['24.4', '25.3'], support_matrix)
         # Should test with both pinned versions
         self.assertEqual(tests, {('4.12', '24.4', None), ('4.12', '25.3', None)})
@@ -222,14 +243,14 @@ class TestCreateTestsMatrix(unittest.TestCase):
     def test_unlisted_ocp_version_added_new(self):
         """An unlisted new OCP version is active and tests with latest 2 GPU."""
         diff = {'ocp': {'4.15': '4.15.0'}}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.12', '4.13', '4.15'], ['24.4', '25.3'], default_support_matrix)
         self.assertEqual(tests, {('4.15', '24.4', None), ('4.15', '25.3', None)})
 
     def test_mixed_openshift_4_and_5_selection(self):
         """GPU changes select every active OpenShift 4 and 5 version."""
         diff = {'gpu-operator': {'26.7': '26.7.2'}}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '4.22', '5.0'], ['26.3', '26.7'], default_support_matrix
         )
         self.assertEqual(tests, {
@@ -246,7 +267,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
         # 26.3 should be excluded from OCP 5.0 tests (doesn't satisfy >=26.7)
         self.assertEqual(tests, {('5.0', '26.7', None)})
@@ -259,7 +280,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['5.0'], ['26.3', '26.7'], support_matrix)
         self.assertEqual(tests, set())
 
@@ -271,7 +292,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
         # 26.3 should only test on 4.20 (active, no specifiers), not on 5.0
         self.assertEqual(tests, {('4.20', '26.3', None)})
@@ -284,7 +305,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
         # 26.7 satisfies >=26.7, so both OCP versions should be tested
         self.assertEqual(tests, {('4.20', '26.7', None), ('5.0', '26.7', None)})
@@ -298,7 +319,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
         }
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.17', '5.0'], ['26.3', '26.7'], support_matrix)
         # 4.17 maintenance with ==26.3: test only with 26.3
         # 5.0 active with >=26.7: test only with 26.7
@@ -313,7 +334,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
             },
         }
         # 26.7rc1 is a PEP 440 pre-release that satisfies >=26.3
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['5.0'], ['26.3', '26.7rc1'], support_matrix)
         self.assertEqual(tests, {('5.0', '26.3', None), ('5.0', '26.7rc1', None)})
 
@@ -326,7 +347,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
             },
         }
         # 26.7rc1 does NOT satisfy >=27.0
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['5.0'], ['26.3', '26.7rc1'], support_matrix)
         self.assertEqual(tests, set())
 
@@ -340,7 +361,7 @@ class TestCreateTestsMatrix(unittest.TestCase):
         }
         # 26.7rc1 satisfies >=26.7 with prereleases=True (it's a prerelease of 26.7)
         # Note: PEP 440 treats 26.7rc1 < 26.7, so >=26.7 does NOT include 26.7rc1
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '5.0'], ['26.3', '26.7rc1'], support_matrix)
         # 26.7rc1 < 26.7 in PEP 440, so it should NOT satisfy >=26.7 on 5.0
         # But it should still test on 4.20 (no specifier constraint)
@@ -349,14 +370,14 @@ class TestCreateTestsMatrix(unittest.TestCase):
     def test_gpu_change_prerelease_no_constraint(self):
         """GPU operator pre-release change with no constraint should test on all active OCP."""
         diff = {'gpu-operator': {'26.7rc1': '26.7.0rc1'}}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.20', '5.0'], ['26.3', '26.7rc1'], default_support_matrix)
         # Both OCP versions are active with no constraints
         self.assertEqual(tests, {('4.20', '26.7rc1', None), ('5.0', '26.7rc1', None)})
 
     def test_no_changes(self):
         diff = {}
-        tests = create_tests_matrix(
+        tests = create_tests_matrix_from_support(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], default_support_matrix)
         self.assertEqual(tests, set())
 
@@ -373,7 +394,7 @@ class TestSelectionPathValidation(unittest.TestCase):
             },
         }
         with self.assertRaises(InvalidSpecifier):
-            create_tests_matrix(diff, ['5.0'], ['26.3', '26.7'], support_matrix)
+            create_tests_matrix_from_support(diff, ['5.0'], ['26.3', '26.7'], support_matrix)
 
     def test_gpu_change_with_invalid_specifier_raises(self):
         """GPU operator change with invalid specifier on OCP should raise InvalidSpecifier."""
@@ -384,7 +405,7 @@ class TestSelectionPathValidation(unittest.TestCase):
             },
         }
         with self.assertRaises(InvalidSpecifier):
-            create_tests_matrix(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
+            create_tests_matrix_from_support(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
 
     def test_unsupported_gpu_versions_type_raises(self):
         """The configured value must be a list of specifier strings."""
@@ -394,7 +415,7 @@ class TestSelectionPathValidation(unittest.TestCase):
             },
         }
         with self.assertRaisesRegex(ValueError, "list of PEP 440 specifier strings"):
-            create_tests_matrix(
+            create_tests_matrix_from_support(
                 {'gpu-operator': {'26.7': '26.7.2'}},
                 ['5.0'],
                 ['26.7'],
@@ -631,7 +652,8 @@ class TestConfigWarnings(unittest.TestCase):
             },
         }
 
-        warnings = collect_config_warnings(["5.0"], ["26.3", "26.7"], support_matrix)
+        policies = build_support_policies(["5.0"], support_matrix)
+        warnings = collect_config_warnings(["5.0"], ["26.3", "26.7"], policies)
 
         self.assertEqual(len(warnings), 1)
         self.assertIn("OCP 5.0", warnings[0])
@@ -644,7 +666,8 @@ class TestConfigWarnings(unittest.TestCase):
             },
         }
 
-        warnings = collect_config_warnings(["4.14"], ["26.3", "26.7"], support_matrix)
+        policies = build_support_policies(["4.14"], support_matrix)
+        warnings = collect_config_warnings(["4.14"], ["26.3", "26.7"], policies)
 
         self.assertEqual(len(warnings), 1)
         self.assertIn("maintenance support has no GPU operator constraint", warnings[0])
@@ -667,6 +690,7 @@ class TestMain(unittest.TestCase):
                 warnings_file_path=str(warnings_file),
                 allowed_ocp_versions="",
                 support_matrix=default_support_matrix,
+                support_policies=build_explicit_support_policies(default_support_matrix),
                 check_catalog_availability=False,
                 test_command_suffix=""
             )
@@ -714,7 +738,12 @@ class TestMain(unittest.TestCase):
             version_file.write_text(version_content)
             tests_file.write_bytes(tests_content)
 
-            settings = SimpleNamespace(
+            class InvalidPolicySettings(SimpleNamespace):
+                @property
+                def support_policies(self):
+                    raise InvalidSpecifier("Invalid specifier: '=>26.7'")
+
+            settings = InvalidPolicySettings(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
                 warnings_file_path=str(warnings_file),
@@ -722,7 +751,6 @@ class TestMain(unittest.TestCase):
                 support_matrix={
                     "openshift_support": {
                         "5.0": {
-                            "status": "active",
                             "gpu_operator_versions": ["=>26.7"]
                         }
                     },
@@ -769,14 +797,14 @@ class TestCreateTestsCommands(unittest.TestCase):
     def test_default_no_suffix(self):
         """Commands without suffix should match existing behavior."""
         diff = {'ocp': {'4.20': '4.20.36'}}
-        commands = create_tests_commands(
+        commands = create_tests_commands_from_support(
             diff, ['4.20'], ['26.3'], default_support_matrix)
         self.assertIn('/test 4.20-stable-nvidia-gpu-operator-e2e-26-3-x', commands)
 
     def test_command_suffix(self):
         """Commands with suffix should append it to job names."""
         diff = {'ocp': {'4.20': '4.20.36'}}
-        commands = create_tests_commands(
+        commands = create_tests_commands_from_support(
             diff, ['4.20'], ['26.3'], default_support_matrix,
             test_command_suffix='-custom')
         self.assertIn('/test 4.20-stable-nvidia-gpu-operator-e2e-26-3-x-custom', commands)
@@ -785,7 +813,7 @@ class TestCreateTestsCommands(unittest.TestCase):
     def test_command_suffix_master(self):
         """Master bundle changes with suffix should include it in the command."""
         diff = {'gpu-main-latest': 'B'}
-        commands = create_tests_commands(
+        commands = create_tests_commands_from_support(
             diff, ['4.21', '4.22'], ['26.3'], default_support_matrix,
             test_command_suffix='-custom')
         self.assertTrue(
@@ -799,10 +827,10 @@ class TestCreateTestsCommands(unittest.TestCase):
         ocp_releases = ['4.20', '4.22', '5.0']
         gpu_releases = ['26.3', '26.7']
 
-        commands = create_tests_commands(
+        commands = create_tests_commands_from_support(
             diff, ocp_releases, gpu_releases, default_support_matrix
         )
-        suffixed_commands = create_tests_commands(
+        suffixed_commands = create_tests_commands_from_support(
             diff,
             ocp_releases,
             gpu_releases,

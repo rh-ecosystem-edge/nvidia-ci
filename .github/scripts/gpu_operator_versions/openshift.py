@@ -2,7 +2,6 @@
 
 import requests
 
-from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from gpu_operator_versions.settings import Settings
@@ -24,7 +23,7 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     """
 
     logger.info(f'Allowed OCP versions: {settings.allowed_ocp_versions or "<all>"}')
-    spec = SpecifierSet(settings.allowed_ocp_versions, prereleases=True) if settings.allowed_ocp_versions else None
+    spec = settings.allowed_ocp_specifiers
     versions: dict = {}
 
     logger.info('Listing accepted OpenShift versions')
@@ -40,7 +39,7 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
 
     for ver in accepted_versions:
         version = Version(ver)
-        if spec is not None and version not in spec:
+        if version not in spec:
             logger.debug(
                 f'Version {ver} skipped: does not match allowed specifier '
                 f'"{settings.allowed_ocp_versions}"'

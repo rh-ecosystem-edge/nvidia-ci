@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from packaging.specifiers import InvalidSpecifier
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import Version
 
 from gpu_operator_versions.settings import Settings
 
@@ -38,8 +39,15 @@ class TestSettings(unittest.TestCase):
         })
 
         self.assertEqual(settings.allowed_ocp_versions, ">=4.20")
+        self.assertIsInstance(settings.allowed_ocp_specifiers, SpecifierSet)
+        self.assertIn(Version("4.20"), settings.allowed_ocp_specifiers)
         self.assertEqual(settings.request_timeout_sec, 30)
         self.assertTrue(settings.warnings_file_path.endswith("tests.txt.warnings"))
+
+        policy = settings.support_policies["5.0"]
+        self.assertTrue(policy.is_active)
+        self.assertEqual(policy.gpu_versions_config, (">=26.7",))
+        self.assertIn(Version("26.7"), policy.gpu_specifiers[0])
 
     def test_removed_environment_fallbacks_are_ignored(self):
         """Removed env fallbacks must not override internal behavior."""
