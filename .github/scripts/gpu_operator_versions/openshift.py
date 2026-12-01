@@ -42,8 +42,11 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
     for ver in accepted_versions:
         sem_ver = semver.VersionInfo.parse(ver)
         minor = f'{sem_ver.major}.{sem_ver.minor}'
-        if spec is not None and Version(minor) in spec:
-            logger.debug(f'Version {ver} is ignored because {minor} matches specifier "{settings.ignored_ocp_versions}"')
+        if spec is not None and (Version(ver) in spec or Version(minor) in spec):
+            logger.debug(
+                f'Version {ver} is ignored because it or minor version {minor} '
+                f'matches specifier "{settings.ignored_ocp_versions}"'
+            )
             continue
 
         patches = versions.get(minor)
