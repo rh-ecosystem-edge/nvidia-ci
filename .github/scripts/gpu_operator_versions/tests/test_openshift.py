@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch, MagicMock
 from requests.exceptions import RequestException
 
+from packaging.specifiers import SpecifierSet
+
 from gpu_operator_versions.openshift import fetch_ocp_versions, RELEASE_URL_API
 
 
@@ -16,6 +18,7 @@ class TestOpenShift(unittest.TestCase):
         """Test basic functionality of fetch_ocp_versions."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""  # No allow-list restriction
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock API response
@@ -47,6 +50,7 @@ class TestOpenShift(unittest.TestCase):
         """Test that a PEP 440 allow-list can filter stable and RC versions."""
         # Keep 4.11 and 4.19.0-rc.0, but exclude 4.10, 4.12, and 4.19.0-rc.1.
         mock_settings.allowed_ocp_versions = ">=4.11,<4.20,!=4.12.*,!=4.19.0rc1"
+        mock_settings.allowed_ocp_specifiers = SpecifierSet(">=4.11,<4.20,!=4.12.*,!=4.19.0rc1", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -71,6 +75,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_allowed_exact_patch(self, mock_get, mock_settings):
         """A full-version allow-list can select one patch without selecting its whole minor."""
         mock_settings.allowed_ocp_versions = "==4.11.5"
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("==4.11.5", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -89,6 +94,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_allowed_whole_minor(self, mock_get, mock_settings):
         """A wildcard specifier can allow a whole minor stream."""
         mock_settings.allowed_ocp_versions = "==4.11.*"
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("==4.11.*", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -108,6 +114,7 @@ class TestOpenShift(unittest.TestCase):
         """Test that highest patch version is selected for each minor version."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""  # No allow-list restriction
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock API response with multiple patch versions for the same minor version
@@ -139,6 +146,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_mixed_streams(self, mock_get, mock_settings):
         """Test that versions from OpenShift 4 and 5 streams are merged."""
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -163,6 +171,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_patch_selection_across_streams(self, mock_get, mock_settings):
         """Test that the highest patch is selected without collapsing majors."""
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -186,6 +195,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_rc_versions_included(self, mock_get, mock_settings):
         """Test that RC versions in release data are included, not silently dropped."""
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -210,6 +220,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_only_rc_for_minor(self, mock_get, mock_settings):
         """Test that a minor version with only RC releases is still tracked."""
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -234,6 +245,7 @@ class TestOpenShift(unittest.TestCase):
         """Test behavior when API returns an empty list of versions."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock empty API response
@@ -254,6 +266,7 @@ class TestOpenShift(unittest.TestCase):
         """Test error handling when API request fails."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock API error
@@ -272,6 +285,7 @@ class TestOpenShift(unittest.TestCase):
         """Test behavior when API returns an invalid response structure."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock invalid API response (missing stable stream keys)
@@ -290,6 +304,7 @@ class TestOpenShift(unittest.TestCase):
         """Test behavior when API returns an invalid version."""
         # Mock settings
         mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
         # Mock API response with invalid semver
