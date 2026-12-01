@@ -58,12 +58,14 @@ def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
     location = f"{CONFIG_OPENSHIFT_SUPPORT}.{ocp_version}"
     if not isinstance(config, dict):
         raise ValueError(f"{location} must be an object")
-    if config.get(CONFIG_STATUS) not in (STATUS_ACTIVE, STATUS_MAINTENANCE):
+
+    status = config.get(CONFIG_STATUS, STATUS_ACTIVE)
+    if status not in (STATUS_ACTIVE, STATUS_MAINTENANCE):
         raise ValueError(
             f"{location}.{CONFIG_STATUS} must be '{STATUS_ACTIVE}' or "
-            f"'{STATUS_MAINTENANCE}', got {config.get(CONFIG_STATUS)!r}"
+            f"'{STATUS_MAINTENANCE}', got {status!r}"
         )
-    return config
+    return {**config, CONFIG_STATUS: status}
 
 
 def parse_gpu_operator_specifiers(ocp_config: dict) -> list[SpecifierSet]:

@@ -24,7 +24,6 @@ jobs:
       version-file: .github/scripts/gpu_operator_versions/signed_versions.json
       settings-file: .github/scripts/gpu_operator_versions/signed_settings.json
       tests-file: .github/scripts/generated-files/signed_tests_to_trigger.txt
-      warnings-file: .github/scripts/generated-files/signed_config_warnings.txt
       test-command-suffix: '-signed'
       check-catalog-availability: true
       verification-label: 'gpu-operator-verification:signed'
