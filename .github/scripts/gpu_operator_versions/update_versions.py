@@ -5,7 +5,14 @@ from packaging.version import Version
 
 from common.utils import logger
 
-from gpu_operator_versions.settings import Settings
+from gpu_operator_versions.settings import (
+    CONFIG_STATUS,
+    STATUS_ACTIVE,
+    Settings,
+    SupportPolicy,
+    build_support_policies,
+    get_ocp_support_config,
+)
 from gpu_operator_versions.openshift import fetch_ocp_versions
 from gpu_operator_versions.version_utils import get_latest_versions, get_earliest_versions
 from gpu_operator_versions.nvidia_gpu_operator import get_operator_versions, get_sha
@@ -23,14 +30,6 @@ VERSION_GPU_MAIN_LATEST = "gpu-main-latest"
 VERSION_GPU_OPERATOR = "gpu-operator"
 VERSION_OCP = "ocp"
 
-# Status constants
-STATUS_ACTIVE = "active"
-STATUS_MAINTENANCE = "maintenance"
-
-# Configuration keys
-CONFIG_STATUS = "status"
-CONFIG_GPU_OPERATOR_VERSIONS = "gpu_operator_versions"
-CONFIG_OPENSHIFT_SUPPORT = "openshift_support"
 
 
 def save_tests_commands(tests_commands: set, file_path: str):
@@ -45,42 +44,9 @@ def save_config_warnings(config_warnings: list[str], file_path: str):
             f.write(warning + "\n")
 
 
-def get_ocp_support_config(ocp_version: str, support_matrix: dict) -> dict:
-    """Get and validate support configuration for an OpenShift version."""
-    ocp_support = support_matrix.get(CONFIG_OPENSHIFT_SUPPORT, {})
-    if not isinstance(ocp_support, dict):
-        raise ValueError(f"{CONFIG_OPENSHIFT_SUPPORT} must be an object")
-
-    if ocp_version not in ocp_support:
-        return {CONFIG_STATUS: STATUS_ACTIVE}
-
-    config = ocp_support[ocp_version]
-    location = f"{CONFIG_OPENSHIFT_SUPPORT}.{ocp_version}"
-    if not isinstance(config, dict):
-        raise ValueError(f"{location} must be an object")
-
-    status = config.get(CONFIG_STATUS, STATUS_ACTIVE)
-    if status not in (STATUS_ACTIVE, STATUS_MAINTENANCE):
-        raise ValueError(
-            f"{location}.{CONFIG_STATUS} must be '{STATUS_ACTIVE}' or "
-            f"'{STATUS_MAINTENANCE}', got {status!r}"
-        )
-    return {**config, CONFIG_STATUS: status}
-
-
-def parse_gpu_operator_specifiers(ocp_config: dict) -> list[SpecifierSet]:
-    """Parse a support entry's GPU operator specifier list (OR semantics)."""
-    values = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
-    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-        raise ValueError(
-            f"{CONFIG_GPU_OPERATOR_VERSIONS} must be a list of PEP 440 specifier strings"
-        )
-
-    # Let packaging.InvalidSpecifier propagate with its original message.
-    return [SpecifierSet(value, prereleases=True) for value in values]
-
-
-def filter_gpu_releases(gpu_releases: list, specifiers: list[SpecifierSet]) -> list:
+def filter_gpu_releases(
+    gpu_releases: list, specifiers: tuple[SpecifierSet, ...]
+) -> list:
     """Return releases matching any configured specifier, preserving release order."""
     return [
         release for release in gpu_releases
@@ -89,26 +55,24 @@ def filter_gpu_releases(gpu_releases: list, specifiers: list[SpecifierSet]) -> l
 
 
 def collect_config_warnings(ocp_releases: list, gpu_releases: list,
-                           support_matrix: dict) -> list[str]:
+                           policies: dict[str, SupportPolicy]) -> list[str]:
     """Return short, actionable warnings for support entries that select nothing."""
     warnings = []
 
     for ocp_version in ocp_releases:
-        config = get_ocp_support_config(ocp_version, support_matrix)
-        status = config.get(CONFIG_STATUS)
-        configured = config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
+        policy = policies[ocp_version]
+        configured = policy.gpu_versions_config
 
         if not configured:
-            if status == STATUS_MAINTENANCE:
+            if not policy.is_active:
                 warnings.append(
                     f'OCP {ocp_version}: maintenance support has no GPU operator constraint; '
                     f'update or remove the entry'
                 )
             continue
 
-        specifiers = parse_gpu_operator_specifiers(config)
-        if not filter_gpu_releases(gpu_releases, specifiers):
-            if status == STATUS_ACTIVE:
+        if not filter_gpu_releases(gpu_releases, policy.gpu_specifiers):
+            if policy.is_active:
                 warnings.append(
                     f'OCP {ocp_version}: GPU operator constraint {configured} matched no eligible '
                     f'releases; update the constraint or wait for a compatible release'
@@ -122,18 +86,26 @@ def collect_config_warnings(ocp_releases: list, gpu_releases: list,
     return sorted(set(warnings))
 
 
-def get_active_ocp_versions(ocp_releases: list, support_matrix: dict) -> list:
-    """Get list of active (non-maintenance) OpenShift versions."""
+def get_active_ocp_versions(ocp_releases: list, policies: dict[str, SupportPolicy]) -> list:
+    """Get active OpenShift versions from a parsed policy map."""
+    return [ocp for ocp in ocp_releases if policies[ocp].is_active]
+
+
+def get_active_ocp_versions_from_support_matrix(
+    ocp_releases: list,
+    support_matrix: dict,
+) -> list:
+    """Get active OpenShift versions directly from a raw support matrix."""
     return [
         ocp for ocp in ocp_releases
         if get_ocp_support_config(ocp, support_matrix).get(CONFIG_STATUS) == STATUS_ACTIVE
     ]
 
 
-def handle_master_bundle_changes(ocp_releases: list, support_matrix: dict) -> set[tuple]:
+def handle_master_bundle_changes(ocp_releases: list, policies: dict[str, SupportPolicy]) -> set[tuple]:
     """Generate tests for master bundle (gpu-main-latest) changes."""
     tests = set()
-    active_ocp_versions = get_active_ocp_versions(ocp_releases, support_matrix)
+    active_ocp_versions = get_active_ocp_versions(ocp_releases, policies)
 
     # Test with newest active version
     for ocp_version in get_latest_versions(active_ocp_versions, 1):
@@ -147,7 +119,7 @@ def handle_master_bundle_changes(ocp_releases: list, support_matrix: dict) -> se
 
 
 def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: list,
-                               support_matrix: dict) -> set[tuple]:
+                               policies: dict[str, SupportPolicy]) -> set[tuple]:
     """Generate tests for OpenShift version changes (new patches)."""
     tests = set()
 
@@ -159,13 +131,13 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
             )
             continue
 
-        ocp_config = get_ocp_support_config(ocp_version, support_matrix)
-        gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS, [])
-        status = ocp_config.get(CONFIG_STATUS)
+        policy = policies[ocp_version]
+        gpu_versions_config = policy.gpu_versions_config
 
         if gpu_versions_config:
-            specifiers = parse_gpu_operator_specifiers(ocp_config)
-            effective_gpu_releases = filter_gpu_releases(gpu_releases, specifiers)
+            effective_gpu_releases = filter_gpu_releases(
+                gpu_releases, policy.gpu_specifiers
+            )
             logger.info(
                 f'OCP {ocp_version}: filtered GPU releases by specifiers '
                 f'{gpu_versions_config}: {effective_gpu_releases}')
@@ -174,7 +146,7 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
                     f'OCP {ocp_version}: GPU operator specifiers {gpu_versions_config} '
                     f'matched none of the eligible releases {gpu_releases}'
                 )
-        elif status == STATUS_ACTIVE:
+        elif policy.is_active:
             # Active OCP with no specifiers: test with all GPU releases
             effective_gpu_releases = gpu_releases
         else:
@@ -188,7 +160,8 @@ def handle_ocp_version_changes(diffs: dict, ocp_releases: list, gpu_releases: li
 
 
 def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: list,
-                                support_matrix: dict, gpu_catalog_entries: list[dict] | None = None) -> set[tuple]:
+                                policies: dict[str, SupportPolicy],
+                                gpu_catalog_entries: list[dict] | None = None) -> set[tuple]:
     """
     Generate tests for GPU operator version changes.
 
@@ -203,15 +176,7 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
         - comment is a warning string if not available in catalog
     """
     tests = set()
-    active_ocp_versions = get_active_ocp_versions(ocp_releases, support_matrix)
-    active_configs = {
-        ocp_version: get_ocp_support_config(ocp_version, support_matrix)
-        for ocp_version in active_ocp_versions
-    }
-    active_specifiers = {
-        ocp_version: parse_gpu_operator_specifiers(config)
-        for ocp_version, config in active_configs.items()
-    }
+    active_ocp_versions = get_active_ocp_versions(ocp_releases, policies)
 
     for gpu_version in diffs.get(VERSION_GPU_OPERATOR, {}):
         if gpu_version not in gpu_releases:
@@ -223,11 +188,13 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
 
         version = Version(gpu_version)
         for ocp_version in active_ocp_versions:
-            specifiers = active_specifiers[ocp_version]
-            if specifiers and not any(version in specifier for specifier in specifiers):
+            policy = policies[ocp_version]
+            if policy.gpu_specifiers and not any(
+                version in specifier for specifier in policy.gpu_specifiers
+            ):
                 logger.info(
                     f'GPU operator {gpu_version} does not satisfy specifiers '
-                    f'{active_configs[ocp_version][CONFIG_GPU_OPERATOR_VERSIONS]} '
+                    f'{policy.gpu_versions_config} '
                     f'for OCP {ocp_version} - skipping')
                 continue
 
@@ -248,7 +215,8 @@ def handle_gpu_operator_changes(diffs: dict, ocp_releases: list, gpu_releases: l
 
 
 def create_tests_matrix(diffs: dict, ocp_releases: list, gpu_releases: list,
-                       support_matrix: dict, gpu_catalog_entries: list[dict] | None = None) -> set[tuple]:
+                       policies: dict[str, SupportPolicy],
+                       gpu_catalog_entries: list[dict] | None = None) -> set[tuple]:
     """
     Create test matrix based on version changes and support matrix.
 
@@ -270,20 +238,22 @@ def create_tests_matrix(diffs: dict, ocp_releases: list, gpu_releases: list,
     tests = set()
 
     if VERSION_GPU_MAIN_LATEST in diffs:
-        tests.update(handle_master_bundle_changes(ocp_releases, support_matrix))
+        tests.update(handle_master_bundle_changes(ocp_releases, policies))
 
     if VERSION_OCP in diffs:
-        tests.update(handle_ocp_version_changes(diffs, ocp_releases, gpu_releases, support_matrix))
+        tests.update(handle_ocp_version_changes(diffs, ocp_releases, gpu_releases, policies))
 
     if VERSION_GPU_OPERATOR in diffs:
-        tests.update(handle_gpu_operator_changes(diffs, ocp_releases, gpu_releases,
-                                                 support_matrix, gpu_catalog_entries))
+        tests.update(handle_gpu_operator_changes(
+            diffs, ocp_releases, gpu_releases, policies, gpu_catalog_entries
+        ))
 
     return tests
 
 
 def create_tests_commands(diffs: dict, ocp_releases: list, gpu_releases: list,
-                         support_matrix: dict, gpu_catalog_entries: list[dict] | None = None,
+                         policies: dict[str, SupportPolicy],
+                         gpu_catalog_entries: list[dict] | None = None,
                          test_command_suffix: str = "") -> set[str]:
     """
     Create test commands from diffs.
@@ -296,7 +266,9 @@ def create_tests_commands(diffs: dict, ocp_releases: list, gpu_releases: list,
         Set of test command strings and comment strings (e.g., warnings)
     """
     tests_commands = set()
-    tests = create_tests_matrix(diffs, ocp_releases, gpu_releases, support_matrix, gpu_catalog_entries)
+    tests = create_tests_matrix(
+        diffs, ocp_releases, gpu_releases, policies, gpu_catalog_entries
+    )
 
     for ocp_version, gpu_version, comment in tests:
         # Add comment if present (e.g., warning about catalog availability)
@@ -371,7 +343,9 @@ def filter_new_gpu_versions_by_catalog(
         return gpu_diffs, []
 
     ocp_releases = list(ocp_versions.keys())
-    active_ocp_versions = get_active_ocp_versions(ocp_releases, support_matrix)
+    active_ocp_versions = get_active_ocp_versions_from_support_matrix(
+        ocp_releases, support_matrix
+    )
 
     # If there are no active OCP versions, keep all new GPU versions as-is
     if not active_ocp_versions:
@@ -441,10 +415,15 @@ def main():
     }
 
     ocp_releases = list(ocp_versions.keys())
+    policies = build_support_policies(
+        ocp_releases,
+        settings.support_matrix,
+        settings.support_policies
+    )
     config_warnings = collect_config_warnings(
         ocp_releases,
         list(gpu_versions),
-        settings.support_matrix
+        policies
     )
     if settings.allowed_ocp_versions and not ocp_releases:
         config_warnings.append(
@@ -490,7 +469,7 @@ def main():
         diffs,
         ocp_releases,
         gpu_releases,
-        settings.support_matrix,
+        policies,
         gpu_catalog_entries,
         test_command_suffix=settings.test_command_suffix
     )
