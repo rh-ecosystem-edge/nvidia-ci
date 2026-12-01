@@ -15,7 +15,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_basic(self, mock_get, mock_settings):
         """Test basic functionality of fetch_ocp_versions."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""  # Regex that matches nothing
+        mock_settings.ignored_ocp_versions = ""  # No exclusions
         mock_settings.request_timeout_sec = 30
 
         # Mock API response
@@ -68,10 +68,28 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_ignored_exact_patch(self, mock_get, mock_settings):
+        """An exact patch specifier can exclude one patch without excluding its minor."""
+        mock_settings.ignored_ocp_versions = "==4.11.5"
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.11.3', '4.11.5', '4.11.6'],
+            '5-stable': []}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        self.assertEqual(result, {'4.11': '4.11.6'})
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_highest_patch(self, mock_get, mock_settings):
         """Test that highest patch version is selected for each minor version."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""  # Regex that matches nothing
+        mock_settings.ignored_ocp_versions = ""  # No exclusions
         mock_settings.request_timeout_sec = 30
 
         # Mock API response with multiple patch versions for the same minor version

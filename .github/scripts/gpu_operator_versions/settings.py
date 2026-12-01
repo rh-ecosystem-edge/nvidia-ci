@@ -2,7 +2,8 @@ import os
 import json
 from pathlib import Path
 
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.specifiers import SpecifierSet
+
 
 class Settings:
     ignored_ocp_versions: str
@@ -32,21 +33,62 @@ class Settings:
         if not self.tests_to_trigger_file_path:
             raise ValueError("TEST_TO_TRIGGER_FILE_PATH must be specified")
 
-        # Load support matrix
+        # Load and validate the support matrix before any remote calls or file
+        # updates. A malformed matrix must fail the run with a clear error.
         self.support_matrix = self._load_support_matrix()
+        self._validate_support_matrix()
 
         # Get ignored_ocp_versions from support matrix or fall back to env var
         raw = self.support_matrix.get(
             "ignored_ocp_versions",
             os.getenv("OCP_IGNORED_VERSIONS", "")
-        ).strip()
-        try:
-            SpecifierSet(raw)
-        except InvalidSpecifier as e:
-            raise ValueError(
-                f'Invalid ignored_ocp_versions specifier "{raw}": {e}'
-            ) from e
+        )
+        if not isinstance(raw, str):
+            raise ValueError("ignored_ocp_versions must be a string")
+        raw = raw.strip()
+        # Let packaging.InvalidSpecifier propagate with its original message.
+        SpecifierSet(raw, prereleases=True)
         self.ignored_ocp_versions = raw
+
+    def _validate_support_matrix(self) -> None:
+        """Validate every support-matrix entry that update_versions consumes."""
+        if not isinstance(self.support_matrix, dict):
+            raise ValueError("settings file must contain a JSON object")
+
+        openshift_support = self.support_matrix.get("openshift_support", {})
+        if not isinstance(openshift_support, dict):
+            raise ValueError("openshift_support must be an object")
+
+        for ocp_version, config in openshift_support.items():
+            self._validate_support_entry(f"openshift_support.{ocp_version}", config)
+
+        defaults = self.support_matrix.get("defaults", {})
+        if not isinstance(defaults, dict):
+            raise ValueError("defaults must be an object")
+
+        unlisted_versions = defaults.get("unlisted_versions")
+        if unlisted_versions is not None:
+            self._validate_support_entry("defaults.unlisted_versions", unlisted_versions)
+
+    def _validate_support_entry(self, location: str, config: object) -> None:
+        if not isinstance(config, dict):
+            raise ValueError(f"{location} must be an object")
+
+        status = config.get("status")
+        if status not in ("active", "maintenance"):
+            raise ValueError(f"{location}.status must be 'active' or 'maintenance', got {status!r}")
+
+        gpu_versions = config.get("gpu_operator_versions", [])
+        if not isinstance(gpu_versions, list) or not all(
+            isinstance(specifier, str) for specifier in gpu_versions
+        ):
+            raise ValueError(
+                f"{location}.gpu_operator_versions must be a list of PEP 440 specifier strings"
+            )
+
+        for specifier in gpu_versions:
+            # Let packaging.InvalidSpecifier propagate with its original message.
+            SpecifierSet(specifier, prereleases=True)
 
     def _load_support_matrix(self) -> dict:
         """Load the OpenShift support matrix configuration."""
