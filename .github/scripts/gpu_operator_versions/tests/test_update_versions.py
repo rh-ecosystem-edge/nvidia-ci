@@ -383,6 +383,22 @@ class TestSelectionPathValidation(unittest.TestCase):
         with self.assertRaises(InvalidSpecifier):
             create_tests_matrix(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
 
+    def test_unsupported_gpu_versions_type_raises(self):
+        """The configured value must be a list of specifier strings."""
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": 26.7}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        with self.assertRaisesRegex(ValueError, "list of PEP 440 specifier strings"):
+            create_tests_matrix(
+                {'gpu-operator': {'26.7': '26.7.2'}},
+                ['5.0'],
+                ['26.7'],
+                support_matrix,
+            )
+
     def test_valid_specifier_filters_correctly(self):
         """Valid specifier should filter GPU versions correctly in selection path."""
         diff = {'ocp': {'5.0': '5.0.2'}}
@@ -538,7 +554,7 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
         # Support matrix with only maintenance (no active) OCP versions
         support_matrix_no_active = {
             "openshift_support": {
-                '4.19': {'status': 'maintenance', 'pinned_gpu_operator': '24.6'}
+                '4.19': {'status': 'maintenance', 'gpu_operator_versions': []}
             }
         }
 
@@ -672,6 +688,50 @@ class TestMain(unittest.TestCase):
 
                 self.assertEqual(version_bytes, version_content.encode())
                 self.assertEqual(tests_bytes, b"")
+
+    def test_invalid_config_fails_before_version_file_write(self):
+        """A malformed constraint must fail before tracked state or triggers change."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            version_content = json.dumps(base_versions, indent=4) + "\n"
+            tests_content = b"stale command\n"
+            version_file.write_text(version_content)
+            tests_file.write_bytes(tests_content)
+
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                support_matrix={
+                    "openshift_support": {
+                        "5.0": {
+                            "status": "active",
+                            "gpu_operator_versions": ["=>26.7"]
+                        }
+                    },
+                    "defaults": {"unlisted_versions": {"status": "active"}}
+                },
+                check_catalog_availability=False,
+                test_command_suffix=""
+            )
+            ocp_versions = {"4.12": "4.12.1", "4.14": "4.14.1", "5.0": "5.0.1"}
+
+            with patch("gpu_operator_versions.update_versions.Settings", return_value=settings), \
+                 patch("gpu_operator_versions.update_versions.get_sha", return_value="B"), \
+                 patch(
+                     "gpu_operator_versions.update_versions.get_operator_versions",
+                     return_value=copy.deepcopy(base_versions["gpu-operator"])
+                 ), \
+                 patch(
+                     "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                     return_value=ocp_versions
+                 ):
+                with self.assertRaises(InvalidSpecifier):
+                    main()
+
+            self.assertEqual(version_file.read_bytes(), version_content.encode())
+            self.assertEqual(tests_file.read_bytes(), tests_content)
 
     def test_changes_write_canonical_json_with_trailing_newline(self):
         """A real update should use stable JSON formatting."""

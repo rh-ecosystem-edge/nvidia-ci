@@ -63,18 +63,25 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
 }
 ```
 
+**`gpu_operator_versions`** is a list of PEP 440 specifier strings with OR semantics:
+- Use exact specifiers such as `["==25.3"]` for maintenance versions that are frozen to specific GPU Operator channels.
+- Use constraints such as `[">=26.7"]` for active versions that cannot test older GPU Operator channels.
+
 **Key behavior:**
 - **Active versions** (unlisted or `status: "active"`):
-  - Test with new GPU operator releases
+  - Test with new GPU operator releases that match `gpu_operator_versions`, or all eligible releases when no constraint is configured
   - Test with GPU operator patch updates (if in latest 2)
   - Test with master bundle changes
 - **Maintenance versions** (`status: "maintenance"`):
-  - Only test when OpenShift gets a new patch (with their pinned GPU operators)
+  - Only test when OpenShift gets a new patch, using GPU operator releases that match `gpu_operator_versions`
   - Do NOT test when GPU operators change (frozen configuration)
   - Do NOT test with master bundle changes
 - New OpenShift versions automatically default to "active"
+- Invalid statuses or specifiers fail the update before `versions.json` is changed
 
-To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify which GPU operator versions to pin.
+To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify exact GPU Operator specifiers.
+
+`ignored_ocp_versions` is also a PEP 440 specifier. A release is excluded when either its full patch version or its minor version matches it; this supports both ranges such as `<4.20` and exact patches such as `==4.12.5`.
 
 ## Signed/Precompiled Driver Testing
 
@@ -124,6 +131,7 @@ The workflow supports several environment variables:
 - `SETTINGS_FILE_PATH` - Path to settings.json (Optional, defaults to same directory)
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
+- `OCP_IGNORED_VERSIONS` - PEP 440 specifier used when `ignored_ocp_versions` is absent from the settings file (Optional, defaults to no exclusions)
 - `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
 - `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
 
