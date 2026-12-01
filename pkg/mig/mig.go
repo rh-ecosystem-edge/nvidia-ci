@@ -2282,6 +2282,7 @@ func ExecCmdInPod(apiClient *clients.Settings, podName, namespace string, comman
 // parseMIGProfiles parses MIG profile names from nvidia-smi mig -lgip output
 // Handles formats like "MIG 1g.5gb", "MIG 1g.5gb+me", "1g.5gb", etc.
 // Currently it relies on the output of nvidia-smi mig -lgip from first worker node only.
+// Issue 871 fix for profiles similar to "1g.5gb+me", e.g. "1g.16gb+gfx"
 func parseMIGProfiles(output string) []MIGProfileInfo {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "parseMIGProfiles"))
 
@@ -2294,7 +2295,7 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 	// Regex to match second line with CE, JPEG, OFA, e.g:
 	// |                                                               1     0     0   |
 	line2Regex := regexp.MustCompile(`\|\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
-	excludeRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb\+me`)
+	excludeRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb\+.+\s`)
 	flavor := "gpu"
 	exclude := true
 
@@ -2307,7 +2308,7 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 			// exclude if the +me is present
 			if exclude {
 				// no entry in the profile
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: Ignoring profile: %s with gpu_id: %d",
+				glog.V(gpuparams.Gpu10LogLevel).Infof("%s %s with gpu_id: %s", colorLog(colorRed+colorBold, "Line 1: Ignoring profile: "),
 					matches[3], matches[1])
 				continue
 			} else {
