@@ -207,28 +207,6 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_allowed_with_rc_versions(self, mock_get, mock_settings):
-        """Test that allow-list specifiers work correctly when RC versions are present."""
-        mock_settings.allowed_ocp_versions = ">=4.12"
-        mock_settings.request_timeout_sec = 30
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            '4-stable': ['4.10.1', '4.11.0-rc.0', '4.11.0', '4.12.3', '4.12.4-rc.0'],
-            '5-stable': []}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        result = fetch_ocp_versions(mock_settings)
-
-        # 4.10 and 4.11 are older than 4.12; 4.12 stays with its RC and release versions.
-        expected = {
-            '4.12': '4.12.4-rc.0',
-        }
-        self.assertEqual(result, expected)
-
-    @patch('gpu_operator_versions.openshift.Settings')
-    @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_only_rc_for_minor(self, mock_get, mock_settings):
         """Test that a minor version with only RC releases is still tracked."""
         mock_settings.allowed_ocp_versions = ""

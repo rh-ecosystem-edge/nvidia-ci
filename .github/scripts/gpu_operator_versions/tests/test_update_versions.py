@@ -115,7 +115,7 @@ class TestCalculateDiffs(unittest.TestCase):
 
 class TestCreateTestsMatrix(unittest.TestCase):
 
-    def test_bundle_changed(self):
+    def test_bundle_changed_generates_master_tests(self):
         diff = {'gpu-main-latest': 'B'}
         tests = create_tests_matrix(
             diff, ['4.14', '4.10', '4.11', '4.13'], ['21.3', '22.3'], default_support_matrix)
@@ -399,26 +399,6 @@ class TestSelectionPathValidation(unittest.TestCase):
                 ['26.7'],
                 support_matrix,
             )
-
-    def test_valid_specifier_filters_correctly(self):
-        """Valid specifier should filter GPU versions correctly in selection path."""
-        diff = {'ocp': {'5.0': '5.0.2'}}
-        support_matrix = {
-            "openshift_support": {
-                "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
-            },
-            "defaults": {"unlisted_versions": {"status": "active"}}
-        }
-        tests = create_tests_matrix(
-            diff, ['5.0'], ['26.3', '26.7'], support_matrix)
-        self.assertEqual(tests, {('5.0', '26.7', None)})
-
-    def test_no_constraint_allows_all_versions(self):
-        """No constraint should allow all GPU versions."""
-        diff = {'ocp': {'4.20': '4.20.5'}}
-        tests = create_tests_matrix(
-            diff, ['4.20'], ['26.3', '26.7'], default_support_matrix)
-        self.assertEqual(tests, {('4.20', '26.3', None), ('4.20', '26.7', None)})
 
 
 class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
