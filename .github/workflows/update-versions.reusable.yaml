@@ -66,7 +66,7 @@ jobs:
         run: |
           pip install -r .github/scripts/gpu_operator_versions/requirements.txt
           mkdir -p "$(dirname "${TEST_TO_TRIGGER_FILE_PATH}")"
-          mkdir -p "$(dirname "${CONFIG_WARNINGS_FILE_PATH}")"
+          mkdir -p "$(dirname "${WARNINGS_FILE_PATH}")"
           PYTHONPATH=.github/scripts python -m gpu_operator_versions.update_versions
           {
            echo 'TEST_TRIGGERS<<EOF'
@@ -74,15 +74,15 @@ jobs:
            echo 'EOF'
           } >> $GITHUB_OUTPUT
 
-          if [ -s "${CONFIG_WARNINGS_FILE_PATH}" ]; then
+          if [ -s "${WARNINGS_FILE_PATH}" ]; then
             {
               echo 'config_warnings<<EOF'
-              cat "${CONFIG_WARNINGS_FILE_PATH}"
+              cat "${WARNINGS_FILE_PATH}"
               echo 'EOF'
               echo 'config_warnings_markdown<<EOF'
               echo '### Configuration warnings'
               echo ''
-              sed 's/^/- /' "${CONFIG_WARNINGS_FILE_PATH}"
+              sed 's/^/- /' "${WARNINGS_FILE_PATH}"
               echo 'EOF'
             } >> $GITHUB_OUTPUT
           else
@@ -93,7 +93,7 @@ jobs:
           VERSION_FILE_PATH: ${{ inputs.version-file }}
           SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
-          CONFIG_WARNINGS_FILE_PATH: ${{ inputs.warnings-file }}
+          WARNINGS_FILE_PATH: ${{ inputs.warnings-file }}
           TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
           CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
       - name: Detect new GPU operator channels

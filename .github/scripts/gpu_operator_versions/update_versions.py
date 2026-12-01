@@ -449,7 +449,7 @@ def main():
             f'No OpenShift versions match allowed_ocp_versions '
             f'"{settings.allowed_ocp_versions}"; update the allow-list'
         )
-    save_config_warnings(config_warnings, settings.config_warnings_file_path)
+    save_config_warnings(config_warnings, settings.warnings_file_path)
 
     new_versions = {
         VERSION_GPU_MAIN_LATEST: sha,

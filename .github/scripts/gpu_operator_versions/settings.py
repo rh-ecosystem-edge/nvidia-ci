@@ -7,7 +7,7 @@ from packaging.specifiers import SpecifierSet
 
 class Settings:
     allowed_ocp_versions: str
-    config_warnings_file_path: str
+    warnings_file_path: str
     version_file_path: str
     tests_to_trigger_file_path: str
     settings_file_path: str
@@ -51,8 +51,8 @@ class Settings:
         SpecifierSet(raw, prereleases=True)
         self.allowed_ocp_versions = raw
 
-        self.config_warnings_file_path = os.getenv(
-            "CONFIG_WARNINGS_FILE_PATH",
+        self.warnings_file_path = os.getenv(
+            "WARNINGS_FILE_PATH",
             str(Path(self.tests_to_trigger_file_path).with_suffix(".warnings"))
         )
 
