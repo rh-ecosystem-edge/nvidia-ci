@@ -6,7 +6,8 @@ from packaging.specifiers import SpecifierSet
 
 
 class Settings:
-    ignored_ocp_versions: str
+    allowed_ocp_versions: str
+    config_warnings_file_path: str
     version_file_path: str
     tests_to_trigger_file_path: str
     settings_file_path: str
@@ -38,17 +39,22 @@ class Settings:
         self.support_matrix = self._load_support_matrix()
         self._validate_support_matrix()
 
-        # Get ignored_ocp_versions from support matrix or fall back to env var
+        # Get allowed_ocp_versions from support matrix or fall back to env var.
         raw = self.support_matrix.get(
-            "ignored_ocp_versions",
-            os.getenv("OCP_IGNORED_VERSIONS", "")
+            "allowed_ocp_versions",
+            os.getenv("OCP_ALLOWED_VERSIONS", "")
         )
         if not isinstance(raw, str):
-            raise ValueError("ignored_ocp_versions must be a string")
+            raise ValueError("allowed_ocp_versions must be a string")
         raw = raw.strip()
         # Let packaging.InvalidSpecifier propagate with its original message.
         SpecifierSet(raw, prereleases=True)
-        self.ignored_ocp_versions = raw
+        self.allowed_ocp_versions = raw
+
+        self.config_warnings_file_path = os.getenv(
+            "CONFIG_WARNINGS_FILE_PATH",
+            str(Path(self.tests_to_trigger_file_path).with_suffix(".warnings"))
+        )
 
     def _validate_support_matrix(self) -> None:
         """Validate every support-matrix entry that update_versions consumes."""

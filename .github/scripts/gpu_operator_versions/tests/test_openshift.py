@@ -15,7 +15,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_basic(self, mock_get, mock_settings):
         """Test basic functionality of fetch_ocp_versions."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""  # No exclusions
+        mock_settings.allowed_ocp_versions = ""  # No allow-list restriction
         mock_settings.request_timeout_sec = 30
 
         # Mock API response
@@ -43,10 +43,10 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_ignored(self, mock_get, mock_settings):
-        """Test that ignored versions are correctly filtered out using PEP 440 specifiers."""
-        # Mock settings with PEP 440 specifier to ignore versions < 4.12
-        mock_settings.ignored_ocp_versions = "<4.12"
+    def test_fetch_ocp_versions_allowed_range(self, mock_get, mock_settings):
+        """Test that only versions matching the PEP 440 allow-list are kept."""
+        # Mock settings with a PEP 440 allow-list of 4.12 or newer.
+        mock_settings.allowed_ocp_versions = ">=4.12"
         mock_settings.request_timeout_sec = 30
 
         # Mock API response
@@ -60,7 +60,7 @@ class TestOpenShift(unittest.TestCase):
         # Call the function
         result = fetch_ocp_versions(mock_settings)
 
-        # Only 4.12 should remain (4.10 and 4.11 are <4.12)
+        # Only 4.12 should remain because 4.10 and 4.11 are older than 4.12.
         expected = {
             '4.12': '4.12.3',
         }
@@ -68,14 +68,32 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_ignored_exact_patch(self, mock_get, mock_settings):
-        """An exact patch specifier can exclude one patch without excluding its minor."""
-        mock_settings.ignored_ocp_versions = "==4.11.5"
+    def test_fetch_ocp_versions_allowed_exact_patch(self, mock_get, mock_settings):
+        """A full-version allow-list can select one patch without selecting its whole minor."""
+        mock_settings.allowed_ocp_versions = "==4.11.5"
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
             '4-stable': ['4.11.3', '4.11.5', '4.11.6'],
+            '5-stable': []}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        self.assertEqual(result, {'4.11': '4.11.5'})
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_allowed_whole_minor(self, mock_get, mock_settings):
+        """A wildcard specifier can allow a whole minor stream."""
+        mock_settings.allowed_ocp_versions = "==4.11.*"
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.10.9', '4.11.3', '4.11.5', '4.11.6', '4.12.0'],
             '5-stable': []}
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
@@ -89,7 +107,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_highest_patch(self, mock_get, mock_settings):
         """Test that highest patch version is selected for each minor version."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""  # No exclusions
+        mock_settings.allowed_ocp_versions = ""  # No allow-list restriction
         mock_settings.request_timeout_sec = 30
 
         # Mock API response with multiple patch versions for the same minor version
@@ -120,7 +138,7 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_mixed_streams(self, mock_get, mock_settings):
         """Test that versions from OpenShift 4 and 5 streams are merged."""
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -144,7 +162,7 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_patch_selection_across_streams(self, mock_get, mock_settings):
         """Test that the highest patch is selected without collapsing majors."""
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -167,7 +185,7 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_rc_versions_included(self, mock_get, mock_settings):
         """Test that RC versions in release data are included, not silently dropped."""
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -189,9 +207,9 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_ignored_with_rc_versions(self, mock_get, mock_settings):
-        """Test that ignored specifiers work correctly when RC versions are present."""
-        mock_settings.ignored_ocp_versions = "<4.12"
+    def test_fetch_ocp_versions_allowed_with_rc_versions(self, mock_get, mock_settings):
+        """Test that allow-list specifiers work correctly when RC versions are present."""
+        mock_settings.allowed_ocp_versions = ">=4.12"
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -203,7 +221,7 @@ class TestOpenShift(unittest.TestCase):
 
         result = fetch_ocp_versions(mock_settings)
 
-        # 4.10 and 4.11 are <4.12 so excluded; 4.12 stays with its RC and release versions
+        # 4.10 and 4.11 are older than 4.12; 4.12 stays with its RC and release versions.
         expected = {
             '4.12': '4.12.4-rc.0',
         }
@@ -213,7 +231,7 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_only_rc_for_minor(self, mock_get, mock_settings):
         """Test that a minor version with only RC releases is still tracked."""
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         mock_response = MagicMock()
@@ -237,7 +255,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_empty_response(self, mock_get, mock_settings):
         """Test behavior when API returns an empty list of versions."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         # Mock empty API response
@@ -257,7 +275,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_api_error(self, mock_get, mock_settings):
         """Test error handling when API request fails."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         # Mock API error
@@ -275,7 +293,7 @@ class TestOpenShift(unittest.TestCase):
     def test_fetch_ocp_versions_invalid_response(self, mock_get, mock_settings):
         """Test behavior when API returns an invalid response structure."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         # Mock invalid API response (missing stable stream keys)
@@ -291,9 +309,9 @@ class TestOpenShift(unittest.TestCase):
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
     def test_fetch_ocp_versions_invalid_semver(self, mock_get, mock_settings):
-        """Test behavior when API returns invalid semver format."""
+        """Test behavior when API returns an invalid version."""
         # Mock settings
-        mock_settings.ignored_ocp_versions = ""
+        mock_settings.allowed_ocp_versions = ""
         mock_settings.request_timeout_sec = 30
 
         # Mock API response with invalid semver

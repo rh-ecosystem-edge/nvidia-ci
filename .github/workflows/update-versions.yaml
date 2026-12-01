@@ -24,6 +24,7 @@ jobs:
       version-file: .github/scripts/gpu_operator_versions/versions.json
       settings-file: .github/scripts/gpu_operator_versions/settings.json
       tests-file: .github/scripts/generated-files/tests_to_trigger.txt
+      warnings-file: .github/scripts/generated-files/config_warnings.txt
       test-command-suffix: ''
       check-catalog-availability: true
       verification-label: 'gpu-operator-verification:standard'

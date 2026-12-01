@@ -26,6 +26,6 @@
       "status": "active"
     }
   },
-  "ignored_ocp_versions": "<4.14"
+  "allowed_ocp_versions": ">=4.14"
 }
 

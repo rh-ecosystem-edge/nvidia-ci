@@ -10,5 +10,5 @@
       "status": "active"
     }
   },
-  "ignored_ocp_versions": "<4.20"
+  "allowed_ocp_versions": ">=4.20"
 }

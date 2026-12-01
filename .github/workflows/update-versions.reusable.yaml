@@ -20,6 +20,10 @@ on:
         description: 'File where generated test commands are written'
         required: true
         type: string
+      warnings-file:
+        description: 'File where generated configuration warnings are written'
+        required: true
+        type: string
       test-command-suffix:
         description: 'Suffix appended to generated test command job names'
         required: false
@@ -46,6 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       new_gpu_channels: ${{ steps.new_gpu_channels.outputs.channels }}
+      config_warnings: ${{ steps.read_tests.outputs.config_warnings }}
+      config_warnings_markdown: ${{ steps.read_tests.outputs.config_warnings_markdown }}
     steps:
       - name: Check out the Repo
         uses: actions/checkout@v6
@@ -60,16 +66,34 @@ jobs:
         run: |
           pip install -r .github/scripts/gpu_operator_versions/requirements.txt
           mkdir -p "$(dirname "${TEST_TO_TRIGGER_FILE_PATH}")"
+          mkdir -p "$(dirname "${CONFIG_WARNINGS_FILE_PATH}")"
           PYTHONPATH=.github/scripts python -m gpu_operator_versions.update_versions
           {
            echo 'TEST_TRIGGERS<<EOF'
            cat "${TEST_TO_TRIGGER_FILE_PATH}"
            echo 'EOF'
           } >> $GITHUB_OUTPUT
+
+          if [ -s "${CONFIG_WARNINGS_FILE_PATH}" ]; then
+            {
+              echo 'config_warnings<<EOF'
+              cat "${CONFIG_WARNINGS_FILE_PATH}"
+              echo 'EOF'
+              echo 'config_warnings_markdown<<EOF'
+              echo '### Configuration warnings'
+              echo ''
+              sed 's/^/- /' "${CONFIG_WARNINGS_FILE_PATH}"
+              echo 'EOF'
+            } >> $GITHUB_OUTPUT
+          else
+            echo 'config_warnings=' >> "$GITHUB_OUTPUT"
+            echo 'config_warnings_markdown=' >> "$GITHUB_OUTPUT"
+          fi
         env:
           VERSION_FILE_PATH: ${{ inputs.version-file }}
           SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
+          CONFIG_WARNINGS_FILE_PATH: ${{ inputs.warnings-file }}
           TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
           CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
       - name: Detect new GPU operator channels
@@ -107,6 +131,7 @@ jobs:
 
             Update the NVIDIA GPU operator on OpenShift test matrix
             ---
+            ${{ steps.read_tests.outputs.config_warnings_markdown }}
             ${{ vars.VERSION_UPDATE_FLOW_NOTIFY_USERS }}
           delete-branch: true
           labels: ${{ inputs.verification-label }}
@@ -171,5 +196,47 @@ jobs:
                 console.log(`Created issue for channel v${channel}`);
               } else {
                 console.log(`Issue already exists for channel v${channel}: #${existingIssue.number}`);
+              }
+            }
+  create-config-warning-issues:
+    needs: update-versions
+    if: needs.update-versions.outputs.config_warnings != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gpu-operator-config-warning-issue-creation
+      cancel-in-progress: false
+    steps:
+      - name: Create issues for configuration warnings
+        uses: actions/github-script@v8
+        env:
+          CONFIG_WARNINGS: ${{ needs.update-versions.outputs.config_warnings }}
+          VERSIONS_FILE: ${{ inputs.version-file }}
+        with:
+          script: |
+            const warnings = process.env.CONFIG_WARNINGS.split('\n').filter(Boolean);
+            const versionsFile = process.env.VERSIONS_FILE;
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'gpu-operator-config-warning'
+            });
+
+            for (const warning of warnings) {
+              const issueTitle = `GPU Operator version-selection warning: ${warning}`;
+              const existingIssue = issues.find(issue => issue.title === issueTitle);
+
+              if (!existingIssue) {
+                await github.rest.issues.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title: issueTitle,
+                  body: `The GPU Operator version-update workflow detected a configuration warning.\n\n- Warning: \`${warning}\`\n- Version file: \`${versionsFile}\`\n\n## Tasks\n\n- [ ] Update the affected support-matrix entry or remove it if it is no longer needed\n\nWorkflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+                  labels: ['gpu-operator-config-warning']
+                });
+                console.log(`Created configuration warning issue: ${issueTitle}`);
+              } else {
+                console.log(`Configuration warning issue already exists: #${existingIssue.number}`);
               }
             }
