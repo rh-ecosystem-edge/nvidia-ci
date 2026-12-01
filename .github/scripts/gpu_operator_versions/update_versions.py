@@ -420,17 +420,6 @@ def main():
         settings.support_matrix,
         settings.support_policies
     )
-    config_warnings = collect_config_warnings(
-        ocp_releases,
-        list(gpu_versions),
-        policies
-    )
-    if settings.allowed_ocp_versions and not ocp_releases:
-        config_warnings.append(
-            f'No OpenShift versions match allowed_ocp_versions '
-            f'"{settings.allowed_ocp_versions}"; update the allow-list'
-        )
-    save_config_warnings(config_warnings, settings.warnings_file_path)
 
     new_versions = {
         VERSION_GPU_MAIN_LATEST: sha,
@@ -450,17 +439,29 @@ def main():
             check_catalog=settings.check_catalog_availability
         )
 
-    if not diffs:
-        logger.info("No version changes detected; leaving version file unchanged")
-        save_tests_commands(set(), settings.tests_to_trigger_file_path)
-        return
-
     # Apply filtered diffs to get final versions
     final_versions = apply_diffs(old_versions, diffs)
 
     # Use final_versions (after catalog filtering) instead of raw gpu_versions
-    # to ensure tests are only generated for versions actually tracked in versions.json.
+    # to ensure warnings and tests reflect versions actually tracked in versions.json.
     gpu_releases = get_gpu_releases_for_tests(final_versions, latest_gpu_channels)
+
+    config_warnings = collect_config_warnings(
+        ocp_releases,
+        gpu_releases,
+        policies
+    )
+    if settings.allowed_ocp_versions and not ocp_releases:
+        config_warnings.append(
+            f'No OpenShift versions match allowed_ocp_versions '
+            f'"{settings.allowed_ocp_versions}"; update the allow-list'
+        )
+    save_config_warnings(config_warnings, settings.warnings_file_path)
+
+    if not diffs:
+        logger.info("No version changes detected; leaving version file unchanged")
+        save_tests_commands(set(), settings.tests_to_trigger_file_path)
+        return
 
     # Parse every consumed constraint and build test commands before changing
     # tracked state. A configuration error must not update versions.json and
