@@ -2282,7 +2282,7 @@ func ExecCmdInPod(apiClient *clients.Settings, podName, namespace string, comman
 // parseMIGProfiles parses MIG profile names from nvidia-smi mig -lgip output
 // Handles formats like "MIG 1g.5gb", "MIG 1g.5gb+me", "1g.5gb", etc.
 // Currently it relies on the output of nvidia-smi mig -lgip from first worker node only.
-// Issue 871 fix for profiles similar to "1g.5gb+me", e.g. "1g.16gb+gfx"
+// Issue 871 excludes any profile with some suffix after the gb, e.g. "1g.5gb+me", "1g.16gb+gfx", "1g.16gbme"
 func parseMIGProfiles(output string) []MIGProfileInfo {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "parseMIGProfiles"))
 
@@ -2295,7 +2295,7 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 	// Regex to match second line with CE, JPEG, OFA, e.g:
 	// |                                                               1     0     0   |
 	line2Regex := regexp.MustCompile(`\|\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
-	excludeRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb\+.+\s`)
+	excludeRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb[\+,\-,\w+].+\s`)
 	flavor := "gpu"
 	exclude := true
 
@@ -2305,7 +2305,7 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 		if len(matches) > 0 {
 			gpuID, _ := strconv.Atoi(matches[1])
 			exclude = excludeRegex.MatchString(line) || gpuID != 0
-			// exclude if the +me is present
+			// exclude if any +/-/suffix profile (e.g. +me, +gfx) is present, or any profile not ending with gb
 			if exclude {
 				// no entry in the profile
 				glog.V(gpuparams.Gpu10LogLevel).Infof("%s %s with gpu_id: %s", colorLog(colorRed+colorBold, "Line 1: Ignoring profile: "),
