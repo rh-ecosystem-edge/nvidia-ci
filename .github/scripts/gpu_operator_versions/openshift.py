@@ -43,7 +43,12 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
             logger.debug(f'Exact version {ver} is ignored')
             continue
 
-        sem_ver = semver.VersionInfo.parse(ver)
+        try:
+            sem_ver = semver.VersionInfo.parse(ver)
+        except ValueError:
+            logger.debug(f'Skipping version {ver}: not a valid semver string')
+            continue
+
         minor = f'{sem_ver.major}.{sem_ver.minor}'
         if ignored_regex.fullmatch(minor):
             logger.debug(f'Version {ver} is ignored because all {minor} are ignored')

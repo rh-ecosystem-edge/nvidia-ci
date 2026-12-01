@@ -10,6 +10,7 @@ import requests
 
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
+    collect_config_warnings,
     create_tests_commands,
     create_tests_matrix,
     filter_gpu_versions_by_constraint,
@@ -584,20 +585,104 @@ class TestGetGpuReleasesForTests(unittest.TestCase):
         )
 
 
+class TestCollectConfigWarnings(unittest.TestCase):
+    """Tests for collect_config_warnings function."""
+
+    def test_no_warnings_when_constraint_satisfied(self):
+        """No warning when GPU releases satisfy the OCP constraint."""
+        ocp_releases = ['4.20', '5.0']
+        gpu_releases = ['26.3', '26.7']
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, support_matrix)
+        self.assertEqual(warnings, [])
+
+    def test_warning_when_constraint_unmatched(self):
+        """Warning generated when no GPU release satisfies the OCP constraint."""
+        ocp_releases = ['4.20', '5.0']
+        gpu_releases = ['26.3']
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, support_matrix)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('OCP 5.0', warnings[0])
+        self.assertIn('>=26.7', warnings[0])
+
+    def test_no_warning_for_maintenance_pinned_versions(self):
+        """Maintenance OCP versions with pinned lists don't generate constraint warnings."""
+        ocp_releases = ['4.17']
+        gpu_releases = ['26.7']
+        support_matrix = {
+            "openshift_support": {
+                "4.17": {"status": "maintenance", "gpu_operator_versions": ["26.3"]}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, support_matrix)
+        self.assertEqual(warnings, [])
+
+    def test_no_warning_for_unconstrained_active_versions(self):
+        """Active OCP versions without constraints don't generate warnings."""
+        ocp_releases = ['4.20']
+        gpu_releases = ['26.3', '26.7']
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, default_support_matrix)
+        self.assertEqual(warnings, [])
+
+    def test_multiple_warnings(self):
+        """Multiple unmatched constraints produce multiple warnings."""
+        ocp_releases = ['5.0', '5.1']
+        gpu_releases = ['25.3']
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"},
+                "5.1": {"status": "active", "gpu_operator_versions": ">=27.0"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, support_matrix)
+        self.assertEqual(len(warnings), 2)
+
+    def test_warning_reflects_post_filter_releases(self):
+        """Warning uses actual GPU releases, not raw registry versions."""
+        # Scenario: registry has 26.7 but catalog filtering removed it.
+        # Only 26.3 is tracked. OCP 5.0 requires >=26.7.
+        ocp_releases = ['5.0']
+        gpu_releases = ['26.3']  # Post-catalog-filtered: 26.7 was removed
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"}
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        warnings = collect_config_warnings(ocp_releases, gpu_releases, support_matrix)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('26.3', warnings[0])
+
+
 class TestMain(unittest.TestCase):
 
-    def run_update(self, version_content: str, latest_sha: str):
+    def run_update(self, version_content: str, latest_sha: str,
+                   support_matrix: dict | None = None):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             version_file = temp_path / "versions.json"
             tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "tests_to_trigger.warnings"
             version_file.write_text(version_content)
             tests_file.write_text("stale command\n")
 
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
                 tests_to_trigger_file_path=str(tests_file),
-                support_matrix=default_support_matrix,
+                support_matrix=support_matrix or default_support_matrix,
                 check_catalog_availability=False,
                 test_command_suffix=""
             )
@@ -614,7 +699,8 @@ class TestMain(unittest.TestCase):
                  ):
                 main()
 
-            return version_file.read_bytes(), tests_file.read_bytes()
+            warnings_bytes = warnings_file.read_bytes() if warnings_file.exists() else b""
+            return version_file.read_bytes(), tests_file.read_bytes(), warnings_bytes
 
     def test_no_changes_leave_version_file_byte_identical(self):
         """A no-op update must not rewrite the tracked version file."""
@@ -625,7 +711,7 @@ class TestMain(unittest.TestCase):
             ("without trailing newline", version_json),
         ):
             with self.subTest(description):
-                version_bytes, tests_bytes = self.run_update(
+                version_bytes, tests_bytes, _ = self.run_update(
                     version_content, base_versions["gpu-main-latest"]
                 )
 
@@ -635,7 +721,7 @@ class TestMain(unittest.TestCase):
     def test_changes_write_canonical_json_with_trailing_newline(self):
         """A real update should use stable JSON formatting."""
         version_json = json.dumps(base_versions, indent=4)
-        version_bytes, tests_bytes = self.run_update(
+        version_bytes, tests_bytes, _ = self.run_update(
             version_json, "B"
         )
 
@@ -645,6 +731,59 @@ class TestMain(unittest.TestCase):
         self.assertTrue(version_bytes.endswith(b"\n"))
         self.assertEqual(json.loads(version_bytes), expected_versions)
         self.assertIn(b"/test ", tests_bytes)
+
+    def test_warnings_written_even_when_no_diffs(self):
+        """Config warnings should be saved even when there are no version changes."""
+        version_json = json.dumps(base_versions, indent=4)
+        # OCP 5.0 requires >=26.7 but only 25.1 and 25.2 are in base_versions
+        support_matrix = {
+            "openshift_support": {
+                "4.12": {"status": "active"},
+                "4.14": {"status": "active"},
+                "5.0": {"status": "active", "gpu_operator_versions": ">=26.7"},
+            },
+            "defaults": {"unlisted_versions": {"status": "active"}}
+        }
+        # Add OCP 5.0 to base versions for this test
+        versions_with_5_0 = copy.deepcopy(base_versions)
+        versions_with_5_0["ocp"]["5.0"] = "5.0.1"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "tests_to_trigger.warnings"
+            version_file.write_text(json.dumps(versions_with_5_0, indent=4))
+            tests_file.write_text("")
+
+            ocp_versions = copy.deepcopy(versions_with_5_0["ocp"])
+
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                support_matrix=support_matrix,
+                check_catalog_availability=False,
+                test_command_suffix=""
+            )
+
+            with patch("gpu_operator_versions.update_versions.Settings", return_value=settings), \
+                 patch("gpu_operator_versions.update_versions.get_sha",
+                       return_value=versions_with_5_0["gpu-main-latest"]), \
+                 patch(
+                     "gpu_operator_versions.update_versions.get_operator_versions",
+                     return_value=copy.deepcopy(versions_with_5_0["gpu-operator"])
+                 ), \
+                 patch(
+                     "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                     return_value=ocp_versions
+                 ):
+                main()
+
+            warnings_bytes = warnings_file.read_bytes() if warnings_file.exists() else b""
+
+        # Should have a warning about OCP 5.0 constraint not being satisfied
+        self.assertIn(b'OCP 5.0', warnings_bytes)
+        self.assertIn(b'>=26.7', warnings_bytes)
 
 
 class TestCreateTestsCommands(unittest.TestCase):

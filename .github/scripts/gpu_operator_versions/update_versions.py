@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
@@ -401,6 +402,50 @@ def apply_diffs(old_versions: dict, diffs: dict) -> dict:
 
 
 
+def collect_config_warnings(ocp_releases: list, gpu_releases: list,
+                            support_matrix: dict) -> list[str]:
+    """Check support matrix for OCP version constraints with no matching GPU releases.
+
+    For each active OCP version whose gpu_operator_versions is a PEP 440
+    constraint, verify that at least one GPU release satisfies it.  When no
+    release matches, a warning is returned so operators can see the gap.
+
+    Args:
+        ocp_releases: List of OCP minor version strings (e.g., ['4.20', '5.0']).
+        gpu_releases: Post-catalog-filtered GPU releases eligible for tests.
+        support_matrix: The OpenShift support matrix configuration.
+
+    Returns:
+        List of warning strings, one per unmatched constraint.
+    """
+    warnings: list[str] = []
+    for ocp_version in ocp_releases:
+        ocp_config = get_ocp_support_config(ocp_version, support_matrix)
+        gpu_versions_config = ocp_config.get(CONFIG_GPU_OPERATOR_VERSIONS)
+
+        if is_version_constraint(gpu_versions_config):
+            matching = filter_gpu_versions_by_constraint(gpu_releases, gpu_versions_config)
+            if not matching:
+                warnings.append(
+                    f'OCP {ocp_version}: no eligible GPU operator version matches '
+                    f'constraint "{gpu_versions_config}" '
+                    f'(available for tests: {gpu_releases})'
+                )
+                logger.warning(
+                    f'OCP {ocp_version}: constraint "{gpu_versions_config}" '
+                    f'has no matching GPU operator among releases eligible for tests: '
+                    f'{gpu_releases}'
+                )
+    return warnings
+
+
+def save_config_warnings(warnings: list[str], file_path: str):
+    """Write configuration warnings to a file, one per line."""
+    with open(file_path, "w+") as f:
+        for warning in sorted(warnings):
+            f.write(warning + "\n")
+
+
 def main():
     settings = Settings()
     sha = get_sha(settings)
@@ -434,23 +479,30 @@ def main():
             check_catalog=settings.check_catalog_availability
         )
 
+    # Compute final versions and GPU releases before the no-diff check,
+    # so that warnings always reflect the post-catalog-filtered state.
+    final_versions = apply_diffs(old_versions, diffs) if diffs else old_versions
+    ocp_releases = list(ocp_versions.keys())
+    gpu_releases = get_gpu_releases_for_tests(final_versions, latest_gpu_channels)
+
+    # Collect and save configuration warnings using post-catalog-filtered
+    # GPU releases, not raw registry versions.
+    config_warnings = collect_config_warnings(
+        ocp_releases, gpu_releases, settings.support_matrix
+    )
+    warnings_file_path = str(
+        Path(settings.tests_to_trigger_file_path).with_suffix('.warnings')
+    )
+    save_config_warnings(config_warnings, warnings_file_path)
+
     if not diffs:
         logger.info("No version changes detected; leaving version file unchanged")
         save_tests_commands(set(), settings.tests_to_trigger_file_path)
         return
 
-    # Apply filtered diffs to get final versions
-    final_versions = apply_diffs(old_versions, diffs)
-
     with open(settings.version_file_path, "w") as json_f:
         json.dump(final_versions, json_f, indent=4)
         json_f.write("\n")
-
-    # Use the already-filtered diffs for test generation
-    ocp_releases = list(ocp_versions.keys())
-    # Use final_versions (after catalog filtering) instead of raw gpu_versions
-    # to ensure tests are only generated for versions actually tracked in versions.json.
-    gpu_releases = get_gpu_releases_for_tests(final_versions, latest_gpu_channels)
 
     tests_commands = create_tests_commands(
         diffs,
