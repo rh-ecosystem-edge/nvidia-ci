@@ -43,26 +43,26 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_allowed_range(self, mock_get, mock_settings):
-        """Test that only versions matching the PEP 440 allow-list are kept."""
-        # Mock settings with a PEP 440 allow-list of 4.12 or newer.
-        mock_settings.allowed_ocp_versions = ">=4.12"
+    def test_fetch_ocp_versions_allowed_with_rc_filtering(self, mock_get, mock_settings):
+        """Test that a PEP 440 allow-list can filter stable and RC versions."""
+        # Keep 4.11 and 4.19.0-rc.0, but exclude 4.10, 4.12, and 4.19.0-rc.1.
+        mock_settings.allowed_ocp_versions = ">=4.11,<4.20,!=4.12.*,!=4.19.0rc1"
         mock_settings.request_timeout_sec = 30
 
-        # Mock API response
         mock_response = MagicMock()
         mock_response.json.return_value = {
-            '4-stable': ['4.10.1', '4.10.2', '4.11.0', '4.12.3'],
+            '4-stable': [
+                '4.10.1', '4.10.2', '4.11.0', '4.12.3',
+                '4.19.0-rc.0', '4.19.0-rc.1'],
             '5-stable': []}
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        # Call the function
         result = fetch_ocp_versions(mock_settings)
 
-        # Only 4.12 should remain because 4.10 and 4.11 are older than 4.12.
         expected = {
-            '4.12': '4.12.3',
+            '4.11': '4.11.0',
+            '4.19': '4.19.0-rc.0',
         }
         self.assertEqual(result, expected)
 
