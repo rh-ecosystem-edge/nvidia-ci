@@ -13,6 +13,7 @@ from packaging.specifiers import InvalidSpecifier
 
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
+    get_ocp_support_config,
     collect_config_warnings,
     create_tests_commands,
     create_tests_matrix,
@@ -34,12 +35,7 @@ base_versions = {
 }
 
 default_support_matrix = {
-    "openshift_support": {},
-    "defaults": {
-        "unlisted_versions": {
-            "status": "active"
-        }
-    }
+    "openshift_support": {}
 }
 
 
@@ -113,6 +109,15 @@ class TestCalculateDiffs(unittest.TestCase):
         self.assertEqual(diff, {})
 
 
+class TestGetOcpSupportConfig(unittest.TestCase):
+    def test_unlisted_ocp_version_is_active_by_default(self):
+        """Unlisted versions require no fallback entry and are active."""
+        self.assertEqual(
+            get_ocp_support_config("4.99", {"openshift_support": {}}),
+            {"status": "active"},
+        )
+
+
 class TestCreateTestsMatrix(unittest.TestCase):
 
     def test_bundle_changed_generates_master_tests(self):
@@ -129,7 +134,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.10": {"status": "maintenance", "gpu_operator_versions": ["==21.3"]},
                 "4.11": {"status": "active"}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.14', '4.10', '4.11', '4.13'], ['21.3', '22.3'], support_matrix)
@@ -151,7 +155,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "4.11": {"status": "maintenance", "gpu_operator_versions": ["==25.1"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], support_matrix)
@@ -165,7 +168,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "4.11": {"status": "maintenance", "gpu_operator_versions": ["==25.1"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.11', '4.13'], ['25.1', '25.3'], support_matrix)
@@ -186,7 +188,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "4.12": {"status": "maintenance", "gpu_operator_versions": ["==25.3"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.12', '4.13'], ['24.4', '25.3'], support_matrix)
@@ -200,15 +201,14 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "4.12": {"status": "maintenance", "gpu_operator_versions": ["==24.4", "==25.3"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.12', '4.13'], ['24.4', '25.3'], support_matrix)
         # Should test with both pinned versions
         self.assertEqual(tests, {('4.12', '24.4', None), ('4.12', '25.3', None)})
 
-    def test_ocp_version_added_new(self):
-        """New OCP version defaults to active, tests with latest 2 GPU."""
+    def test_unlisted_ocp_version_added_new(self):
+        """An unlisted new OCP version is active and tests with latest 2 GPU."""
         diff = {'ocp': {'4.15': '4.15.0'}}
         tests = create_tests_matrix(
             diff, ['4.12', '4.13', '4.15'], ['24.4', '25.3'], default_support_matrix)
@@ -233,7 +233,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
@@ -247,7 +246,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['5.0'], ['26.3', '26.7'], support_matrix)
@@ -260,7 +258,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
@@ -274,7 +271,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
@@ -289,7 +285,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
                 "4.17": {"status": "maintenance", "gpu_operator_versions": ["==26.3"]},
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         tests = create_tests_matrix(
             diff, ['4.17', '5.0'], ['26.3', '26.7'], support_matrix)
@@ -304,7 +299,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.3"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         # 26.7rc1 is a PEP 440 pre-release that satisfies >=26.3
         tests = create_tests_matrix(
@@ -318,7 +312,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         # 26.7rc1 does NOT satisfy >=27.0
         tests = create_tests_matrix(
@@ -332,7 +325,6 @@ class TestCreateTestsMatrix(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         # 26.7rc1 satisfies >=26.7 with prereleases=True (it's a prerelease of 26.7)
         # Note: PEP 440 treats 26.7rc1 < 26.7, so >=26.7 does NOT include 26.7rc1
@@ -367,7 +359,6 @@ class TestSelectionPathValidation(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": ["=>26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         with self.assertRaises(InvalidSpecifier):
             create_tests_matrix(diff, ['5.0'], ['26.3', '26.7'], support_matrix)
@@ -379,7 +370,6 @@ class TestSelectionPathValidation(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": ["=>26.7"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         with self.assertRaises(InvalidSpecifier):
             create_tests_matrix(diff, ['4.20', '5.0'], ['26.3', '26.7'], support_matrix)
@@ -390,7 +380,6 @@ class TestSelectionPathValidation(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": 26.7}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
         with self.assertRaisesRegex(ValueError, "list of PEP 440 specifier strings"):
             create_tests_matrix(
@@ -628,7 +617,6 @@ class TestConfigWarnings(unittest.TestCase):
             "openshift_support": {
                 "5.0": {"status": "active", "gpu_operator_versions": [">=27.0"]}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
 
         warnings = collect_config_warnings(["5.0"], ["26.3", "26.7"], support_matrix)
@@ -642,7 +630,6 @@ class TestConfigWarnings(unittest.TestCase):
             "openshift_support": {
                 "4.14": {"status": "maintenance"}
             },
-            "defaults": {"unlisted_versions": {"status": "active"}}
         }
 
         warnings = collect_config_warnings(["4.14"], ["26.3", "26.7"], support_matrix)
@@ -727,7 +714,6 @@ class TestMain(unittest.TestCase):
                             "gpu_operator_versions": ["=>26.7"]
                         }
                     },
-                    "defaults": {"unlisted_versions": {"status": "active"}}
                 },
                 check_catalog_availability=False,
                 test_command_suffix=""

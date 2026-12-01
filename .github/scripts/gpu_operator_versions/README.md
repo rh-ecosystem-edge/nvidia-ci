@@ -54,11 +54,6 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
       "gpu_operator_versions": ["==25.3"]
     }
   },
-  "defaults": {
-    "unlisted_versions": {
-      "status": "active"
-    }
-  },
   "allowed_ocp_versions": ">=4.12"
 }
 ```
@@ -77,7 +72,7 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
   - Only test when OpenShift gets a new patch, using GPU operator releases that match `gpu_operator_versions`
   - Do NOT test when GPU operators change (frozen configuration)
   - Do NOT test with master bundle changes
-- New OpenShift versions automatically default to "active"
+- Unlisted OpenShift versions are active by default; no fallback configuration is required
 - Invalid statuses or specifiers fail the update before `versions.json` is changed
 
 To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify exact GPU Operator specifiers.
