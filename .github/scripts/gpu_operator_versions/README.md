@@ -63,8 +63,8 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
 - Use constraints such as `[">=26.7"]` for active versions that cannot test older GPU Operator channels.
 
 **Key behavior:**
-- Configuration warnings are written to the warnings file and surfaced in generated PRs and issues
-- **Active versions** (unlisted or `status: "active"`):
+- Configuration warnings are written to `<tests-file>.warnings` and surfaced in generated PRs and issues
+- **Active versions** (unlisted or with `status` omitted):
   - Test with new GPU operator releases that match `gpu_operator_versions`, or all eligible releases when no constraint is configured
   - Test with GPU operator patch updates (if in latest 2)
   - Test with master bundle changes
@@ -127,10 +127,7 @@ The workflow supports several environment variables:
 - `SETTINGS_FILE_PATH` - Path to settings.json (Optional, defaults to same directory)
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
-- `OCP_ALLOWED_VERSIONS` - PEP 440 specifier used when `allowed_ocp_versions` is absent from the settings file (Optional, defaults to all versions)
-- `WARNINGS_FILE_PATH` - File where version-selection warnings are written (Optional, defaults to `<tests-file>.warnings`)
 - `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
-- `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
 
 ### Running Tests
 

@@ -117,6 +117,18 @@ class TestGetOcpSupportConfig(unittest.TestCase):
             {"status": "active"},
         )
 
+    def test_missing_status_defaults_to_active(self):
+        """Explicit active entries may omit status."""
+        support_matrix = {
+            "openshift_support": {
+                "5.0": {"gpu_operator_versions": [">=26.7"]}
+            }
+        }
+        self.assertEqual(
+            get_ocp_support_config("5.0", support_matrix),
+            {"gpu_operator_versions": [">=26.7"], "status": "active"},
+        )
+
 
 class TestCreateTestsMatrix(unittest.TestCase):
 

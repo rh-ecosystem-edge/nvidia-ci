@@ -17,7 +17,6 @@
       "gpu_operator_versions": ["==26.3"]
     },
     "5.0": {
-      "status": "active",
       "gpu_operator_versions": [">=26.7"]
     }
   },
