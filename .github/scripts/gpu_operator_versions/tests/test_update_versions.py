@@ -776,6 +776,110 @@ class TestMain(unittest.TestCase):
             self.assertEqual(version_file.read_bytes(), version_content.encode())
             self.assertEqual(tests_file.read_bytes(), tests_content)
 
+    def test_warnings_use_gpu_releases_after_catalog_filtering(self):
+        """Warnings must reflect releases left eligible after catalog filtering."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
+            old_versions = {
+                "gpu-main-latest": "A",
+                "gpu-operator": {"25.1": "25.1.0"},
+                "ocp": {"4.12": "4.12.1", "5.0": "5.0.1"},
+            }
+            version_file.write_text(json.dumps(old_versions))
+            tests_file.write_text("")
+            warnings_file.write_text("")
+
+            support_matrix = {
+                "openshift_support": {
+                    "5.0": {"gpu_operator_versions": [">=25.2"]}
+                }
+            }
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
+                support_matrix=support_matrix,
+                support_policies=build_explicit_support_policies(support_matrix),
+                check_catalog_availability=True,
+                test_command_suffix=""
+            )
+            operator_versions = {"25.1": "25.1.0", "25.2": "25.2.0"}
+            ocp_versions = {"4.12": "4.12.1", "5.0": "5.0.1"}
+
+            with patch("gpu_operator_versions.update_versions.Settings", return_value=settings), \
+                 patch("gpu_operator_versions.update_versions.get_sha", return_value="B"), \
+                 patch(
+                     "gpu_operator_versions.update_versions.get_operator_versions",
+                     return_value=operator_versions
+                 ), \
+                 patch(
+                     "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                     return_value=ocp_versions
+                 ), \
+                 patch(
+                     "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries",
+                     return_value=[]
+                 ):
+                main()
+
+            warnings = warnings_file.read_text()
+            self.assertIn("OCP 5.0", warnings)
+            self.assertIn("matched no eligible releases", warnings)
+
+    def test_no_diff_run_still_refreshes_warnings(self):
+        """A no-op update must still refresh stale configuration warnings."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
+            versions = {
+                "gpu-main-latest": "A",
+                "gpu-operator": {"25.1": "25.1.0"},
+                "ocp": {"4.12": "4.12.1", "5.0": "5.0.1"},
+            }
+            version_file.write_text(json.dumps(versions))
+            tests_file.write_text("")
+            warnings_file.write_text("stale warning\n")
+
+            support_matrix = {
+                "openshift_support": {
+                    "5.0": {"gpu_operator_versions": [">=25.2"]}
+                }
+            }
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
+                support_matrix=support_matrix,
+                support_policies=build_explicit_support_policies(support_matrix),
+                check_catalog_availability=False,
+                test_command_suffix=""
+            )
+
+            with patch("gpu_operator_versions.update_versions.Settings", return_value=settings), \
+                 patch("gpu_operator_versions.update_versions.get_sha", return_value="A"), \
+                 patch(
+                     "gpu_operator_versions.update_versions.get_operator_versions",
+                     return_value={"25.1": "25.1.0"}
+                 ), \
+                 patch(
+                     "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                     return_value={"4.12": "4.12.1", "5.0": "5.0.1"}
+                 ):
+                main()
+
+            self.assertEqual(version_file.read_text(), json.dumps(versions))
+            self.assertEqual(tests_file.read_text(), "")
+            warnings = warnings_file.read_text()
+            self.assertIn("OCP 5.0", warnings)
+            self.assertIn("matched no eligible releases", warnings)
+
     def test_changes_write_canonical_json_with_trailing_newline(self):
         """A real update should use stable JSON formatting."""
         version_json = json.dumps(base_versions, indent=4)
