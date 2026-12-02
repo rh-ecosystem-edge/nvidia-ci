@@ -17,6 +17,18 @@ on:
         required: false
         default: 'rh-ecosystem-edge/nvidia-ci'
         type: string
+      version-file:
+        description: 'Signed version matrix used to determine tracked OCP patches'
+        required: true
+        type: string
+      settings-file:
+        description: 'Signed settings file used to determine active OCP minors'
+        required: true
+        type: string
+      tests-file:
+        description: 'Test output path required by Settings'
+        required: true
+        type: string
     secrets:
       registry_username:
         required: true
@@ -65,19 +77,22 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: version-state
-      - name: Filter driver images
+      - name: Project signed OCP versions
         run: python -m gpu_operator_versions.filter_driver_images
         env:
           PYTHONPATH: .github/scripts
           VERSION_STATE_PATH: version_state.json
+          VERSION_FILE_PATH: ${{ inputs.version-file }}
+          SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
+          TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
           GPU_PREFLIGHT_ARCHITECTURE: ${{ inputs.architecture }}
           REGISTRY_AUTH_FILE: ${{ runner.temp }}/config.json
           GITHUB_TOKEN: ${{ secrets.github_token }}
           GPU_PREFLIGHT_GITHUB_REPO: ${{ inputs.github-repo }}
-      - name: Upload filtered version state
+      - name: Upload effective version state
         uses: actions/upload-artifact@v4
         with:
-          name: filtered-version-state
+          name: effective-version-state
           path: version_state.json
           retention-days: 1
       - name: Notify on failure

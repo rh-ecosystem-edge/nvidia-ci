@@ -11,7 +11,7 @@ def completed(stdout="", returncode=0):
 
 
 class DriverAlertTests(unittest.TestCase):
-    def test_alert_missing_driver_creates_issue(self):
+    def test_alert_ignored_driver_creates_issue(self):
         responses = [
             completed(returncode=1),  # label view: missing
             completed(),               # label create
@@ -19,9 +19,10 @@ class DriverAlertTests(unittest.TestCase):
             completed("https://example/issue/1"),
         ]
         with patch("subprocess.run", side_effect=responses) as run:
-            driver_alerts.alert_missing_driver(
+            driver_alerts.alert_ignored_driver(
                 "token", "owner/repo", "4.22.2", "amd64",
-                {"kernel_version": "kernel", "gpu_repository": "repo"}, "now",
+                {"kernel_version": "kernel", "gpu_repository": "repo"},
+                "4.22.1", "now",
             )
         create = run.call_args_list[-1]
         self.assertIn("gh", create.args[0])

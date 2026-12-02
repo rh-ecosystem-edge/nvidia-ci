@@ -1,4 +1,4 @@
-"""GitHub issue alerts for missing precompiled GPU driver images."""
+"""GitHub issue alerts for ignored precompiled GPU driver images."""
 
 from __future__ import annotations
 
@@ -55,27 +55,29 @@ def _find_issue(token: str, repository: str, title: str) -> dict[str, Any] | Non
     return None
 
 
-def alert_missing_driver(
+def alert_ignored_driver(
     token: str,
     repository: str,
     ocp_patch: str,
     architecture: str,
     result: dict[str, Any],
+    selected_patch: str | None,
     timestamp: str,
 ) -> None:
     _ensure_label(token, repository)
     title = _issue_title(ocp_patch, architecture)
     existing = _find_issue(token, repository, title)
+    effective = selected_patch or "none"
     body = (
-        "The signed-driver version workflow filtered this OCP version because no matching "
+        "The signed-driver workflow ignored this raw OCP patch because no matching "
         "precompiled GPU driver image was found.\n\n"
-        f"- **OCP version:** `{ocp_patch}`\n"
+        f"- **Raw OCP patch:** `{ocp_patch}`\n"
+        f"- **Effective OCP patch:** `{effective}`\n"
         f"- **Architecture:** `{architecture}`\n"
         f"- **Kernel:** `{result['kernel_version']}`\n"
         f"- **Driver repository:** `registry.redhat.io/{result['gpu_repository']}`\n"
         f"- **Checked at:** `{timestamp}`\n\n"
-        "The OCP version was removed from version tracking so the combination is retried "
-        "after the image is published."
+        "The workflow will reconsider this patch on the next run."
     )
     if existing:
         _run([
@@ -103,8 +105,8 @@ def alert_driver_found(
     if not existing:
         return
     body = (
-        "Matching precompiled GPU driver images are now available.\n\n"
-        f"- **OCP version:** `{ocp_patch}`\n"
+        "A matching precompiled GPU driver image is now available.\n\n"
+        f"- **OCP patch:** `{ocp_patch}`\n"
         f"- **Architecture:** `{architecture}`\n"
         f"- **Driver versions:** `{', '.join(result['driver_versions'])}`\n"
         f"- **Resolved at:** `{timestamp}`\n"

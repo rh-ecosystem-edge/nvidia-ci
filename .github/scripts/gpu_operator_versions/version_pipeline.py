@@ -8,43 +8,37 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from common.utils import logger
-
-STATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 2
 
 
-@dataclass(frozen=True, order=True)
-class TestTarget:
-    """One GPU Operator/OpenShift combination selected for testing."""
+@dataclass(frozen=True)
+class IgnoredOcpPatch:
+    """An OCP patch that was not selected by the signed-driver projection."""
 
-    ocp_version: str
-    gpu_version: str
-    comment: str | None = None
-
-    @classmethod
-    def from_tuple(cls, value: tuple[str, str, str | None]) -> "TestTarget":
-        return cls(*value)
-
-    def to_tuple(self) -> tuple[str, str, str | None]:
-        return self.ocp_version, self.gpu_version, self.comment
+    ocp_minor: str
+    ocp_patch: str
+    reason: str
+    kernel_version: str
+    rhel_version: str
+    gpu_repository: str
+    selected_patch: str | None
+    checked_at: str
 
 
 @dataclass
 class VersionState:
-    """The complete, serializable input and output of the version pipeline."""
+    """Raw and projected version data passed between workflow phases."""
 
     schema_version: int
     source_commit: str
-    ocp_versions: dict[str, str]
+    raw_ocp_versions: dict[str, str]
+    raw_ocp_patch_candidates: dict[str, list[str]]
     gpu_versions: dict[str, str]
+    gpu_main_latest: str
+    old_versions: dict[str, Any]
     latest_gpu_channels: list[str]
-    diffs: dict[str, Any]
-    gpu_catalog_entries: list[dict[str, Any]]
-    final_versions: dict[str, Any]
-    gpu_releases: list[str]
-    planned_tests: list[TestTarget]
-    update_version_file: bool
-    filtered_ocp_versions: list[str] = field(default_factory=list)
+    effective_ocp_versions: dict[str, str] | None = None
+    ignored_ocp_patches: list[IgnoredOcpPatch] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "VersionState":
@@ -52,29 +46,33 @@ class VersionState:
         return cls(
             schema_version=value["schema_version"],
             source_commit=value["source_commit"],
-            ocp_versions=value["ocp_versions"],
+            raw_ocp_versions=value["raw_ocp_versions"],
+            raw_ocp_patch_candidates=value["raw_ocp_patch_candidates"],
             gpu_versions=value["gpu_versions"],
+            gpu_main_latest=value["gpu_main_latest"],
+            old_versions=value["old_versions"],
             latest_gpu_channels=value["latest_gpu_channels"],
-            diffs=value["diffs"],
-            gpu_catalog_entries=value["gpu_catalog_entries"],
-            final_versions=value["final_versions"],
-            gpu_releases=value["gpu_releases"],
-            planned_tests=[TestTarget(**item) for item in value["planned_tests"]],
-            update_version_file=value["update_version_file"],
-            filtered_ocp_versions=value.get("filtered_ocp_versions", []),
+            effective_ocp_versions=value.get("effective_ocp_versions"),
+            ignored_ocp_patches=[
+                IgnoredOcpPatch(**item) for item in value.get("ignored_ocp_patches", [])
+            ],
         )
 
     def to_dict(self) -> dict[str, Any]:
-        value = asdict(self)
-        value["planned_tests"] = [asdict(item) for item in self.planned_tests]
-        return value
+        return asdict(self)
+
+    def ocp_versions_for_commands(self) -> dict[str, str]:
+        """Return the signed-effective map, or the raw map for standard flows."""
+        if self.effective_ocp_versions is None:
+            return self.raw_ocp_versions
+        return self.effective_ocp_versions
 
 
 def _validate_schema(value: dict[str, Any]) -> None:
     required = {
-        "schema_version", "source_commit", "ocp_versions", "gpu_versions",
-        "latest_gpu_channels", "diffs", "gpu_catalog_entries", "final_versions",
-        "gpu_releases", "planned_tests", "update_version_file",
+        "schema_version", "source_commit", "raw_ocp_versions",
+        "raw_ocp_patch_candidates", "gpu_versions", "gpu_main_latest",
+        "old_versions", "latest_gpu_channels",
     }
     missing = sorted(required - value.keys())
     if missing:
@@ -99,41 +97,3 @@ def save_state(path: str | os.PathLike[str], state: VersionState) -> None:
         json.dump(state.to_dict(), stream, indent=2)
         stream.write("\n")
     temporary.replace(destination)
-
-
-def required_ocp_versions(state: VersionState) -> list[str]:
-    """Return every OCP version that appears in the planned test matrix."""
-    return sorted({target.ocp_version for target in state.planned_tests})
-
-
-def filter_ocp_versions(state: VersionState, unavailable: set[str]) -> None:
-    """Remove unavailable OCP versions from tests and version tracking.
-
-    Removing an already-tracked OCP version is intentional: the next run will
-    see it as a new change and retry the missing combinations once images are
-    published.
-    """
-    if not unavailable:
-        return
-
-    state.planned_tests = [
-        target for target in state.planned_tests if target.ocp_version not in unavailable
-    ]
-    state.filtered_ocp_versions = sorted(unavailable)
-
-    ocp_diffs = state.diffs.get("ocp")
-    if isinstance(ocp_diffs, dict):
-        state.diffs["ocp"] = {
-            minor: patch for minor, patch in ocp_diffs.items() if minor not in unavailable
-        }
-        if not state.diffs["ocp"]:
-            del state.diffs["ocp"]
-
-    final_ocp = state.final_versions.get("ocp")
-    if isinstance(final_ocp, dict):
-        state.final_versions["ocp"] = {
-            minor: patch for minor, patch in final_ocp.items() if minor not in unavailable
-        }
-
-    state.update_version_file = True
-    logger.warning("Filtered OCP versions without precompiled drivers: %s", ", ".join(sorted(unavailable)))

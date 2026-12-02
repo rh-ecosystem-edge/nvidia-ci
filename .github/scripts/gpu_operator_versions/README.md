@@ -7,9 +7,9 @@ This workflow automates the process of checking for new versions of OpenShift an
 The version update automation is a chain of reusable workflow phases that pass a
 typed JSON state artifact:
 
-1. Detect OCP and GPU Operator versions, calculate diffs, and calculate the planned test matrix.
-2. For signed/precompiled testing only, check precompiled GPU driver images for every OCP version in the planned matrix and filter unavailable combinations.
-3. Convert the planned matrix into test commands and write version tracking updates.
+1. Detect raw OCP and GPU Operator versions, the development-bundle SHA, and tracked versions.
+2. For signed/precompiled testing only, project raw OCP patches into an effective OCP map where an OCP patch is considered published only when both the OCP release and a matching precompiled GPU driver image exist.
+3. Apply the standard diff, catalog, version-tracking, and test-selection rules to the raw map (standard flow) or effective map (signed flow).
 4. Create the version-update pull request, comment the test commands, and create channel or configuration-warning alerts.
 
 The standard and signed workflows are separate compositions of the same reusable
@@ -88,26 +88,45 @@ Regular and precompiled/signed driver updates run independently but follow the s
 
 Both variants test the latest two GPU Operator channels. Historical channels are not retained and do not trigger new tests. Signed test commands use the `-signed` job suffix.
 
-The signed workflow checks the OCP versions used by the **planned test matrix**, not
-only changed OCP versions. This covers OCP changes, GPU Operator changes that test
-all active OCP versions, and master-bundle changes that test the newest and oldest
-active OCP versions.
+The signed workflow treats **OCP release + matching precompiled GPU driver** as the
+publishable unit. It first projects the raw OCP map into an effective OCP map, then
+applies exactly the same version-change and test-selection rules as the standard
+workflow.
 
-For each required OCP version, the signed workflow:
+For each signed-active OCP minor, the projection step:
 
-- Resolves the release payload and Driver Toolkit image.
+- Considers accepted patches newest-first, including the observed newest patch, the
+  currently tracked patch, and older accepted patches.
+- Resolves each candidate OCP payload and Driver Toolkit image.
 - Reads the kernel and RHEL version from DTK labels.
 - Selects `nvidia/gpu-driver-rhel9` or `nvidia/gpu-driver-rhel10`.
 - Queries `registry.redhat.io` for matching precompiled driver tags.
-- Removes tests and version tracking for OCP versions with no matching image.
-- Opens or updates a `missing-precompiled-driver` issue and closes it when images appear.
+- Selects the newest patch with an available driver.
+- Omits the minor from the effective map if no candidate has a driver.
+- Records ignored raw patches and their reasons in the state artifact.
+- Opens or updates a `missing-precompiled-driver` issue for an ignored newest raw
+  patch and closes it when that patch becomes available.
 
-Lookup, authentication, and metadata failures fail the workflow. They are never
-interpreted as an absent driver image.
+A successful lookup with no tags means the patch is not eligible. Registry
+authentication, tool, OCP metadata, DTK metadata, or parsing failures fail the
+workflow; they are never interpreted as missing drivers.
 
-Removing an unavailable OCP version from `signed_versions.json` is intentional: the
-next run sees that version as a change and retries the combinations after Red Hat
-publishes the driver image.
+`signed_versions.json` tracks the **effective** OCP patch. If raw `4.22.23` has no
+driver but `4.22.22` does, the effective map remains `4.22.22`. A GPU Operator or
+development-bundle change is tested against the effective map, and only those
+GPU-side versions advance. The next run naturally reconsiders raw `4.22.23`.
+
+If no effective active OCP target exists, GPU Operator and development-bundle
+changes generate no commands, do not advance their version keys, and create no PR.
+
+### Exact patch propagation constraint
+
+The current test command format identifies only an OCP minor, not the exact patch.
+To test a fallback patch such as `4.22.22` rather than newest raw `4.22.23`, the
+triggered Prow job must receive or honor the exact selected OCP patch. If existing
+Prow jobs cannot do that, the external Prow/job configuration must be updated;
+this workflow does not silently assume that a minor-level command selects the
+fallback patch.
 
 Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
 
