@@ -25,11 +25,11 @@ if [[ "${NVIDIANETWORK_SUBSCRIPTION_CHANNEL:-}" == "latest-ga" ]]; then
     export NVIDIANETWORK_SUBSCRIPTION_CHANNEL="${nno_channel}"
 fi
 
-# The signed NNO workflow publishes this handoff before its GPU installation step.
-# Its workload uses DMA-BUF, so override the release step's legacy RDMA patch
-# before creating ClusterPolicy and starting driver deployment.
+# Signed NNO workloads use DMA-BUF. Select the same GPU driver policy for a
+# requested image or an image prepared on the daily job's existing cluster.
 if [[ "${TEST_FEATURES}" == "nvidiagpu" && -n "${SHARED_DIR:-}" &&
-      -s "${SHARED_DIR}/nno-doca2-signed-request.json" ]]; then
+      ( -s "${SHARED_DIR}/nno-doca2-signed-request.json" ||
+        ( "${NNO_USE_PREPARED_OFED:-false}" == "true" && -s "${SHARED_DIR}/nno-precompiled-pullspec" ) ) ]]; then
     if ! signed_gpu_patch=$(python3 - <<'PY'
 import json
 import os
