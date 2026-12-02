@@ -251,37 +251,29 @@ def create_tests_matrix(diffs: dict, ocp_releases: list, gpu_releases: list,
     return tests
 
 
+def commands_from_tests(tests: set[tuple], test_command_suffix: str = "") -> set[str]:
+    """Convert planned test tuples into commands and warning comments."""
+    tests_commands = set()
+    for ocp_version, gpu_version, comment in tests:
+        if comment:
+            tests_commands.add(comment)
+        tests_commands.add(test_command_template.format(
+            ocp_version=ocp_version,
+            gpu_version=version2suffix(gpu_version),
+            suffix=test_command_suffix,
+        ))
+    return tests_commands
+
+
 def create_tests_commands(diffs: dict, ocp_releases: list, gpu_releases: list,
                          policies: dict[str, SupportPolicy],
                          gpu_catalog_entries: list[dict] | None = None,
                          test_command_suffix: str = "") -> set[str]:
-    """
-    Create test commands from diffs.
-
-    Args:
-        gpu_catalog_entries: Optional NVIDIA GPU operator catalog entries for availability checking
-        test_command_suffix: Suffix appended to test command job names
-
-    Returns:
-        Set of test command strings and comment strings (e.g., warnings)
-    """
-    tests_commands = set()
+    """Create test commands from version diffs and support policies."""
     tests = create_tests_matrix(
         diffs, ocp_releases, gpu_releases, policies, gpu_catalog_entries
     )
-
-    for ocp_version, gpu_version, comment in tests:
-        # Add comment if present (e.g., warning about catalog availability)
-        if comment:
-            tests_commands.add(comment)
-
-        # Generate test command
-        gpu_version_suffix = version2suffix(gpu_version)
-        tests_commands.add(test_command_template.format(
-            ocp_version=ocp_version, gpu_version=gpu_version_suffix, suffix=test_command_suffix))
-
-    return tests_commands
-
+    return commands_from_tests(tests, test_command_suffix)
 
 def calculate_diffs(old_versions: dict, new_versions: dict, ocp_versions: dict | None = None,
                     support_matrix: dict | None = None, check_catalog: bool = False) -> tuple[dict, list[dict]]:

@@ -17,14 +17,54 @@ permissions:
   pull-requests: write
 
 jobs:
-  update-versions:
-    uses: ./.github/workflows/update-versions.reusable.yaml
+  detect-versions:
+    if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci' || vars.VERSION_UPDATE_FLOW_ENABLE_SCHEDULED == 'true'
+    uses: ./.github/workflows/detect-versions.reusable.yaml
     with:
       branch: ${{ inputs.branch || 'main' }}
       version-file: .github/scripts/gpu_operator_versions/signed_versions.json
       settings-file: .github/scripts/gpu_operator_versions/signed_settings.json
       tests-file: .github/scripts/generated-files/signed_tests_to_trigger.txt
+      check-catalog-availability: true
+    secrets:
+      github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  filter-driver-images:
+    needs: detect-versions
+    uses: ./.github/workflows/filter-driver-images.reusable.yaml
+    with:
+      ref: ${{ needs.detect-versions.outputs.source_commit }}
+      architecture: amd64
+      github-repo: rh-ecosystem-edge/nvidia-ci
+    secrets:
+      registry_username: ${{ secrets.REGISTRY_REDHAT_USERNAME }}
+      registry_password: ${{ secrets.REGISTRY_REDHAT_PASSWORD }}
+      github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  create-test-commands:
+    needs: [detect-versions, filter-driver-images]
+    uses: ./.github/workflows/create-test-commands.reusable.yaml
+    with:
+      ref: ${{ needs.detect-versions.outputs.source_commit }}
+      version-file: .github/scripts/gpu_operator_versions/signed_versions.json
+      settings-file: .github/scripts/gpu_operator_versions/signed_settings.json
+      tests-file: .github/scripts/generated-files/signed_tests_to_trigger.txt
       test-command-suffix: '-signed'
       check-catalog-availability: true
+      state-artifact: filtered-version-state
+    secrets:
+      github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  create-pr:
+    needs: [detect-versions, create-test-commands]
+    uses: ./.github/workflows/create-version-pr.reusable.yaml
+    with:
+      ref: ${{ needs.detect-versions.outputs.source_commit }}
+      base: ${{ inputs.branch || 'main' }}
+      version-file: .github/scripts/gpu_operator_versions/signed_versions.json
+      tests-file: .github/scripts/generated-files/signed_tests_to_trigger.txt
       verification-label: 'gpu-operator-verification:signed'
+      test-triggers: ${{ needs.create-test-commands.outputs.test-triggers }}
+      new-gpu-channels: ${{ needs.create-test-commands.outputs.new-gpu-channels }}
+      config-warnings: ${{ needs.create-test-commands.outputs.config-warnings }}
     secrets: inherit

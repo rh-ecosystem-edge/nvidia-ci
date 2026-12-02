@@ -1,0 +1,136 @@
+name: Create test commands (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Immutable source commit from the detect-versions phase'
+        required: true
+        type: string
+      version-file:
+        description: 'Version matrix file to update'
+        required: true
+        type: string
+      settings-file:
+        description: 'Settings file for the version matrix'
+        required: true
+        type: string
+      tests-file:
+        description: 'File where generated test commands are written'
+        required: true
+        type: string
+      test-command-suffix:
+        description: 'Suffix appended to generated test command job names'
+        required: false
+        default: ''
+        type: string
+      check-catalog-availability:
+        description: 'Catalog availability flag used by Settings'
+        required: false
+        default: true
+        type: boolean
+      state-artifact:
+        description: 'Version-state artifact consumed by this phase'
+        required: false
+        default: 'version-state'
+        type: string
+    outputs:
+      test-triggers:
+        description: 'Generated test commands'
+        value: ${{ jobs.create-test-commands.outputs.test_triggers }}
+      new-gpu-channels:
+        description: 'Comma-separated newly detected GPU operator channels'
+        value: ${{ jobs.create-test-commands.outputs.new_gpu_channels }}
+      config-warnings:
+        description: 'Configuration warnings from support-policy validation'
+        value: ${{ jobs.create-test-commands.outputs.config_warnings }}
+    secrets:
+      github_token:
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  create-test-commands:
+    runs-on: ubuntu-latest
+    outputs:
+      test_triggers: ${{ steps.create.outputs.test_triggers }}
+      new_gpu_channels: ${{ steps.new_gpu_channels.outputs.channels }}
+      config_warnings: ${{ steps.create.outputs.config_warnings }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: pip install -r .github/scripts/gpu_operator_versions/requirements.txt
+      - name: Download version state
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.state-artifact }}
+      - name: Create test commands
+        id: create
+        run: |
+          mkdir -p "$(dirname "${TEST_TO_TRIGGER_FILE_PATH}")"
+          python -m gpu_operator_versions.create_test_commands
+          {
+            echo 'TEST_TRIGGERS<<EOF'
+            cat "${TEST_TO_TRIGGER_FILE_PATH}"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+          warnings_file="${TEST_TO_TRIGGER_FILE_PATH}.warnings"
+          if [ -s "${warnings_file}" ]; then
+            {
+              echo 'config_warnings<<EOF'
+              cat "${warnings_file}"
+              echo 'EOF'
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "config_warnings=" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          PYTHONPATH: .github/scripts
+          VERSION_STATE_PATH: version_state.json
+          VERSION_FILE_PATH: ${{ inputs.version-file }}
+          SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
+          TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
+          TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
+          CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
+      - name: Detect new GPU operator channels
+        id: new_gpu_channels
+        env:
+          VERSIONS_FILE: ${{ inputs.version-file }}
+        run: |
+          old_channels=$(git show HEAD:"${VERSIONS_FILE}" | jq -r '."gpu-operator" | keys[]')
+          new_channels=$(jq -r '."gpu-operator" | keys[]' "${VERSIONS_FILE}")
+          new_gpu=$(comm -23 <(echo "${new_channels}") <(echo "${old_channels}"))
+          if [ -z "${new_gpu}" ]; then
+            echo "No new GPU operator channels detected."
+            echo "channels=" >> "$GITHUB_OUTPUT"
+          else
+            echo "New GPU operator channels detected:"
+            echo "${new_gpu}"
+            echo "channels=$(echo "${new_gpu}" | paste -sd, -)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload version updates
+        uses: actions/upload-artifact@v4
+        with:
+          name: version-updates
+          path: |
+            ${{ inputs.version-file }}
+            ${{ inputs.tests-file }}
+            ${{ inputs.tests-file }}.warnings
+          retention-days: 1
+      - name: Notify on failure
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          github-token: ${{ secrets.github_token }}
+          help-file: .github/workflows/update-versions-help.md

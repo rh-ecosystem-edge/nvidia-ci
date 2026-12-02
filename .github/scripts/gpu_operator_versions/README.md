@@ -4,14 +4,17 @@ This workflow automates the process of checking for new versions of OpenShift an
 
 ## Overview
 
-The version update automation:
-- Fetches the latest OpenShift release versions from the official API
-- Retrieves NVIDIA GPU Operator versions from container registries
-- Validates GPU operator availability in OpenShift catalogs before triggering tests
-- Updates the version matrix in `versions.json`
-- Updates the signed/precompiled version matrix in `signed_versions.json`
-- Generates test commands based on the support matrix in `settings.json` and `signed_settings.json`
-- Creates pull requests with version updates
+The version update automation is a chain of reusable workflow phases that pass a
+typed JSON state artifact:
+
+1. Detect OCP and GPU Operator versions, calculate diffs, and calculate the planned test matrix.
+2. For signed/precompiled testing only, check precompiled GPU driver images for every OCP version in the planned matrix and filter unavailable combinations.
+3. Convert the planned matrix into test commands and write version tracking updates.
+4. Create the version-update pull request, comment the test commands, and create channel or configuration-warning alerts.
+
+The standard and signed workflows are separate compositions of the same reusable
+building blocks. The signed flow adds the driver-image filter phase and consumes
+the filtered state artifact.
 
 ## Catalog Availability Checking
 
@@ -81,9 +84,30 @@ To move a version to maintenance mode, add it to `openshift_support` with status
 
 ## Signed/Precompiled Driver Testing
 
-Regular and precompiled/signed driver updates run independently but follow the same version-change and test-selection rules. They differ only in configuration.
+Regular and precompiled/signed driver updates run independently but follow the same version-change and test-selection rules. They differ only in workflow composition and configuration.
 
-Both variants test the latest two GPU Operator channels. Historical channels are not retained and do not trigger new tests. Signed test commands use the `-signed` job suffix and only include OpenShift versions for which signed CI jobs exist.
+Both variants test the latest two GPU Operator channels. Historical channels are not retained and do not trigger new tests. Signed test commands use the `-signed` job suffix.
+
+The signed workflow checks the OCP versions used by the **planned test matrix**, not
+only changed OCP versions. This covers OCP changes, GPU Operator changes that test
+all active OCP versions, and master-bundle changes that test the newest and oldest
+active OCP versions.
+
+For each required OCP version, the signed workflow:
+
+- Resolves the release payload and Driver Toolkit image.
+- Reads the kernel and RHEL version from DTK labels.
+- Selects `nvidia/gpu-driver-rhel9` or `nvidia/gpu-driver-rhel10`.
+- Queries `registry.redhat.io` for matching precompiled driver tags.
+- Removes tests and version tracking for OCP versions with no matching image.
+- Opens or updates a `missing-precompiled-driver` issue and closes it when images appear.
+
+Lookup, authentication, and metadata failures fail the workflow. They are never
+interpreted as an absent driver image.
+
+Removing an unavailable OCP version from `signed_versions.json` is intentional: the
+next run sees that version as a change and retries the combinations after Red Hat
+publishes the driver image.
 
 Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
 
@@ -113,11 +137,21 @@ pip install -r .github/scripts/gpu_operator_versions/requirements.txt
 
 ### Manual Execution
 
-Run the version update process:
+The legacy single-process command remains available:
 
 ```console
 PYTHONPATH=.github/scripts python -m gpu_operator_versions.update_versions
 ```
+
+The workflow phases are also directly runnable:
+
+```console
+PYTHONPATH=.github/scripts python -m gpu_operator_versions.detect_versions
+PYTHONPATH=.github/scripts python -m gpu_operator_versions.filter_driver_images
+PYTHONPATH=.github/scripts python -m gpu_operator_versions.create_test_commands
+```
+
+The filter phase requires `oc`, `skopeo`, registry authentication, and a GitHub token.
 
 ### Environment Variables
 
@@ -127,7 +161,14 @@ The workflow supports several environment variables:
 - `SETTINGS_FILE_PATH` - Path to settings.json (Optional, defaults to same directory)
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
-- `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
+- `GH_AUTH_TOKEN` - GitHub authentication token used by existing version APIs (Optional)
+- `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
+- `SOURCE_COMMIT` - Immutable commit recorded in the pipeline state (Required by `detect_versions`)
+- `VERSION_STATE_PATH` - Version-state artifact path (Defaults to `version_state.json`)
+- `GPU_PREFLIGHT_ARCHITECTURE` - Architecture for signed driver checks (Defaults to `amd64`)
+- `REGISTRY_AUTH_FILE` - Red Hat registry Docker config used by `oc` and `skopeo`
+- `GITHUB_TOKEN` - GitHub token used for missing-driver issue alerts
+- `GPU_PREFLIGHT_GITHUB_REPO` - Repository for missing-driver issue alerts
 
 ### Running Tests
 
@@ -140,6 +181,7 @@ PYTHONPATH=.github/scripts python -m pytest .github/scripts/gpu_operator_version
 ## GitHub Actions Integration
 
 - **Regular updates**: Scheduled nightly Monday through Thursday (`.github/workflows/update-versions.yaml`)
-- **Signed updates**: Scheduled nightly Tuesday through Thursday (`.github/workflows/update-versions-signed.yaml`) and use the shared reusable workflow
-- **Manual**: Either workflow can be triggered manually via GitHub Actions workflow dispatch
+- **Signed updates**: Scheduled nightly Tuesday through Thursday (`.github/workflows/update-versions-signed.yaml`)
+- **Reusable phases**: `detect-versions.reusable.yaml`, `filter-driver-images.reusable.yaml`, `create-test-commands.reusable.yaml`, and `create-version-pr.reusable.yaml`
+- **Manual**: Either top-level workflow can be triggered manually via GitHub Actions workflow dispatch
 - **Dashboard routing**: Automatic PR labels select the matching standard or signed dashboard; manual dashboard runs can update all, standard, or signed data

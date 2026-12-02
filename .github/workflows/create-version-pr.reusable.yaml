@@ -1,38 +1,43 @@
-name: Update versions (Reusable)
+name: Create version PR (Reusable)
 
 on:
   workflow_call:
     inputs:
-      branch:
-        description: 'Branch to check out'
+      ref:
+        description: 'Immutable source commit used to generate version updates'
+        required: true
+        type: string
+      base:
+        description: 'Base branch for the generated pull request'
         required: false
         default: 'main'
         type: string
       version-file:
-        description: 'Version matrix file to update'
-        required: true
-        type: string
-      settings-file:
-        description: 'Settings file for the version matrix'
+        description: 'Version matrix file path'
         required: true
         type: string
       tests-file:
-        description: 'File where generated test commands are written'
+        description: 'File containing generated test commands'
         required: true
         type: string
-      test-command-suffix:
-        description: 'Suffix appended to generated test command job names'
+      verification-label:
+        description: 'GPU Operator verification variant label'
+        required: true
+        type: string
+      test-triggers:
+        description: 'Test commands to include in the PR body and comment'
         required: false
         default: ''
         type: string
-      check-catalog-availability:
-        description: 'Only track GPU versions available in an active OCP catalog'
+      new-gpu-channels:
+        description: 'Comma-separated newly detected GPU operator channels'
         required: false
-        default: true
-        type: boolean
-      verification-label:
-        description: 'GitHub label identifying the GPU Operator verification variant'
-        required: true
+        default: ''
+        type: string
+      config-warnings:
+        description: 'Configuration warnings generated during test-command creation'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -41,70 +46,21 @@ permissions:
   pull-requests: write
 
 jobs:
-  update-versions:
-    if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci' || vars.VERSION_UPDATE_FLOW_ENABLE_SCHEDULED == 'true'
+  create-pr:
     runs-on: ubuntu-latest
-    outputs:
-      new_gpu_channels: ${{ steps.new_gpu_channels.outputs.channels }}
-      config_warnings: ${{ steps.read_tests.outputs.config_warnings }}
     steps:
-      - name: Check out the Repo
+      - name: Check out the repo
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.branch }}
-      - name: Setup Python
-        uses: actions/setup-python@v6
+          ref: ${{ inputs.ref }}
+      - name: Download version updates
+        uses: actions/download-artifact@v4
         with:
-          python-version: 3.13
-      - name: Update versions
-        id: read_tests
-        run: |
-          pip install -r .github/scripts/gpu_operator_versions/requirements.txt
-          mkdir -p "$(dirname "${TEST_TO_TRIGGER_FILE_PATH}")"
-          warnings_file="${TEST_TO_TRIGGER_FILE_PATH}.warnings"
-          PYTHONPATH=.github/scripts python -m gpu_operator_versions.update_versions
-          {
-           echo 'TEST_TRIGGERS<<EOF'
-           cat "${TEST_TO_TRIGGER_FILE_PATH}"
-           echo 'EOF'
-          } >> $GITHUB_OUTPUT
-
-          if [ -s "${warnings_file}" ]; then
-            {
-              echo 'config_warnings<<EOF'
-              cat "${warnings_file}"
-              echo 'EOF'
-            } >> $GITHUB_OUTPUT
-          else
-            echo 'config_warnings=' >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          VERSION_FILE_PATH: ${{ inputs.version-file }}
-          SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
-          TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
-          TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
-          CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
-      - name: Detect new GPU operator channels
-        id: new_gpu_channels
-        env:
-          VERSIONS_FILE: ${{ inputs.version-file }}
-        run: |
-          old_channels=$(git show HEAD:"${VERSIONS_FILE}" | jq -r '."gpu-operator" | keys[]')
-          new_channels=$(jq -r '."gpu-operator" | keys[]' "${VERSIONS_FILE}")
-          new_gpu=$(comm -23 <(echo "${new_channels}") <(echo "${old_channels}"))
-
-          if [ -z "${new_gpu}" ]; then
-            echo "No new GPU operator channels detected."
-            echo "channels=" >> "$GITHUB_OUTPUT"
-          else
-            echo "New GPU operator channels detected:"
-            echo "${new_gpu}"
-            echo "channels=$(echo "${new_gpu}" | paste -sd, -)" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Render configuration warnings for PR body
+          name: version-updates
+      - name: Render configuration warnings
         id: render_warnings
         env:
-          CONFIG_WARNINGS: ${{ steps.read_tests.outputs.config_warnings }}
+          CONFIG_WARNINGS: ${{ inputs.config-warnings }}
         run: |
           if [ -z "${CONFIG_WARNINGS}" ]; then
             echo "markdown=" >> "$GITHUB_OUTPUT"
@@ -122,6 +78,7 @@ jobs:
         id: create-pr
         uses: peter-evans/create-pull-request@v8
         with:
+          base: ${{ inputs.base }}
           title: "[Automatic] Update versions, run ID: ${{ github.run_id }}"
           commit-message: Update versions
           branch: update-versions/${{ github.run_id }}
@@ -129,7 +86,7 @@ jobs:
             :warning: Before approving the PR, run the following tests:
 
             ```
-            ${{ steps.read_tests.outputs.TEST_TRIGGERS }}
+            ${{ inputs.test-triggers }}
             /ok-to-test
             /approve
             ```
@@ -142,12 +99,11 @@ jobs:
           labels: ${{ inputs.verification-label }}
           assignees: ${{ vars.VERSION_UPDATE_FLOW_ASSIGNEES }}
       - name: Comment test commands on PR
-        id: comment-tests
         if: steps.create-pr.outputs.pull-request-number
         env:
           GH_TOKEN: ${{ secrets.MAINTAINER_PERSONAL_ACCESS_TOKEN }}
           PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
-          TEST_TRIGGERS: ${{ steps.read_tests.outputs.TEST_TRIGGERS }}
+          TEST_TRIGGERS: ${{ inputs.test-triggers }}
         run: |
           if [ -z "${TEST_TRIGGERS//[[:space:]]/}" ]; then
             echo "No test triggers to comment; skipping."
@@ -162,8 +118,7 @@ jobs:
           help-file: .github/workflows/update-versions-help.md
 
   create-channel-issues:
-    needs: update-versions
-    if: needs.update-versions.outputs.new_gpu_channels != ''
+    if: inputs.new-gpu-channels != ''
     runs-on: ubuntu-latest
     concurrency:
       group: gpu-operator-channel-issue-creation
@@ -172,24 +127,21 @@ jobs:
       - name: Create issues for new GPU operator channels
         uses: actions/github-script@v8
         env:
-          NEW_CHANNELS: ${{ needs.update-versions.outputs.new_gpu_channels }}
+          NEW_CHANNELS: ${{ inputs.new-gpu-channels }}
           VERSIONS_FILE: ${{ inputs.version-file }}
         with:
           script: |
             const channels = process.env.NEW_CHANNELS.split(',');
             const versionsFile = process.env.VERSIONS_FILE;
-
             const { data: issues } = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               labels: 'operator-available'
             });
-
             for (const channel of channels) {
               const issueTitle = `New GPU operator channel available: v${channel}`;
               const existingIssue = issues.find(issue => issue.title === issueTitle);
-
               if (!existingIssue) {
                 await github.rest.issues.create({
                   owner: context.repo.owner,
@@ -203,9 +155,9 @@ jobs:
                 console.log(`Issue already exists for channel v${channel}: #${existingIssue.number}`);
               }
             }
+
   create-config-warning-issues:
-    needs: update-versions
-    if: needs.update-versions.outputs.config_warnings != ''
+    if: inputs.config-warnings != ''
     runs-on: ubuntu-latest
     concurrency:
       group: gpu-operator-config-warning-issue-creation
@@ -214,24 +166,21 @@ jobs:
       - name: Create issues for configuration warnings
         uses: actions/github-script@v8
         env:
-          CONFIG_WARNINGS: ${{ needs.update-versions.outputs.config_warnings }}
+          CONFIG_WARNINGS: ${{ inputs.config-warnings }}
           VERSIONS_FILE: ${{ inputs.version-file }}
         with:
           script: |
             const warnings = process.env.CONFIG_WARNINGS.split('\n').filter(Boolean);
             const versionsFile = process.env.VERSIONS_FILE;
-
             const { data: issues } = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               labels: 'gpu-operator-config-warning'
             });
-
             for (const warning of warnings) {
               const issueTitle = `GPU Operator version-selection warning: ${warning}`;
               const existingIssue = issues.find(issue => issue.title === issueTitle);
-
               if (!existingIssue) {
                 await github.rest.issues.create({
                   owner: context.repo.owner,

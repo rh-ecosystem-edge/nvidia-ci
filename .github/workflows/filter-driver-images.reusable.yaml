@@ -1,0 +1,88 @@
+name: Filter driver images (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Immutable source commit from the detect-versions phase'
+        required: true
+        type: string
+      architecture:
+        description: 'Architecture used for driver image matching'
+        required: false
+        default: 'amd64'
+        type: string
+      github-repo:
+        description: 'GitHub repository for missing-driver issue alerts'
+        required: false
+        default: 'rh-ecosystem-edge/nvidia-ci'
+        type: string
+    secrets:
+      registry_username:
+        required: true
+      registry_password:
+        required: true
+      github_token:
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  filter-driver-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: pip install -r .github/scripts/gpu_operator_versions/requirements.txt
+      - name: Install container tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          curl -fsSL \
+            https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            -o "${RUNNER_TEMP}/openshift-client-linux.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/openshift-client-linux.tar.gz" -C /usr/local/bin oc
+          oc version --client
+          skopeo --version
+      - name: Login to Red Hat registry
+        uses: docker/login-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}
+        with:
+          registry: registry.redhat.io
+          username: ${{ secrets.registry_username }}
+          password: ${{ secrets.registry_password }}
+      - name: Download version state
+        uses: actions/download-artifact@v4
+        with:
+          name: version-state
+      - name: Filter driver images
+        run: python -m gpu_operator_versions.filter_driver_images
+        env:
+          PYTHONPATH: .github/scripts
+          VERSION_STATE_PATH: version_state.json
+          GPU_PREFLIGHT_ARCHITECTURE: ${{ inputs.architecture }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/config.json
+          GITHUB_TOKEN: ${{ secrets.github_token }}
+          GPU_PREFLIGHT_GITHUB_REPO: ${{ inputs.github-repo }}
+      - name: Upload filtered version state
+        uses: actions/upload-artifact@v4
+        with:
+          name: filtered-version-state
+          path: version_state.json
+          retention-days: 1
+      - name: Notify on failure
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          github-token: ${{ secrets.github_token }}
+          help-file: .github/workflows/update-versions-help.md
