@@ -36,6 +36,7 @@ STEP_CHECKS = {
     ),
     "precompiled": ("ocp_version", "nno_csv", "precompiled_selection", "nno_deployment", "nic_cluster_policy_ready"),
 }
+DAILY_SIGNED_STAGES = {f"network-operator-e2e-precompiled-{stage}": stage for stage in ("deploy", "gpudirect")}
 
 
 def source_identity(path: str) -> dict[str, str] | None:
@@ -264,17 +265,47 @@ def _utc_timestamp(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
+def _daily_completion_path(path: str, stage: str) -> str | None:
+    directory = Path(path).parent.parent
+    if directory.name == signed.STAGES[stage]:
+        return (directory / "finished.json").as_posix()
+    return None
+
+
+def _daily_completion_paths(records: list[tuple[str, dict[str, Any]]]) -> set[str]:
+    return {
+        completion for path, result in records
+        if isinstance(result, dict)
+        and (stage := DAILY_SIGNED_STAGES.get(str(result.get("step"))))
+        and (completion := _daily_completion_path(path, stage))
+    }
+
+
 def _step_pair(
     family: str,
     attempt: str,
     records: list[tuple[str, dict[str, Any]]],
+    completions: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
+    matching = [
+        (path, result) for path, result in records
+        if _step_family(result) == family and _step_attempt(result) == attempt
+    ]
+    daily_stages = {
+        DAILY_SIGNED_STAGES[result["step"]]: path for path, result in matching
+        if result["step"] in DAILY_SIGNED_STAGES
+    }
+    daily_signed = family == "precompiled" and bool(daily_stages)
     expected_checks = STEP_CHECKS[family]
+    if daily_signed:
+        expected_checks += ("rdma_gpudirect", "deploy_step", "gpudirect_step")
+    validation = "signed" if daily_signed else "dynamic" if family == "standard" else "precompiled"
+    pair_family = "signed" if daily_signed else family
     pair_id_attempt = re.sub(r"[^A-Za-z0-9_.-]", "-", attempt)
     pair: dict[str, Any] = {
-        "id": f"doca2-{family}-{pair_id_attempt}",
+        "id": f"doca2-{pair_family}-{pair_id_attempt}",
         "mode": "standard" if family == "standard" else "signed",
-        "validation": "dynamic" if family == "standard" else "precompiled",
+        "validation": validation,
         "status": "blocked",
         "nno_requested": "",
         "nno_observed": "",
@@ -286,10 +317,6 @@ def _step_pair(
         "completed_at": "",
         "note": "",
     }
-    matching = [
-        (path, result) for path, result in records
-        if _step_family(result) == family and _step_attempt(result) == attempt
-    ]
     if not matching:
         pair["checks"] = {name: "blocked" for name in expected_checks}
         return pair
@@ -323,7 +350,8 @@ def _step_pair(
         if isinstance(result_checks, dict):
             for name, value in result_checks.items():
                 if name in {"rdma_shared_device", "rdma_gpudirect"}:
-                    if "gpudirect" not in str(result.get("step", "")).lower():
+                    if ("gpudirect" not in str(result.get("step", "")).lower() or
+                            (daily_signed and name != "rdma_gpudirect")):
                         continue
                     name = "rdma_gpudirect"
                 if name not in pair["checks"]:
@@ -403,6 +431,15 @@ def _step_pair(
         selection_error = str(selection.get("error") or "").strip() if isinstance(selection, dict) else ""
         notes.extend(note for note in (skip_reason, selection_error) if note)
 
+    if daily_signed:
+        for stage in DAILY_SIGNED_STAGES.values():
+            path = daily_stages.get(stage)
+            completion_path = _daily_completion_path(path, stage) if path else None
+            completion = completions.get(completion_path) if completion_path else None
+            completion_status = signed.outcome(completion if isinstance(completion, dict) else None)
+            pair["checks"][stage + "_step"] = completion_status
+            statuses.append(completion_status)
+
     if no_precompiled_match:
         pair["status"] = "skipped"
         pair["checks"] = {
@@ -434,6 +471,7 @@ def _step_pair(
 
 def normalize_step_results(
     records: list[tuple[str, dict[str, Any]]], path: str,
+    *, completions: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Combine step sidecars into the report's existing build/pair shape."""
     if not records:
@@ -494,7 +532,7 @@ def normalize_step_results(
             if _step_attempt(result) == attempt
         }
         for family in (name for name in ("standard", "precompiled") if name in families):
-            pairs.append(_step_pair(family, attempt, records))
+            pairs.append(_step_pair(family, attempt, records, completions or {}))
     manifest = {
         "schema_version": 1,
         "run": {
@@ -531,7 +569,9 @@ def normalize_artifacts(records: list[tuple[str, dict[str, Any]]], path: str) ->
     if any(isinstance(data, dict) and str(data.get("step", "")).startswith("network-operator-e2e-signed-")
            for _, data in records):
         raise ValueError("signed step results require a supported production job")
-    return normalize_step_results([(path, data) for path, data in records if _is_step_result_name(path.rsplit("/", 1)[-1])], path)
+    steps = [(path, data) for path, data in records if _is_step_result_name(path.rsplit("/", 1)[-1])]
+    completions = {path: data for path, data in records if path.endswith("/finished.json")}
+    return normalize_step_results(steps, path, completions=completions)
 
 
 def _is_report_artifact(path: str, include_metadata: bool) -> bool:
@@ -562,6 +602,12 @@ def load_local(root: Path) -> list[dict[str, Any]]:
             kind = "presubmit" if job_name.startswith(("pull-", "rehearse-")) else "periodic"
             build_path = f"local/{kind}/{job_name}/{build_id}"
         grouped.setdefault(build_path, []).append((relative_path, result))
+
+    for steps in grouped.values():
+        for completion in sorted(_daily_completion_paths(steps)):
+            completion_file = root / completion
+            if completion_file.is_file():
+                steps.append((completion, json.loads(completion_file.read_text())))
 
     return [
         normalize_artifacts(steps, steps[0][0])
@@ -737,6 +783,12 @@ def load_gcs(
     for build_path, step_paths in sorted(grouped.items()):
         try:
             step_records = [(path, _fetch_gcs_json(path)) for path in sorted(step_paths)]
+            for completion in sorted(_daily_completion_paths(step_records)):
+                try:
+                    step_records.append((completion, _fetch_gcs_json(completion)))
+                except requests.HTTPError as error:
+                    if not _is_not_found(error):
+                        raise
             build = normalize_artifacts(step_records, step_records[0][0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)

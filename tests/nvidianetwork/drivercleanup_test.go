@@ -50,6 +50,10 @@ var _ = Describe("NNO driver cleanup", Label(tsparams.LabelSuite), func() {
 		deleteRdmaTestPods(ctx, workloadNamespace)
 		By("Disable the GPU driver and its consumers before removing OFED")
 		disableGPUDriverOperands(ctx, policies)
+		if nvidiaNetworkConfig.DeleteGPUClusterPolicy {
+			By("Remove the stopped GPU policies so signed GPU setup can recreate the policy")
+			deleteStoppedGPUClusterPolicies(ctx, policies)
+		}
 		By("Delete the previous NicClusterPolicy and wait for OFED pods to terminate")
 		deleteNicClusterPolicyIfExists(ctx, nnoNicClusterPolicyName, "", 10*time.Minute)
 	}, SpecTimeout(30*time.Minute))
@@ -90,6 +94,19 @@ func disableGPUDriverOperands(ctx context.Context, policies *nvidiagpuv1.Cluster
 		}
 		return nil
 	}, 10*time.Minute, 5*time.Second).Should(Succeed(), "previous GPU driver pods did not terminate")
+}
+
+func deleteStoppedGPUClusterPolicies(ctx context.Context, policies *nvidiagpuv1.ClusterPolicyList) {
+	for i := range policies.Items {
+		policy := &policies.Items[i]
+		err := inittools.APIClient.Delete(ctx, policy, goclient.Preconditions{UID: &policy.UID})
+		Expect(goclient.IgnoreNotFound(err)).To(Succeed(), "cannot delete GPU ClusterPolicy %s", policy.Name)
+
+		Eventually(ctx, func(ctx context.Context) bool {
+			err := inittools.APIClient.Get(ctx, goclient.ObjectKeyFromObject(policy), &nvidiagpuv1.ClusterPolicy{})
+			return k8serrors.IsNotFound(err)
+		}, 5*time.Minute, 5*time.Second).Should(BeTrue(), "GPU ClusterPolicy %s was not deleted", policy.Name)
+	}
 }
 
 func deleteRdmaTestPods(ctx context.Context, workloadNamespace string) {

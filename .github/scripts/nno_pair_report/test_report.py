@@ -500,6 +500,69 @@ class StepResultTests(unittest.TestCase):
         self.assertEqual(len(signed), 1)
         self.assertEqual(signed[0]["pairs"][0]["id"], precompiled_pair["id"])
 
+    def test_daily_signed_pair_requires_gpudirect_and_successful_prow_steps(self):
+        selection = {
+            "outcome": "selected",
+            "version": STEP_OFED_VERSION,
+            "pull_spec": f"{STEP_OFED_REPOSITORY}/{STEP_OFED_IMAGE}:kernel-test",
+        }
+        deployment = make_step_result(
+            "network-operator-e2e-precompiled-deploy",
+            checks={"nno_deployment": "passed", "nic_cluster_policy_ready": "passed",
+                    "precompiled_selection": "passed"},
+            precompiled_selection=selection,
+        )
+        build_path = f"logs/{STEP_JOB}/{STEP_BUILD}"
+        workflow_path = build_path + "/artifacts/nno-e2e"
+        deploy_path = workflow_path + "/nno-install-signed-driver"
+        rdma_path = workflow_path + "/nno-test-gpudirect"
+        deploy_result = deploy_path + "/artifacts/nno-step-result-deploy.json"
+        rdma_result = rdma_path + "/artifacts/nno-step-result-rdma.json"
+        cases = [
+            (None, None, "blocked"),
+            ("rdma_shared_device", "SUCCESS", "blocked"),
+            ("rdma_gpudirect", None, "blocked"),
+            ("rdma_gpudirect", "FAILURE", "failed"),
+            ("rdma_gpudirect", "SUCCESS", "passed"),
+        ]
+        for check, outcome, status in cases:
+            with self.subTest(check=check, outcome=outcome):
+                artifacts = {
+                    deploy_result: deployment,
+                    deploy_path + "/finished.json": {"result": "SUCCESS"},
+                    build_path + "/finished.json": {"result": "SUCCESS"},
+                }
+                if check:
+                    artifacts[rdma_result] = make_step_result(
+                        "network-operator-e2e-precompiled-gpudirect", checks={check: "passed"},
+                        precompiled_selection=selection,
+                    )
+                if outcome:
+                    artifacts[rdma_path + "/finished.json"] = {"result": outcome}
+                sidecars = [path for path in artifacts if path.endswith(("-deploy.json", "-rdma.json"))]
+
+                def fetch(path):
+                    if path not in artifacts:
+                        raise collect.gcs_utils.GCSFileNotFoundError(path)
+                    return artifacts[path]
+
+                with patch.object(collect, "list_gcs_report_artifacts", return_value=sidecars), \
+                        patch.object(collect, "_fetch_gcs_json", side_effect=fetch):
+                    build, = collect.load_gcs([], [STEP_JOB])
+                pair, = build["pairs"]
+                self.assertEqual(pair["validation"], "signed")
+                self.assertEqual(pair["status"], status)
+                self.assertEqual(pair["checks"]["rdma_gpudirect"], "passed" if check == "rdma_gpudirect" else "blocked")
+
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    for relative_path, data in artifacts.items():
+                        path = root / relative_path
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(json.dumps(data))
+                    local, = collect.load_local(root)
+                    self.assertEqual(local["pairs"], build["pairs"])
+
     def test_missing_deployment_step_is_blocked(self):
         gpudirect = make_step_result(
             "network-operator-e2e-gpudirect",
