@@ -2301,38 +2301,49 @@ func ExecCmdInPod(apiClient *clients.Settings, podName, namespace string, comman
 // parseMIGProfiles parses MIG profile names from nvidia-smi mig -lgip output
 // Handles formats like "MIG 1g.5gb", "MIG 1g.5gb+me", "1g.5gb", etc.
 // Currently it relies on the output of nvidia-smi mig -lgip from first worker node only.
-// Issue 871 excludes any profile with some suffix after the gb, e.g. "1g.5gb+me", "1g.16gb+gfx", "1g.16gbme"
-// Issue 876 implementation allows special profiles inclusion
+// Issue 876: include special profiles (+me/+gfx) with normalized names, keep profiles that
+// appear only on non-zero GPU IDs, and return one capability entry per MigName so the
+// mixed-workload burn-pod loop and applyMIGCapabilityCounts (node-label counts) stay 1:1.
 func parseMIGProfiles(output string) []MIGProfileInfo {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "parseMIGProfiles"))
 
 	var profiles []MIGProfileInfo
+	seenByName := make(map[string]bool)
+	expectLine2 := false
 	// Regex to match MIG profile patterns from first line, e.g.:
 	// |   0  MIG 1g.5gb          19     7/7        4.75       No     14     0     0   |
 	// Captures: GPU, MIG, name, ID, available/total, memory, P2P, SM, DEC, ENC
 	// NOTE: Available is zero when mig.strategy is single or mixed
-	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:[\+,\-,\w?])*)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
+	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:[\+,\-,\w?,\.])*)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
 	// Regex to match second line with CE, JPEG, OFA, e.g:
 	// |                                                               1     0     0   |
 	line2Regex := regexp.MustCompile(`\|\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
 	specialProfileRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb[\+,\-,\w+].+\s`)
 	flavor := "gpu"
-	exclude := true
+	nameRegex := regexp.MustCompile(`(\d+)g\.(\d+)gb`)
 
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		matches := line1Regex.FindStringSubmatch(line)
 		if len(matches) > 0 {
 			gpuID, _ := strconv.Atoi(matches[1])
-			specialProfile := specialProfileRegex.MatchString(line) || gpuID != 0
-			// Handle special profiles if any +/-/suffix profile (e.g. +me, +gfx) is present, or any profile not ending with gb
 			normalizedName := matches[3]
-			if specialProfile {
-				normalizedName = strings.NewReplacer("+", ".", "-", ".").Replace(matches[3])
-				glog.V(gpuparams.Gpu10LogLevel).Infof("%s %s with gpu_id: %s with normalized name: %s", colorLog(colorRed+colorBold, "Line 1: Including special profile: "),
+			if specialProfileRegex.MatchString(line) {
+				normalizedName = strings.NewReplacer("+", ".").Replace(matches[3])
+				glog.V(gpuparams.Gpu10LogLevel).Infof("%s %s with gpu_id: %s with normalized name: %s",
+					colorLog(colorRed+colorBold, "Line 1: Including special profile: "),
 					matches[3], matches[1], normalizedName)
 			}
-			// Parse the fields, most of them are integers
+
+			if seenByName[normalizedName] {
+				expectLine2 = false
+				glog.V(gpuparams.Gpu10LogLevel).Infof(
+					"Line 1: skipping duplicate MigName %s from gpu_id %d (already recorded)",
+					normalizedName, gpuID)
+				continue
+			}
+			seenByName[normalizedName] = true
+
 			migID, _ := strconv.Atoi(matches[4])
 			available, _ := strconv.Atoi(matches[5])
 			total, _ := strconv.Atoi(matches[6])
@@ -2353,38 +2364,31 @@ func parseMIGProfiles(output string) []MIGProfileInfo {
 				ENC:       enc,
 				Flavor:    flavor,
 			}
-			profiles = append(profiles, profile)
-			glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: found profile: %s with gpu_id: %d, slices: %d/%d, p2p: %s, sm:%d, dec: %d, enc: %d",
-				profile.MigName, profile.GpuID, profile.Available, profile.Total, profile.P2P, profile.SM, profile.DEC, profile.ENC)
-			// Get the slice and memory usage to calculate resource usage later.
-			nameRegex := regexp.MustCompile(`(\d+)g\.(\d+)gb`)
-			nameMatches := nameRegex.FindStringSubmatch(line)
-			if len(nameMatches) > 0 {
+			if nameMatches := nameRegex.FindStringSubmatch(line); len(nameMatches) > 0 {
 				sliceUsage, _ := strconv.Atoi(nameMatches[1])
 				memUsage, _ := strconv.Atoi(nameMatches[2])
-				profiles[len(profiles)-1].SliceUsage = sliceUsage
-				profiles[len(profiles)-1].MemUsage = memUsage
+				profile.SliceUsage = sliceUsage
+				profile.MemUsage = memUsage
 			}
+			profiles = append(profiles, profile)
+			expectLine2 = true
+			glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: found profile: %s with gpu_id: %d, slices: %d/%d, p2p: %s, sm:%d, dec: %d, enc: %d",
+				profile.MigName, profile.GpuID, profile.Available, profile.Total, profile.P2P, profile.SM, profile.DEC, profile.ENC)
+			continue
 		}
 
-		// Check for second line (CE, JPEG, OFA) - should immediately follow first line
+		// Check for second line (CE, JPEG, OFA) - should immediately follow an accepted first line
 		matches2 := line2Regex.FindStringSubmatch(line)
-		if len(matches2) > 0 && len(profiles) > 0 {
-			if exclude {
-				// no entry in the profile
-				exclude = false
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: Ignoring")
-				continue
-			} else {
-				// Update the last profile with CE, JPEG, OFA values
-				ce, _ := strconv.Atoi(matches2[1])
-				jpeg, _ := strconv.Atoi(matches2[2])
-				ofa, _ := strconv.Atoi(matches2[3])
-				profiles[len(profiles)-1].CE = ce
-				profiles[len(profiles)-1].JPEG = jpeg
-				profiles[len(profiles)-1].OFA = ofa
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: updated profile %s with CE=%d, JPEG=%d, OFA=%d", profiles[len(profiles)-1].MigName, ce, jpeg, ofa)
-			}
+		if len(matches2) > 0 && expectLine2 && len(profiles) > 0 {
+			ce, _ := strconv.Atoi(matches2[1])
+			jpeg, _ := strconv.Atoi(matches2[2])
+			ofa, _ := strconv.Atoi(matches2[3])
+			profiles[len(profiles)-1].CE = ce
+			profiles[len(profiles)-1].JPEG = jpeg
+			profiles[len(profiles)-1].OFA = ofa
+			expectLine2 = false
+			glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: updated profile %s with CE=%d, JPEG=%d, OFA=%d",
+				profiles[len(profiles)-1].MigName, ce, jpeg, ofa)
 		}
 	}
 	Expect(len(profiles)).ToNot(BeZero(), "no profiles found")
