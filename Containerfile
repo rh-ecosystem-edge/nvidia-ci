@@ -30,6 +30,10 @@ COPY --chown=1001:0 scripts/install-ginkgo.sh ./scripts/install-ginkgo.sh
 
 RUN make install-ginkgo
 
+COPY --chown=1001:0 internal/testconfig/ ./internal/testconfig/
+COPY --chown=1001:0 cmd/testconfig/ ./cmd/testconfig/
+RUN go build -o "${GOPATH}/bin/nvidia-ci-test-config" ./cmd/testconfig
+
 FROM registry.access.redhat.com/ubi9/go-toolset:${GO_TOOLSET_VERSION}
 
 LABEL org.opencontainers.image.authors="Red Hat Ecosystem Engineering"
@@ -38,6 +42,7 @@ ARG APP_ROOT=/opt/app-root
 ARG GOPATH=${APP_ROOT}/src/go
 ARG WORKDIR=${APP_ROOT}/nvidia-ci
 ARG ARTIFACT_DIR=${WORKDIR}/test-results
+ARG OPENSHIFT_BUILD_COMMIT
 
 USER root
 
@@ -60,6 +65,7 @@ ENV PATH="${PATH}:${GOPATH}/bin"
 
 # Defaults we want the image to run with, can be overridden
 ENV ARTIFACT_DIR="${ARTIFACT_DIR}"
+ENV TEST_CONFIG_REVISION="${OPENSHIFT_BUILD_COMMIT}"
 ENV TEST_TRACE=true
 ENV VERBOSE_LEVEL=100
 ENV DUMP_FAILED_TESTS=true
@@ -71,12 +77,14 @@ RUN mkdir -p "${ARTIFACT_DIR}" && \
     chmod -R g=u "${ARTIFACT_DIR}"
 
 COPY --from=ginkgo-builder --chmod=755 --chown=1001:0 "${GOPATH}/bin/ginkgo" "${GOPATH}/bin/ginkgo"
+COPY --from=ginkgo-builder --chmod=755 --chown=1001:0 "${GOPATH}/bin/nvidia-ci-test-config" "${GOPATH}/bin/nvidia-ci-test-config"
 
 # Cherry-pick artifacts to reduce image size
 COPY --chown=1001:0 vendor/ ./vendor/
 COPY --chown=1001:0 go.mod go.sum ./
 COPY --chown=1001:0 Makefile ./
 COPY --chown=1001:0 internal/ ./internal/
+COPY --chown=1001:0 configs/ ./configs/
 COPY --chown=1001:0 scripts/ ./scripts/
 COPY --chown=1001:0 pkg/ ./pkg/
 COPY --chown=1001:0 --chmod=775 tests/ ./tests/
