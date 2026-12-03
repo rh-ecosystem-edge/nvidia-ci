@@ -55,7 +55,8 @@
   <div class="section-label">Notes</div>
   <div class="note-items">
     <ul>
-      <li class="note-item">On Red Hat OpenShift 5, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.</li>
+      <li class="note-item">On Red Hat OpenShift 5.0, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.</li>
+<li class="note-item">On Red Hat OpenShift 5.0, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog.</li>
     </ul>
   </div>
     
@@ -4397,6 +4398,11 @@
       <tbody>
         
         <tr>
+          <td class="version-cell">4.17.61</td>
+          <td><a href="https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/887/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.17-stable-nvidia-gpu-operator-e2e-26-3-x/2128340192648499200/artifacts/nvidia-gpu-operator-e2e-26-3-x/gpu-operator-e2e" target="_blank" class="success-link">26.3.3</a></td>
+        </tr>
+        
+        <tr>
           <td class="version-cell">4.17.60</td>
           <td><a href="https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/822/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.17-stable-nvidia-gpu-operator-e2e-26-3-x/2121968693565984768/artifacts/nvidia-gpu-operator-e2e-26-3-x/gpu-operator-e2e" target="_blank" class="success-link">26.3.3</a></td>
         </tr>
@@ -8333,7 +8339,7 @@
     </div>
         </div>
   </div>  <div class="last-updated">
-    Last updated: 2026-12-02 05:03:09 UTC
+    Last updated: 2026-12-03 06:33:35 UTC
   </div>
 </body>
 </html>
