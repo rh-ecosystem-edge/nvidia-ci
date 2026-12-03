@@ -48,12 +48,11 @@ install_tools() {
 install_runtime_requirements() {
   local -a args=()
   while IFS= read -r requirements; do
-    args+=( -r "$requirements" )
+    args+=( -r "$ROOT/$requirements" )
   done < <(
-    find "$ROOT" \
-      \( -name .git -o -name .venv -o -name venv -o -name __pycache__ \
-         -o -name vendor -o -name _worktrees \) -prune -o \
-      -type f -name requirements.txt -print | sort
+    git -C "$ROOT" ls-files \
+      .github/scripts mcp/prow-analyzer scripts/nno \
+      | grep -E '(^|/)requirements\.txt$' | sort
   )
 
   if (( ${#args[@]} )); then
@@ -65,7 +64,7 @@ run_lint() {
   install_tools
   (
     cd "$ROOT"
-    "$VENV_DIR/bin/python" -m ruff check .
+    "$VENV_DIR/bin/python" -m ruff check .github/scripts mcp/prow-analyzer scripts/nno
   )
 }
 
