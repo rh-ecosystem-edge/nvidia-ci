@@ -7,6 +7,7 @@ This script tests the core functions without requiring a full MCP client.
 
 import sys
 import traceback
+from pathlib import Path
 from typing import Optional, Tuple, List
 from config import load_config, build_repository_cache, resolve_repository
 from prow.jobs import get_failed_jobs_for_pr
@@ -181,11 +182,12 @@ def test_archive_filtering() -> bool:
 def parse_arguments() -> Tuple[str, Optional[str]]:
     """Parse command line arguments and return PR number and repository identifier."""
     if len(sys.argv) < 2:
-        print("Usage: python smoke_check.py <pr_number> [repository]")
+        script_name = Path(sys.argv[0]).name
+        print(f"Usage: python {script_name} <pr_number> [repository]")
         print("\nExamples:")
-        print("  python smoke_check.py 123                    # Uses default repo if only one configured")
-        print("  python smoke_check.py 123 nvidia-ci          # Just repo name (if unambiguous)")
-        print("  python smoke_check.py 123 rh-ecosystem-edge/nvidia-ci  # Full name")
+        print(f"  python {script_name} 123                    # Uses default repo if only one configured")
+        print(f"  python {script_name} 123 nvidia-ci          # Just repo name (if unambiguous)")
+        print(f"  python {script_name} 123 rh-ecosystem-edge/nvidia-ci  # Full name")
         sys.exit(1)
 
     pr_number = sys.argv[1]
