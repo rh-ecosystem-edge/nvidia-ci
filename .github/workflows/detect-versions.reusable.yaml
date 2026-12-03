@@ -20,11 +20,6 @@ on:
         description: 'File path for test command output'
         required: true
         type: string
-      check-catalog-availability:
-        description: 'Only track GPU versions available in an active OCP catalog'
-        required: false
-        default: true
-        type: boolean
     outputs:
       source_commit:
         description: 'Immutable commit used by all later pipeline phases'
@@ -66,7 +61,6 @@ jobs:
           VERSION_FILE_PATH: ${{ inputs.version-file }}
           SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
-          CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
       - name: Upload version state
         uses: actions/upload-artifact@v4
         with:

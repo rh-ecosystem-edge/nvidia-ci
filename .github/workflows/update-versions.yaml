@@ -25,7 +25,6 @@ jobs:
       version-file: .github/scripts/gpu_operator_versions/versions.json
       settings-file: .github/scripts/gpu_operator_versions/settings.json
       tests-file: .github/scripts/generated-files/tests_to_trigger.txt
-      check-catalog-availability: true
     secrets:
       github_token: ${{ secrets.GITHUB_TOKEN }}
 
