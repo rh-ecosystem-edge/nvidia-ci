@@ -56,11 +56,7 @@ def release_info(payload: str, architecture: str, auth_file: str | Path) -> dict
         f"--filter-by-os=linux/{architecture}",
         f"--registry-config={auth_file}",
     ])
-    try:
-        info = json.loads(output)
-    except json.JSONDecodeError as error:
-        raise ValueError(f"could not parse release information for {payload}") from error
-
+    info = json.loads(output)
     if info.get("config", {}).get("architecture") != architecture:
         raise ValueError(f"release architecture does not match {architecture}: {payload}")
     references = info.get("references", {}).get("spec", {}).get("tags", [])
@@ -86,11 +82,7 @@ def dtk_labels(image: str, auth_file: str | Path) -> dict[str, str]:
     output = _run([
         "skopeo", "inspect", "--authfile", str(auth_file), f"docker://{image}"
     ])
-    try:
-        labels = json.loads(output).get("Labels") or {}
-    except json.JSONDecodeError as error:
-        raise ValueError(f"could not parse Driver Toolkit metadata for {image}") from error
-
+    labels = json.loads(output).get("Labels") or {}
     kernel = labels.get("KERNEL_VERSION") or labels.get("kernel-version")
     rhel = labels.get("RHEL_VERSION") or labels.get("rhel-version")
     if not kernel:
@@ -124,13 +116,7 @@ def find_gpu_drivers(
         "skopeo", "list-tags", "--authfile", str(auth_file),
         f"docker://{PRODUCTION_REGISTRY}/{repository}",
     ])
-    try:
-        tags = json.loads(output).get("Tags", [])
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            f"could not parse tags for {PRODUCTION_REGISTRY}/{repository}"
-        ) from error
-
+    tags = json.loads(output).get("Tags", [])
     matched: dict[str, dict[str, str]] = {}
     for tag in tags:
         match = GPU_TAG_RE.fullmatch(tag)

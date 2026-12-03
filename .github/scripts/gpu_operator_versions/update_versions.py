@@ -41,11 +41,8 @@ def save_tests_commands(tests_commands: set, file_path: str):
 
 def load_effective_ocp_versions(path: str) -> dict[str, str]:
     """Load and validate the OCP map produced by signed-driver filtering."""
-    try:
-        with open(path, encoding="utf-8") as stream:
-            value = json.load(stream)
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"could not load effective OCP versions from {path}") from error
+    with open(path, encoding="utf-8") as stream:
+        value = json.load(stream)
 
     if not isinstance(value, dict):
         raise ValueError(f"effective OCP versions must be an object: {path}")
