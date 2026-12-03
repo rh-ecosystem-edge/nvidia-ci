@@ -1,18 +1,20 @@
-# Weekly test summary: 2026-11-19 to 2026-11-25
+# Weekly test summary: 2026-11-26 to 2026-12-02
 
 ## GPU Operator Development Versions
-- sha256:08199ede46fd7115efd70d34bacc8326ccef41e24a04843a8ac89b067d1a7c81
-- sha256:20d50d0c53035c7a38c1f6414ecc11838d7322046c77bd53530d3d0e8944bebe
-- sha256:74a551587b4314fab23ee4047d48f97e1a511b8e3548cc9bea81b7110d0f8cea
-- sha256:771276dfd1bc900d8ee06f5e48fccabccde363985e0ec40325434ea7f6ed7733
-- sha256:dbfa44170b6146a1c093d6f1de1ad8a1b80e77367f16a3e751725a41d368e793
+- sha256:00e396715a7337a4116c23f3a44ab1cb5c9a49eadf5f3aea54f605e8e4746057
+- sha256:e5d75e843dd8a19de5a22ec6b75ff43a3c4a6d192fb2402437c0b3e750a7f35f
+- sha256:f9e7c66789b3e842772f20c4445de0f8f1a67c8dcd5ae62728487d90b3feea51
 
 ## GPU Operator Releases
-- 26.7.3
+- (none)
 
 ## OpenShift Releases
-- 4.19.57
-- 4.21.44
+- 4.14.79
+- 4.16.76
+- 4.18.61
+- 4.20.48
+- 4.22.24
+- 5.0.3
 
 ## Summary
-[Tested](https://github.com/rh-ecosystem-edge/nvidia-ci/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-11-19..2026-11-25+%22%5BAutomatic%5D+Update%22+in%3Atitle) 5 new development versions of the NVIDIA GPU Operator, 1 new release versions of the NVIDIA GPU Operator, and 2 new OpenShift versions with the release versions of the NVIDIA GPU Operator.
+[Tested](https://github.com/rh-ecosystem-edge/nvidia-ci/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-11-26..2026-12-02+%22%5BAutomatic%5D+Update%22+in%3Atitle) 3 new development versions of the NVIDIA GPU Operator and 6 new OpenShift versions with the release versions of the NVIDIA GPU Operator.
