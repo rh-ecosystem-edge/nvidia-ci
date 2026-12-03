@@ -16,6 +16,10 @@ permissions:
   issues: write
   pull-requests: write
 
+concurrency:
+  group: update-versions-signed
+  cancel-in-progress: false
+
 jobs:
   update-versions:
     uses: ./.github/workflows/update-versions.reusable.yaml
