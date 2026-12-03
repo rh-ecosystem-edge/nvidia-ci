@@ -27,11 +27,6 @@ permissions:
   issues: write
   actions: read
 
-concurrency:
-  group: generate-gpu-operator-matrix-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.run_id }}
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   generate-matrix:
     uses: ./.github/workflows/generate_matrix_page.reusable.yaml
