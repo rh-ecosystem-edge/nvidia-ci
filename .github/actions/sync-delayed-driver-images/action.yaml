@@ -1,18 +1,18 @@
 name: Sync delayed driver-image issue
-description: Maintain one aggregate issue for delayed precompiled GPU driver images.
+description: Maintain a weekly aggregate issue for delayed precompiled GPU driver images.
 
 inputs:
   delayed-images-file:
     description: JSON report describing the current delayed image set
     required: true
   github-token:
-    description: Token used to maintain the aggregate issue
+    description: Token used to maintain the weekly issue
     required: true
 
 runs:
   using: composite
   steps:
-    - name: Maintain aggregate delayed-driver issue
+    - name: Maintain delayed-driver issue
       uses: actions/github-script@v8
       env:
         DELAYED_IMAGES_FILE: ${{ inputs.delayed-images-file }}
@@ -23,78 +23,61 @@ runs:
           const report = JSON.parse(
             fs.readFileSync(process.env.DELAYED_IMAGES_FILE, 'utf8')
           );
-          const delayed = report.delayed || [];
-          const title = 'Precompiled GPU driver images delayed for signed tests';
-          const body = [
-            'The signed-driver version-update workflow is waiting for matching precompiled GPU driver images.',
-            '',
-            `Architecture: \`${report.architecture}\``,
-            '',
-            ...delayed
-              .sort((a, b) => a.ocp_minor.localeCompare(b.ocp_minor))
-              .map(item => [
-                `- OCP ${item.ocp_minor}:`,
-                `raw \`${item.raw_ocp_patch}\`,`,
-                `effective \`${item.effective_ocp_patch || 'none'}\`,`,
-                `kernel \`${item.kernel_version}\`,`,
-                `repository \`registry.redhat.io/${item.gpu_repository}\``,
-              ].join(' ')),
-            '',
-            'This issue is updated when the delayed set changes and closed when all expected images are available.',
-          ].join('\n');
 
+          const date = new Date();
+          const thursday = new Date(
+            Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+          );
+          thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
+          const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1);
+          const week = Math.ceil(
+            ((thursday.getTime() - yearStart) / 86400000 + 1) / 7
+          );
+          const title = `Delayed precompiled GPU driver images — ${thursday.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+          const label = 'delayed-precompiled-driver';
           const issues = await github.paginate(github.rest.issues.listForRepo, {
             owner: context.repo.owner,
             repo: context.repo.repo,
-            state: 'all',
+            state: 'open',
+            labels: label,
             per_page: 100,
           });
-          const issue = issues.find(item => item.title === title);
 
-          if (delayed.length === 0) {
-            if (issue?.state === 'open') {
+          if (report.delayed.length === 0) {
+            for (const issue of issues) {
               await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issue.number,
                 state: 'closed',
               });
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                body: 'All expected precompiled GPU driver images are available.',
-              });
             }
             return;
           }
 
-          if (!issue) {
-            await github.rest.issues.create({
+          const body = report.delayed
+            .map(item => [
+              `- OCP ${item.raw_ocp_patch} / ${report.architecture}`,
+              `kernel ${item.kernel_version},`,
+              `RHEL ${item.rhel_version}`,
+            ].join(' '))
+            .join('\n');
+          const issue = issues.find(issue => issue.title === title);
+
+          if (issue) {
+            await github.rest.issues.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title,
+              issue_number: issue.number,
               body,
             });
             return;
           }
 
-          if (issue.body === body && issue.state === 'open') {
-            return;
-          }
-
-          await github.rest.issues.update({
+          await github.rest.issues.create({
             owner: context.repo.owner,
             repo: context.repo.repo,
-            issue_number: issue.number,
+            title,
             body,
-            state: 'open',
-          });
-          await github.rest.issues.createComment({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            issue_number: issue.number,
-            body: issue.state === 'closed'
-              ? 'A delayed precompiled GPU driver image set is present again.'
-              : 'Updated the delayed precompiled GPU driver image set.',
+            labels: [label],
           });
