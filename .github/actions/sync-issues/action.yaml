@@ -1,0 +1,123 @@
+name: 'Synchronize GitHub issues'
+description: 'Create, comment on, or close issues from a JSON array of issue records.'
+inputs:
+  issues-file:
+    description: 'JSON file containing issue records'
+    required: true
+  github-token:
+    description: 'GitHub token used to manage issues'
+    required: true
+  comment-on-existing:
+    description: 'Whether open records should comment on an existing issue'
+    required: false
+    default: false
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Synchronize issues
+      uses: actions/github-script@v8
+      env:
+        ISSUES_FILE: ${{ inputs.issues-file }}
+        COMMENT_ON_EXISTING: ${{ inputs.comment-on-existing }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+
+          const issuesFile = process.env.ISSUES_FILE;
+          const records = JSON.parse(fs.readFileSync(issuesFile, 'utf8'));
+          if (!Array.isArray(records)) {
+            throw new Error(`Issue file must contain a JSON array: ${issuesFile}`);
+          }
+
+          for (const record of records) {
+            if (!record || typeof record !== 'object') {
+              throw new Error('Each issue record must be an object');
+            }
+            if (!['open', 'close'].includes(record.action)) {
+              throw new Error(`Unsupported issue action: ${record.action}`);
+            }
+            if (!record.title || !record.body) {
+              throw new Error('Each issue record requires title and body');
+            }
+            if (record.labels !== undefined && !Array.isArray(record.labels)) {
+              throw new Error('Issue record labels must be an array');
+            }
+          }
+
+          const labels = [...new Set(records.flatMap(record => record.labels || []))];
+          for (const label of labels) {
+            try {
+              await github.rest.issues.getLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: label
+              });
+            } catch (error) {
+              if (error.status !== 404) {
+                throw error;
+              }
+              await github.rest.issues.createLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: label,
+                description: 'Automatically managed issue label',
+                color: 'D93F0B'
+              });
+            }
+          }
+
+          const commentOnExisting = process.env.COMMENT_ON_EXISTING === 'true';
+          const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            state: 'open',
+            per_page: 100
+          });
+
+          for (const record of records) {
+            const existing = openIssues.find(issue => issue.title === record.title);
+            if (record.action === 'open') {
+              if (existing) {
+                if (commentOnExisting) {
+                  await github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    body: record.body
+                  });
+                }
+                core.info(`Issue already exists #${existing.number}: ${record.title}`);
+              } else {
+                const { data: issue } = await github.rest.issues.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title: record.title,
+                  body: record.body,
+                  labels: record.labels || []
+                });
+                core.info(`Created issue #${issue.number}: ${record.title}`);
+              }
+              continue;
+            }
+
+            if (!existing) {
+              core.info(`No open issue to close: ${record.title}`);
+              continue;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: existing.number,
+              body: record.body
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: existing.number,
+              state: 'closed'
+            });
+            core.info(`Closed issue #${existing.number}: ${record.title}`);
+          }

@@ -124,37 +124,29 @@ jobs:
       group: gpu-operator-channel-issue-creation
       cancel-in-progress: false
     steps:
-      - name: Create issues for new GPU operator channels
-        uses: actions/github-script@v8
+      - name: Check out the repo
+        uses: actions/checkout@v6
+      - name: Build GPU operator channel issue records
         env:
           NEW_CHANNELS: ${{ inputs.new-gpu-channels }}
           VERSIONS_FILE: ${{ inputs.version-file }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n \
+            --arg channels "${NEW_CHANNELS}" \
+            --arg versions_file "${VERSIONS_FILE}" \
+            --arg run_url "${RUN_URL}" \
+            '$channels | split(",") | map({
+              action: "open",
+              title: ("New GPU operator channel available: v" + .),
+              body: ("A new GPU operator channel **v" + . + "** has been detected.\n\n## Tasks\n\n- [ ] Ensure Prow jobs exist for this channel\n- [ ] Confirm the version appears in `" + $versions_file + "` after the PR is merged\n\nWorkflow run: " + $run_url),
+              labels: ["operator-available"]
+            })' > channel-issues.json
+      - name: Create issues for new GPU operator channels
+        uses: ./.github/actions/sync-issues
         with:
-          script: |
-            const channels = process.env.NEW_CHANNELS.split(',');
-            const versionsFile = process.env.VERSIONS_FILE;
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'operator-available'
-            });
-            for (const channel of channels) {
-              const issueTitle = `New GPU operator channel available: v${channel}`;
-              const existingIssue = issues.find(issue => issue.title === issueTitle);
-              if (!existingIssue) {
-                await github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: issueTitle,
-                  body: `A new GPU operator channel **v${channel}** has been detected.\n\n## Tasks\n\n- [ ] Ensure Prow jobs exist for this channel\n- [ ] Confirm the version appears in \`${versionsFile}\` after the PR is merged\n\nWorkflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-                  labels: ['operator-available']
-                });
-                console.log(`Created issue for channel v${channel}`);
-              } else {
-                console.log(`Issue already exists for channel v${channel}: #${existingIssue.number}`);
-              }
-            }
+          issues-file: channel-issues.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
   create-config-warning-issues:
     if: inputs.config-warnings != ''
@@ -163,34 +155,26 @@ jobs:
       group: gpu-operator-config-warning-issue-creation
       cancel-in-progress: false
     steps:
-      - name: Create issues for configuration warnings
-        uses: actions/github-script@v8
+      - name: Check out the repo
+        uses: actions/checkout@v6
+      - name: Build configuration-warning issue records
         env:
           CONFIG_WARNINGS: ${{ inputs.config-warnings }}
           VERSIONS_FILE: ${{ inputs.version-file }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n \
+            --arg warnings "${CONFIG_WARNINGS}" \
+            --arg versions_file "${VERSIONS_FILE}" \
+            --arg run_url "${RUN_URL}" \
+            '$warnings | split("\n") | map(select(length > 0) | {
+              action: "open",
+              title: ("GPU Operator version-selection warning: " + .),
+              body: ("The GPU Operator version-update workflow detected a configuration warning.\n\n- Warning: `" + . + "`\n- Version file: `" + $versions_file + "`\n\n## Tasks\n\n- [ ] Update the affected support-matrix entry or remove it if it is no longer needed\n\nWorkflow run: " + $run_url),
+              labels: ["gpu-operator-config-warning"]
+            })' > config-warning-issues.json
+      - name: Create issues for configuration warnings
+        uses: ./.github/actions/sync-issues
         with:
-          script: |
-            const warnings = process.env.CONFIG_WARNINGS.split('\n').filter(Boolean);
-            const versionsFile = process.env.VERSIONS_FILE;
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'gpu-operator-config-warning'
-            });
-            for (const warning of warnings) {
-              const issueTitle = `GPU Operator version-selection warning: ${warning}`;
-              const existingIssue = issues.find(issue => issue.title === issueTitle);
-              if (!existingIssue) {
-                await github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: issueTitle,
-                  body: `The GPU Operator version-update workflow detected a configuration warning.\n\n- Warning: \`${warning}\`\n- Version file: \`${versionsFile}\`\n\n## Tasks\n\n- [ ] Update the affected support-matrix entry or remove it if it is no longer needed\n\nWorkflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-                  labels: ['gpu-operator-config-warning']
-                });
-                console.log(`Created configuration warning issue: ${issueTitle}`);
-              } else {
-                console.log(`Configuration warning issue already exists: #${existingIssue.number}`);
-              }
-            }
+          issues-file: config-warning-issues.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}

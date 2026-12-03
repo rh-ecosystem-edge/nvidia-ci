@@ -90,7 +90,7 @@ def project_ocp_versions(
     return effective, ignored, results
 
 
-def build_driver_alerts(
+def build_issue_records(
     state: VersionState,
     active_minors: list[str],
     effective: dict[str, str],
@@ -98,29 +98,49 @@ def build_driver_alerts(
     architecture: str,
     checked_at: str,
 ) -> list[dict]:
-    """Build structured alert records for the reusable GitHub issue step."""
-    alerts: list[dict] = []
+    """Build generic issue records for the reusable issue-synchronization action."""
+    records: list[dict] = []
     for minor in sorted(active_minors):
         raw_patch = state.raw_ocp_versions[minor]
         result = results[(minor, raw_patch)]
         selected_patch = effective.get(minor)
-        alerts.append({
-            'action': 'close' if selected_patch == raw_patch else 'open',
-            'ocp_patch': raw_patch,
-            'architecture': architecture,
-            'selected_patch': selected_patch,
-            'kernel_version': result['kernel_version'],
-            'rhel_version': result['rhel_version'],
-            'gpu_repository': result['gpu_repository'],
-            'driver_versions': result['driver_versions'],
-            'checked_at': checked_at,
+        resolved = selected_patch == raw_patch
+        title = (
+            f'Missing precompiled GPU driver for signed tests: '
+            f'OCP {raw_patch} ({architecture})'
+        )
+        if resolved:
+            body = (
+                'A matching precompiled GPU driver image is now available.\n\n'
+                f'- **OCP patch:** `{raw_patch}`\n'
+                f'- **Architecture:** `{architecture}`\n'
+                f'- **Driver versions:** `{", ".join(result["driver_versions"])}`\n'
+                f'- **Resolved at:** `{checked_at}`\n'
+            )
+        else:
+            body = (
+                'The signed-driver workflow ignored this raw OCP patch because no matching '
+                'precompiled GPU driver image was found.\n\n'
+                f'- **Raw OCP patch:** `{raw_patch}`\n'
+                f'- **Effective OCP patch:** `{selected_patch or "none"}`\n'
+                f'- **Architecture:** `{architecture}`\n'
+                f'- **Kernel:** `{result["kernel_version"]}`\n'
+                f'- **Driver repository:** `registry.redhat.io/{result["gpu_repository"]}`\n'
+                f'- **Checked at:** `{checked_at}`\n\n'
+                'The workflow will reconsider this patch on the next run.'
+            )
+        records.append({
+            'action': 'close' if resolved else 'open',
+            'title': title,
+            'body': body,
+            'labels': ['missing-precompiled-driver'],
         })
-    return alerts
+    return records
 
 
 def main() -> None:
     state_path = Path(os.environ.get("VERSION_STATE_PATH", "version_state.json"))
-    alerts_path = Path(os.environ.get("DRIVER_ALERTS_PATH", "driver_alerts.json"))
+    issue_records_path = Path(os.environ.get("ISSUE_RECORDS_PATH", "issue_records.json"))
     architecture = os.environ.get("GPU_PREFLIGHT_ARCHITECTURE", "amd64")
     required_environment = ("REGISTRY_AUTH_FILE",)
     missing_environment = [name for name in required_environment if not os.environ.get(name)]
@@ -139,11 +159,11 @@ def main() -> None:
         state, active_minors, architecture, auth_file
     )
     checked_at = datetime.now(UTC).isoformat()
-    alerts = build_driver_alerts(
+    issue_records = build_issue_records(
         state, active_minors, effective, results, architecture, checked_at
     )
-    with alerts_path.open('w', encoding='utf-8') as stream:
-        json.dump(alerts, stream, indent=2)
+    with issue_records_path.open('w', encoding='utf-8') as stream:
+        json.dump(issue_records, stream, indent=2)
         stream.write('\n')
 
     state.effective_ocp_versions = effective
