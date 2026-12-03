@@ -6,7 +6,7 @@ inputs:
     description: JSON report describing the current delayed image set
     required: true
   github-token:
-    description: Token used to create, update, reopen, and close the issue
+    description: Token used to maintain the aggregate issue
     required: true
 
 runs:
@@ -20,98 +20,54 @@ runs:
         github-token: ${{ inputs.github-token }}
         script: |
           const fs = require('fs');
-
-          const reportPath = process.env.DELAYED_IMAGES_FILE;
-          let report;
-          try {
-            report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-          } catch (error) {
-            core.setFailed(`Could not read delayed driver-image report ${reportPath}: ${error}`);
-            return;
-          }
-
-          const architecture = report.architecture;
-          const delayed = Array.isArray(report.delayed) ? report.delayed : [];
-          if (typeof architecture !== 'string' || !architecture) {
-            core.setFailed('Delayed driver-image report has no architecture');
-            return;
-          }
-          for (const item of delayed) {
-            for (const field of ['ocp_minor', 'raw_ocp_patch', 'kernel_version', 'gpu_repository']) {
-              if (typeof item[field] !== 'string' || !item[field]) {
-                core.setFailed(`Delayed driver-image entry is missing ${field}`);
-                return;
-              }
-            }
-          }
-
+          const report = JSON.parse(
+            fs.readFileSync(process.env.DELAYED_IMAGES_FILE, 'utf8')
+          );
+          const delayed = report.delayed || [];
           const title = 'Precompiled GPU driver images delayed for signed tests';
-          const label = 'delayed-precompiled-driver';
-          try {
-            await github.rest.issues.createLabel({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              name: label,
-              color: 'BFD4F2',
-              description: 'Newest signed-driver OCP patches waiting for precompiled GPU driver images',
-            });
-          } catch (error) {
-            const status = error?.status;
-            if (status !== 422) {
-              throw error;
-            }
-          }
+          const body = [
+            'The signed-driver version-update workflow is waiting for matching precompiled GPU driver images.',
+            '',
+            `Architecture: \`${report.architecture}\``,
+            '',
+            ...delayed
+              .sort((a, b) => a.ocp_minor.localeCompare(b.ocp_minor))
+              .map(item => [
+                `- OCP ${item.ocp_minor}:`,
+                `raw \`${item.raw_ocp_patch}\`,`,
+                `effective \`${item.effective_ocp_patch || 'none'}\`,`,
+                `kernel \`${item.kernel_version}\`,`,
+                `repository \`registry.redhat.io/${item.gpu_repository}\``,
+              ].join(' ')),
+            '',
+            'This issue is updated when the delayed set changes and closed when all expected images are available.',
+          ].join('\n');
 
           const issues = await github.paginate(github.rest.issues.listForRepo, {
             owner: context.repo.owner,
             repo: context.repo.repo,
             state: 'all',
-            labels: label,
             per_page: 100,
           });
           const issue = issues.find(item => item.title === title);
 
           if (delayed.length === 0) {
-            if (!issue || issue.state === 'closed') {
-              core.info('No delayed driver images and no open aggregate issue.');
-              return;
+            if (issue?.state === 'open') {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                state: 'closed',
+              });
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: 'All expected precompiled GPU driver images are available.',
+              });
             }
-
-            await github.rest.issues.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              state: 'closed',
-            });
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              body: 'All expected precompiled GPU driver images are now available. Closing this aggregate tracking issue.',
-            });
             return;
           }
-
-          const rows = delayed
-            .slice()
-            .sort((a, b) => a.ocp_minor.localeCompare(b.ocp_minor, undefined, {numeric: true}))
-            .map(item => {
-              const effective = item.effective_ocp_patch || 'none';
-              return `| ${item.ocp_minor} | ${item.raw_ocp_patch} | ${effective} | ${item.kernel_version} | ${item.gpu_repository} |`;
-            })
-            .join('\n');
-
-          const body = [
-            'The signed-driver version-update workflow is holding back the following newest OpenShift patches until matching precompiled GPU driver images are available.',
-            '',
-            `Architecture: \`${architecture}\``,
-            '',
-            '| OCP minor | Raw OCP patch | Effective OCP patch | Kernel | Driver repository |',
-            '| --- | --- | --- | --- | --- |',
-            rows,
-            '',
-            'This aggregate issue is updated when the delayed set changes and closed when all expected images are available.',
-          ].join('\n');
 
           if (!issue) {
             await github.rest.issues.create({
@@ -119,34 +75,26 @@ runs:
               repo: context.repo.repo,
               title,
               body,
-              labels: [label],
             });
             return;
           }
 
-          const changed = issue.body !== body;
-          if (changed || issue.state === 'closed') {
-            await github.rest.issues.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              body,
-              state: 'open',
-            });
+          if (issue.body === body && issue.state === 'open') {
+            return;
           }
 
-          if (issue.state === 'closed') {
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              body: 'A delayed precompiled GPU driver image set is present again; reopening this aggregate tracking issue.',
-            });
-          } else if (changed) {
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.number,
-              body: 'Updated the delayed precompiled GPU driver image set.',
-            });
-          }
+          await github.rest.issues.update({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: issue.number,
+            body,
+            state: 'open',
+          });
+          await github.rest.issues.createComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: issue.number,
+            body: issue.state === 'closed'
+              ? 'A delayed precompiled GPU driver image set is present again.'
+              : 'Updated the delayed precompiled GPU driver image set.',
+          });
