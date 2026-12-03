@@ -27,4 +27,7 @@ jobs:
       test-command-suffix: '-signed'
       check-catalog-availability: true
       verification-label: 'gpu-operator-verification:signed'
-    secrets: inherit
+      enable-driver-filtering: true
+    secrets:
+      registry_username: ${{ secrets.REGISTRY_REDHAT_USERNAME }}
+      registry_password: ${{ secrets.REGISTRY_REDHAT_PASSWORD }}
