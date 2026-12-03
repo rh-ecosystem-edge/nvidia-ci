@@ -2,7 +2,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV_DIR="${PYTHON_VALIDATION_VENV:-$ROOT/.venv}"
+if [[ -n "${PYTHON_VALIDATION_VENV:-}" ]]; then
+  if [[ "$PYTHON_VALIDATION_VENV" = /* ]]; then
+    VENV_DIR="$PYTHON_VALIDATION_VENV"
+  else
+    VENV_DIR="$PWD/$PYTHON_VALIDATION_VENV"
+  fi
+else
+  VENV_DIR="$ROOT/.venv"
+fi
 
 select_python() {
   if [[ -n "${PYTHON_VALIDATION_PYTHON:-}" ]]; then
@@ -29,13 +37,20 @@ Usage: scripts/python-validation.sh [lint|unit-test|all]
 
 Environment:
   PYTHON_VALIDATION_PYTHON  Python used to create the validation venv (default: preferred 3.12/3.13, then python3)
-  PYTHON_VALIDATION_VENV    Validation venv location (default: .venv)
+  PYTHON_VALIDATION_VENV    Validation venv location (default: .venv; relative paths use the caller cwd)
 USAGE
 }
 
 ensure_venv() {
-  if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+  if [[ ! -x "$VENV_DIR/bin/python" ]] \
+      || ! "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
     "$PYTHON_BIN" -m venv "$VENV_DIR"
+  fi
+
+  if [[ ! -x "$VENV_DIR/bin/python" ]] \
+      || ! "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
+    echo "Validation venv at $VENV_DIR is incomplete; Python or pip is unavailable." >&2
+    exit 1
   fi
 }
 
