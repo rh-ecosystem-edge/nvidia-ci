@@ -3,6 +3,7 @@ package dcgm
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,15 +36,23 @@ const (
 	crbName                   = "dcgm-metrics-test-monitoring-view"
 	tokenExpirationSeconds    = int64(3600)
 	tempExposureQuery         = `{__name__=~"DCGM_FI_DEV_GPU_TEMP.*"}`
-	tempExposureInterval      = 5 * time.Second
+	// timestamp() returns the scrape/sample time as the numeric value, which is
+	// stable across instant-query evaluations; Value[0] alone is not.
+	tempTimestampQuery = `timestamp({__name__=~"DCGM_FI_DEV_GPU_TEMP.*"})`
+	// Allow enough rounds for Prometheus scrape (~30s) and Thanos freshness.
+	maxMetricQueryRounds    = 15
+	shortBurnTimeSeconds    = 120
+	shortBurnPollSeconds    = 10
+	pollIntervalStepSeconds = 5
 )
 
-// Key DCGM metric selectors. Newer dcgm-exporter builds append unit suffixes
-// (e.g. DCGM_FI_DEV_GPU_TEMP_CELSIUS), so match with a prefix regex.
+// Key DCGM metric selectors. Match legacy names, unit-suffixed names
+// (e.g. DCGM_FI_DEV_GPU_TEMP_CELSIUS), and DCGM 4.7 renames
+// (DCGM_FI_DEV_POWER_USAGE -> DCGM_FI_DEV_BOARD_POWER_WATTS).
 var dcgmMetrics = []string{
 	`{__name__=~"DCGM_FI_DEV_GPU_UTIL.*"}`,
-	`{__name__=~"DCGM_FI_DEV_GPU_TEMP.*"}`,
-	`{__name__=~"DCGM_FI_DEV_POWER_USAGE.*"}`,
+	tempExposureQuery,
+	`{__name__=~"DCGM_FI_DEV_(POWER_USAGE.*|BOARD_POWER_WATTS)"}`,
 	`{__name__=~"DCGM_FI_DEV_FB_USED.*"}`,
 	`{__name__=~"DCGM_FI_DEV_FB_FREE.*"}`,
 }
@@ -76,45 +85,77 @@ type thanosResult struct {
 	Value  []interface{}     `json:"value"`
 }
 
+// metricsPollInterval returns the DCGM metrics poll interval for a workload
+// burn duration. Burn times under 120s use a fixed 10s interval; longer burns
+// use burnTime/10 rounded up to the next multiple of 5 seconds.
+func metricsPollInterval(burnTimeSec int) time.Duration {
+	if burnTimeSec < shortBurnTimeSeconds {
+		return time.Duration(shortBurnPollSeconds) * time.Second
+	}
+
+	raw := burnTimeSec / 10
+	intervalSec := ((raw + pollIntervalStepSeconds - 1) / pollIntervalStepSeconds) * pollIntervalStepSeconds
+	if intervalSec < pollIntervalStepSeconds {
+		intervalSec = pollIntervalStepSeconds
+	}
+	return time.Duration(intervalSec) * time.Second
+}
+
 // TestDCGMMetrics probes DCGM exporter metrics via the OpenShift Thanos Querier.
-// Basic ClusterPolicy/RBAC/exporter checks run once. Then, while stillRunning
-// reports true (e.g. gpu-burn still Running), the same metric checks are repeated
-// until the workload finishes. Pass nil to run the checks once.
-func TestDCGMMetrics(stillRunning func() bool) {
+// Basic ClusterPolicy/RBAC/exporter checks run once. When stillRunning is set
+// (e.g. gpu-burn), metric queries and printouts continue for the workload
+// lifetime (bounded by maxMetricQueryRounds). Success still requires every
+// DCGM metric family to have a valid sample and an advancing GPU temperature
+// timestamp at some point during that window. burnTimeSec selects the poll
+// interval from the gpu-burn workload duration.
+func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
 	ginkgo.By("Checking ClusterPolicy dcgmExporter and serviceMonitor are enabled")
 	requireDCGMExporterServiceMonitorEnabled()
 
 	ginkgo.By("Setting up metrics RBAC and waiting for DCGM exporter")
 	ginkgo.DeferCleanup(cleanupMetricsRBAC)
 
-	createMetricsRBAC()
-	bearerToken := createMetricsBearerToken()
-	if bearerToken == "" {
-		glog.V(gpuparams.GpuLogLevel).Infof("No bearer token; skipping Thanos queries")
-		return
-	}
+	gomega.Expect(createMetricsRBAC()).ToNot(gomega.HaveOccurred(),
+		"failed to create DCGM metrics RBAC resources")
+	bearerToken, err := createMetricsBearerToken()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to obtain bearer token for Thanos queries")
+	gomega.Expect(bearerToken).ToNot(gomega.BeEmpty(),
+		"TokenRequest returned an empty bearer token")
 	waitForDCGMExporterReady()
 
 	thanosURL := resolveThanosQuerierURL()
 	glog.V(gpuparams.GpuLogLevel).Infof("Using Thanos Querier URL: %s", thanosURL)
 
-	round := 0
+	thanosClient, err := newThanosHTTPClient(thanosURL)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to build TLS-verifying HTTP client for Thanos Querier")
+
+	pollInterval := metricsPollInterval(burnTimeSec)
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"DCGM metrics poll interval %s (burnTime=%ds)", pollInterval, burnTimeSec)
+
+	observedMetrics := make(map[string]bool, len(dcgmMetrics))
 	var prevTempTimestamp float64
 	havePrevTemp := false
-	advancingTempSamples := 0
+	stableTempSeriesKey := ""
+	tempTimestampAdvanced := false
+	roundsCompleted := 0
 
-	for {
-		round++
-		ginkgo.By(fmt.Sprintf("DCGM metrics check round %d", round))
+	for round := 1; round <= maxMetricQueryRounds; round++ {
+		roundsCompleted = round
+		ginkgo.By(fmt.Sprintf("DCGM metrics check round %d/%d", round, maxMetricQueryRounds))
 
 		for _, metric := range dcgmMetrics {
-			result, err := queryThanos(thanosURL, bearerToken, metric)
+			result, err := queryThanos(thanosClient, thanosURL, bearerToken, metric)
 			if err != nil {
-				glog.V(gpuparams.GpuLogLevel).Infof("Thanos query for %s failed: %v", metric, err)
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"Thanos query for %s failed (missing observation): %v", metric, err)
 				continue
 			}
 			if result == nil {
-				glog.V(gpuparams.GpuLogLevel).Infof("Thanos query for %s returned nil result", metric)
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"Thanos query for %s returned nil result (missing observation)", metric)
 				continue
 			}
 
@@ -122,81 +163,186 @@ func TestDCGMMetrics(stillRunning func() bool) {
 			glog.V(gpuparams.Gpu100LogLevel).Infof("Thanos response for %s:\n%s", metric, string(raw))
 
 			if len(result.Data.Result) == 0 {
-				glog.V(gpuparams.GpuLogLevel).Infof("metric %s returned no time series", metric)
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"metric %s returned no time series (missing observation)", metric)
 				continue
 			}
 
+			observedMetrics[metric] = true
 			for i, ts := range result.Data.Result {
 				logSeriesValue(metric, i, ts)
 			}
-
-			if metric == tempExposureQuery && len(result.Data.Result) > 0 {
-				compareTempTimestamps(result.Data.Result[0], &prevTempTimestamp, &havePrevTemp, &advancingTempSamples)
-			}
 		}
 
-		if stillRunning == nil || !stillRunning() {
+		if compareTempFreshness(
+			thanosClient, thanosURL, bearerToken, &stableTempSeriesKey, &prevTempTimestamp, &havePrevTemp) {
+			tempTimestampAdvanced = true
+		}
+
+		successMet := len(observedMetrics) == len(dcgmMetrics) && tempTimestampAdvanced
+		workloadRunning := stillRunning != nil && stillRunning()
+
+		// Keep printing for the full workload lifetime when stillRunning is set.
+		// Without stillRunning, stop once success criteria are met.
+		if stillRunning != nil {
+			if !workloadRunning {
+				glog.V(gpuparams.Gpu10LogLevel).Infof(
+					"GPU workload finished after %d metrics round(s); successMet=%v",
+					roundsCompleted, successMet)
+				break
+			}
+		} else if successMet {
 			break
 		}
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU workload still running; next metrics round in %s", tempExposureInterval)
-		time.Sleep(tempExposureInterval)
+
+		if round == maxMetricQueryRounds {
+			break
+		}
+
+		if workloadRunning {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"GPU workload still running; next metrics round in %s", pollInterval)
+		} else {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"Waiting %s before metrics retry (%d/%d families observed, temp advanced=%v)",
+				pollInterval, len(observedMetrics), len(dcgmMetrics), tempTimestampAdvanced)
+		}
+		time.Sleep(pollInterval)
 	}
+
+	missing := missingMetricObservations(observedMetrics)
+	gomega.Expect(missing).To(gomega.BeEmpty(),
+		"DCGM Thanos queries exhausted %d rounds without valid samples for all metric families; missing: %v",
+		roundsCompleted, missing)
+	gomega.Expect(tempTimestampAdvanced).To(gomega.BeTrue(),
+		"DCGM Thanos queries exhausted %d rounds without an advancing GPU temperature timestamp",
+		roundsCompleted)
 
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s",
 		colorLog(colorGreen+colorBold,
-			fmt.Sprintf("GPU temperature exposure pipeline works: observed %d advancing sample(s) across %d round(s)",
-				advancingTempSamples, round)))
+			fmt.Sprintf("GPU temperature exposure pipeline works: all %d metric families observed with advancing temp sample across %d round(s)",
+				len(dcgmMetrics), roundsCompleted)))
 }
 
-// compareTempTimestamps compares this round's GPU temperature sample against the
-// previous round and updates advancingTempSamples when the timestamp advances.
-func compareTempTimestamps(ts thanosResult, prevTimestamp *float64, havePrev *bool, advancing *int) {
+func missingMetricObservations(observed map[string]bool) []string {
+	missing := make([]string, 0, len(dcgmMetrics))
+	for _, metric := range dcgmMetrics {
+		if !observed[metric] {
+			missing = append(missing, metric)
+		}
+	}
+	return missing
+}
+
+// compareTempFreshness queries timestamp(DCGM temp) and compares the numeric
+// sample value for one stable GPU series across rounds. Instant-vector Value[0]
+// is evaluation time and is intentionally not used for freshness.
+func compareTempFreshness(
+	client *http.Client,
+	thanosURL, bearerToken string,
+	stableSeriesKey *string,
+	prevTimestamp *float64,
+	havePrev *bool,
+) bool {
+	result, err := queryThanos(client, thanosURL, bearerToken, tempTimestampQuery)
+	if err != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Thanos timestamp() query failed (missing freshness observation): %v", err)
+		return false
+	}
+	if result == nil || len(result.Data.Result) == 0 {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Thanos timestamp() query returned no time series (missing freshness observation)")
+		return false
+	}
+
+	ts, key := pickStableTempSeries(result.Data.Result, *stableSeriesKey)
+	if ts == nil {
+		glog.V(gpuparams.Gpu10LogLevel).Infof(
+			"stable GPU temp series %q not present in timestamp() result this round", *stableSeriesKey)
+		return false
+	}
+	if *stableSeriesKey == "" {
+		*stableSeriesKey = key
+		glog.V(gpuparams.Gpu10LogLevel).Infof(
+			"tracking GPU temp freshness on stable series %q", key)
+	}
+
 	if len(ts.Value) < 2 {
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU temperature series has unexpected value shape: %#v", ts.Value)
-		return
+			"GPU temperature timestamp() series has unexpected value shape: %#v", ts.Value)
+		return false
 	}
 
-	timestamp, err := parsePromTimestamp(ts.Value[0])
+	// timestamp() puts the scrape/sample time in Value[1].
+	sampleTime, err := parsePromTimestamp(ts.Value[1])
 	if err != nil {
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU temperature timestamp parse error: %v (raw=%#v)", err, ts.Value[0])
-		return
+			"GPU temperature timestamp() sample parse error: %v (raw=%#v)", err, ts.Value[1])
+		return false
 	}
 
-	when := time.Unix(int64(timestamp), 0).Format(time.RFC3339)
-	age := time.Since(time.Unix(int64(timestamp), 0))
+	when := time.Unix(int64(sampleTime), 0).Format(time.RFC3339)
+	age := time.Since(time.Unix(int64(sampleTime), 0))
 
 	if !*havePrev {
 		*havePrev = true
-		*prevTimestamp = timestamp
-		*advancing = 1
+		*prevTimestamp = sampleTime
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU temp baseline sample time=%s value=%v age=%v (waiting for next round to compare)",
-			when, ts.Value[1], age)
-		return
+			"GPU temp baseline scrape time=%s age=%v series=%q (waiting for next round to compare)",
+			when, age, *stableSeriesKey)
+		return false
 	}
 
 	prevWhen := time.Unix(int64(*prevTimestamp), 0).Format(time.RFC3339)
 	switch {
-	case timestamp > *prevTimestamp:
-		*advancing++
-		*prevTimestamp = timestamp
+	case sampleTime > *prevTimestamp:
+		*prevTimestamp = sampleTime
 		glog.V(gpuparams.Gpu100LogLevel).Infof("%s",
 			colorLog(colorGreen+colorBold,
-				fmt.Sprintf("GPU temp timestamp advanced: prev=%s current=%s value=%v age=%v",
-					prevWhen, when, ts.Value[1], age)))
-	case timestamp == *prevTimestamp:
+				fmt.Sprintf("GPU temp scrape timestamp advanced: prev=%s current=%s age=%v series=%q",
+					prevWhen, when, age, *stableSeriesKey)))
+		return true
+	case sampleTime == *prevTimestamp:
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU temp timestamp unchanged since previous round: time=%s value=%v age=%v "+
+			"GPU temp scrape timestamp unchanged since previous round: time=%s age=%v series=%q "+
 				"(Prometheus scrape may not have refreshed yet)",
-			when, ts.Value[1], age)
+			when, age, *stableSeriesKey)
 	default:
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"GPU temp timestamp went backwards: prev=%s current=%s value=%v",
-			prevWhen, when, ts.Value[1])
+			"GPU temp scrape timestamp went backwards: prev=%s current=%s series=%q",
+			prevWhen, when, *stableSeriesKey)
 	}
+	return false
+}
+
+func pickStableTempSeries(results []thanosResult, preferredKey string) (*thanosResult, string) {
+	if preferredKey != "" {
+		for i := range results {
+			if tempSeriesKey(results[i].Metric) == preferredKey {
+				return &results[i], preferredKey
+			}
+		}
+		return nil, preferredKey
+	}
+	if len(results) == 0 {
+		return nil, ""
+	}
+	key := tempSeriesKey(results[0].Metric)
+	return &results[0], key
+}
+
+func tempSeriesKey(labels map[string]string) string {
+	if uuid := labels["UUID"]; uuid != "" {
+		return "UUID=" + uuid
+	}
+	if gpu := labels["gpu"]; gpu != "" {
+		return "gpu=" + gpu
+	}
+	if name := labels["__name__"]; name != "" {
+		return "__name__=" + name
+	}
+	return fmt.Sprintf("%v", labels)
 }
 
 // requireDCGMExporterServiceMonitorEnabled fails the test unless ClusterPolicy has
@@ -257,7 +403,7 @@ func logSeriesValue(query string, index int, ts thanosResult) {
 		colorLog(colorCyan+colorBold, header), ts.Metric["gpu"], colorLog(colorCyan+colorBold, fmt.Sprintf("%v", ts.Value[1])), when, ts.Metric["UUID"])
 }
 
-func createMetricsRBAC() {
+func createMetricsRBAC() error {
 	ginkgo.By("Creating ServiceAccount for metrics access")
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
@@ -268,7 +414,7 @@ func createMetricsRBAC() {
 	_, err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
 		Create(context.TODO(), sa, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
-		glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount create failed: %v", err)
+		return fmt.Errorf("ServiceAccount create failed: %w", err)
 	} else if apierrors.IsAlreadyExists(err) {
 		glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount %s already exists", saName)
 	} else {
@@ -292,15 +438,16 @@ func createMetricsRBAC() {
 	_, err = inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
 		Create(context.TODO(), crb, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
-		glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding create failed: %v", err)
+		return fmt.Errorf("ClusterRoleBinding create failed: %w", err)
 	} else if apierrors.IsAlreadyExists(err) {
 		glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding %s already exists", crbName)
 	} else {
 		glog.V(gpuparams.GpuLogLevel).Infof("Created ClusterRoleBinding %s", crbName)
 	}
+	return nil
 }
 
-func createMetricsBearerToken() string {
+func createMetricsBearerToken() (string, error) {
 	ginkgo.By("Obtaining bearer token via TokenRequest API")
 	expiration := tokenExpirationSeconds
 	treq, err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
@@ -311,15 +458,13 @@ func createMetricsBearerToken() string {
 				},
 			}, metav1.CreateOptions{})
 	if err != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("TokenRequest failed: %v", err)
-		return ""
+		return "", fmt.Errorf("TokenRequest failed: %w", err)
 	}
 	if treq.Status.Token == "" {
-		glog.V(gpuparams.GpuLogLevel).Infof("TokenRequest returned empty token")
-		return ""
+		return "", fmt.Errorf("TokenRequest returned empty token")
 	}
 	glog.V(gpuparams.GpuLogLevel).Infof("Obtained bearer token (len=%d)", len(treq.Status.Token))
-	return treq.Status.Token
+	return treq.Status.Token, nil
 }
 
 func cleanupMetricsRBAC() {
@@ -379,7 +524,96 @@ func resolveThanosQuerierURL() string {
 	return "https://" + host
 }
 
-func queryThanos(baseURL, token, metricName string) (*thanosResponse, error) {
+func newThanosHTTPClient(serverURL string) (*http.Client, error) {
+	tlsConfig, err := newThanosTLSConfig(serverURL)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsConfig,
+		},
+	}, nil
+}
+
+// newThanosTLSConfig trusts OpenShift monitoring/service and ingress CA bundles
+// and keeps certificate-chain and hostname verification enabled.
+func newThanosTLSConfig(serverURL string) (*tls.Config, error) {
+	rootCAs, err := x509.SystemCertPool()
+	if err != nil || rootCAs == nil {
+		rootCAs = x509.NewCertPool()
+	}
+
+	var loadErrs []string
+	loaded := 0
+	for _, bundle := range []struct {
+		namespace string
+		name      string
+	}{
+		// In-cluster thanos-querier / kube-rbac-proxy serving certs.
+		{monitoringNamespace, "serving-certs-ca-bundle"},
+		// Route hostname certs presented by the OpenShift ingress router.
+		{"openshift-config-managed", "default-ingress-cert"},
+		{monitoringNamespace, "openshift-service-ca.crt"},
+	} {
+		if err := appendConfigMapCABundle(rootCAs, bundle.namespace, bundle.name); err != nil {
+			loadErrs = append(loadErrs, fmt.Sprintf("%s/%s: %v", bundle.namespace, bundle.name, err))
+			continue
+		}
+		loaded++
+	}
+	if loaded == 0 {
+		return nil, fmt.Errorf("failed to load any OpenShift CA bundle for Thanos TLS: %v", loadErrs)
+	}
+	if len(loadErrs) > 0 {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"some OpenShift CA bundles were unavailable (continuing with %d loaded): %v",
+			loaded, loadErrs)
+	}
+
+	parsed, err := url.Parse(serverURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Thanos URL %q: %w", serverURL, err)
+	}
+	serverName := parsed.Hostname()
+	if serverName == "" {
+		return nil, fmt.Errorf("thanos URL %q has no hostname for TLS verification", serverURL)
+	}
+
+	return &tls.Config{
+		RootCAs:    rootCAs,
+		ServerName: serverName,
+		MinVersion: tls.VersionTLS12,
+	}, nil
+}
+
+func appendConfigMapCABundle(pool *x509.CertPool, namespace, name string) error {
+	cm, err := inittools.APIClient.ConfigMaps(namespace).
+		Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+
+	added := false
+	for key, pemData := range cm.Data {
+		if pool.AppendCertsFromPEM([]byte(pemData)) {
+			added = true
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"Loaded CA PEM from ConfigMap %s/%s key %q", namespace, name, key)
+		}
+	}
+	if !added {
+		return fmt.Errorf("ConfigMap %s/%s contained no usable PEM certificates", namespace, name)
+	}
+	return nil
+}
+
+func queryThanos(client *http.Client, baseURL, token, metricName string) (*thanosResponse, error) {
+	if client == nil {
+		return nil, fmt.Errorf("thanos HTTP client is nil")
+	}
+
 	query := url.Values{"query": {metricName}}
 	reqURL := fmt.Sprintf("%s/api/v1/query?%s", baseURL, query.Encode())
 	glog.V(gpuparams.GpuLogLevel).Infof("GET %s", reqURL)
@@ -389,14 +623,6 @@ func queryThanos(baseURL, token, metricName string) (*thanosResponse, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			// Test-only: avoid depending on the openshift-monitoring CA bundle.
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-		},
-	}
 
 	resp, err := client.Do(req)
 	if err != nil {

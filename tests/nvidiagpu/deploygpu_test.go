@@ -1638,15 +1638,14 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			mig.TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig, burn, BurnImageName, WorkerNodeSelector, cleanup)
 		})
 
-		It("Validate DCGM metrics via OpenShift Monitoring", Label("dcgm-monitoring"), func() {
-			if !mig.IsLabelInFilter("dcgm-monitoring") {
-				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'dcgm-monitoring' label not present in ginkgo label filter")
-				Skip("Test skipped: 'dcgm-monitoring' label not present in ginkgo label filter")
-			}
-
+		// Shares nvidia-ci:gpu with the Deploy DTK It so both run under the same
+		// label filter; dcgm-monitoring remains available for standalone selection.
+		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
+			burnTimeSec := mig.ReadBurnTime()
 			startDCGMGPUBurn()
 			defer stopDCGMGPUBurn()
-			dcgm.TestDCGMMetrics(isDCGMGPUBurnRunning)
+			// Polls and prints metrics for the full gpu-burn lifetime.
+			dcgm.TestDCGMMetrics(isDCGMGPUBurnRunning, burnTimeSec)
 		})
 	})
 })
