@@ -35,16 +35,20 @@ runs:
           );
           const title = `Delayed precompiled GPU driver images — ${thursday.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
           const label = 'delayed-precompiled-driver';
+          const marker = '<!-- delayed-precompiled-driver-aggregate -->';
           const issues = await github.paginate(github.rest.issues.listForRepo, {
             owner: context.repo.owner,
             repo: context.repo.repo,
-            state: 'open',
+            state: 'all',
             labels: label,
             per_page: 100,
           });
+          const aggregateIssues = issues.filter(
+            issue => !issue.pull_request && issue.body?.includes(marker)
+          );
 
           if (report.delayed.length === 0) {
-            for (const issue of issues) {
+            for (const issue of aggregateIssues.filter(issue => issue.state === 'open')) {
               await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -62,14 +66,16 @@ runs:
               `RHEL ${item.rhel_version}`,
             ].join(' '))
             .join('\n');
-          const issue = issues.find(issue => issue.title === title);
+          const fullBody = `${marker}\n${body}`;
+          const issue = aggregateIssues.find(issue => issue.title === title);
 
           if (issue) {
             await github.rest.issues.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: issue.number,
-              body,
+              body: fullBody,
+              state: 'open',
             });
             return;
           }
@@ -78,6 +84,6 @@ runs:
             owner: context.repo.owner,
             repo: context.repo.repo,
             title,
-            body,
+            body: fullBody,
             labels: [label],
           });
