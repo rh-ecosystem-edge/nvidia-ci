@@ -300,23 +300,67 @@ class TestOpenShift(unittest.TestCase):
 
     @patch('gpu_operator_versions.openshift.Settings')
     @patch('gpu_operator_versions.openshift.requests.get')
-    def test_fetch_ocp_versions_invalid_semver(self, mock_get, mock_settings):
-        """Test behavior when API returns an invalid version."""
-        # Mock settings
+    def test_fetch_ocp_versions_skips_pre_rc_milestones(self, mock_get, mock_settings):
+        """Test that fc/ec pre-RC milestones are silently filtered out."""
         mock_settings.allowed_ocp_versions = ""
         mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
         mock_settings.request_timeout_sec = 30
 
-        # Mock API response with invalid semver
         mock_response = MagicMock()
         mock_response.json.return_value = {
-            '4-stable': ['4.10.1', 'not-a-semver', '4.11.0'],
+            '4-stable': [
+                '4.11.0-fc.3', '4.11.0-ec.2', '4.11.0',
+                '4.12.1', '4.12.0-fc.1'],
+            '5-stable': ['5.0.0-ec.1', '5.0.0']}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        result = fetch_ocp_versions(mock_settings)
+
+        # Only GA versions should appear; fc/ec versions are filtered out
+        expected = {
+            '4.11': '4.11.0',
+            '4.12': '4.12.1',
+            '5.0': '5.0.0',
+        }
+        self.assertEqual(result, expected)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_malformed_pre_rc_raises(self, mock_get, mock_settings):
+        """Test that a malformed version ending in -fc.N is not silently filtered."""
+        mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.10.0-xyz-fc.1'],
             '5-stable': []}
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        # Call the function - it should skip the invalid version
-        with self.assertRaises(ValueError):
+        from packaging.version import InvalidVersion
+        with self.assertRaises(InvalidVersion):
+            fetch_ocp_versions(mock_settings)
+
+    @patch('gpu_operator_versions.openshift.Settings')
+    @patch('gpu_operator_versions.openshift.requests.get')
+    def test_fetch_ocp_versions_unknown_prerelease_raises(self, mock_get, mock_settings):
+        """Test that unknown non-PEP 440 pre-release formats still raise InvalidVersion."""
+        mock_settings.allowed_ocp_versions = ""
+        mock_settings.allowed_ocp_specifiers = SpecifierSet("", prereleases=True)
+        mock_settings.request_timeout_sec = 30
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            '4-stable': ['4.10.1', '4.10.0-xyz.1'],
+            '5-stable': []}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        from packaging.version import InvalidVersion
+        with self.assertRaises(InvalidVersion):
             fetch_ocp_versions(mock_settings)
 
 

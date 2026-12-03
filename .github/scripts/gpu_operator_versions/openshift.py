@@ -1,8 +1,18 @@
 #!/usr/bin/env python
 
+import re
+
 import requests
 
 from packaging.version import Version
+
+# Pre-RC milestones (fc = feature candidate, ec = engineering candidate) are
+# internal development milestones we don't test. They use a non-PEP 440 suffix
+# that packaging.version.Version cannot parse.  Filter them out before parsing.
+# If testing these milestones becomes necessary in the future, consider using
+# the ``semantic_version`` (python-semanticversion) library, which handles
+# arbitrary semver pre-release tags.
+_PRE_RC_VERSION_RE = re.compile(r'\d+\.\d+\.\d+-(?:fc|ec)\.\d+$')
 
 from gpu_operator_versions.settings import Settings
 from common.utils import logger
@@ -34,6 +44,7 @@ def fetch_ocp_versions(settings: Settings) -> dict[str, str]:
         version
         for stream in OPENSHIFT_STREAMS
         for version in release_streams[stream]
+        if not _PRE_RC_VERSION_RE.fullmatch(version)
     ]
     logger.debug(f'Received OpenShift versions: {accepted_versions}')
 
