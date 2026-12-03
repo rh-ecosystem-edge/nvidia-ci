@@ -181,11 +181,11 @@ def test_archive_filtering() -> bool:
 def parse_arguments() -> Tuple[str, Optional[str]]:
     """Parse command line arguments and return PR number and repository identifier."""
     if len(sys.argv) < 2:
-        print("Usage: python test_server.py <pr_number> [repository]")
+        print("Usage: python manual_server_check.py <pr_number> [repository]")
         print("\nExamples:")
-        print("  python test_server.py 123                    # Uses default repo if only one configured")
-        print("  python test_server.py 123 nvidia-ci          # Just repo name (if unambiguous)")
-        print("  python test_server.py 123 rh-ecosystem-edge/nvidia-ci  # Full name")
+        print("  python manual_server_check.py 123                    # Uses default repo if only one configured")
+        print("  python manual_server_check.py 123 nvidia-ci          # Just repo name (if unambiguous)")
+        print("  python manual_server_check.py 123 rh-ecosystem-edge/nvidia-ci  # Full name")
         sys.exit(1)
 
     pr_number = sys.argv[1]

@@ -2,6 +2,9 @@
 export GO111MODULE=on
 GO_PACKAGES=$(shell go list ./... | grep -v vendor)
 .PHONY: lint \
+        python-lint \
+        python-unit-test \
+        python-validation \
         deps-update \
         vet \
         verify
@@ -29,6 +32,13 @@ lint: ## Run golangci-lint
 verify: lint vet ## Verify code quality
 	@echo "All quality checks passed"
 
+python-lint: ## Run Python lint checks
+	scripts/python-validation.sh lint
+
+python-unit-test: ## Run Python unit tests
+	scripts/python-validation.sh unit-test
+
+python-validation: python-lint python-unit-test ## Run all Python validation
 deps-update: ## Update dependencies (go mod tidy and vendor)
 	go mod tidy && \
 	go mod vendor
