@@ -1,7 +1,9 @@
 [tool.ruff]
 extend-exclude = [
+  ".venv",
+  "_worktrees",
   "mcp/prow-analyzer/venv",
-  "**/__pycache__",
+  "vendor",
 ]
 
 [tool.ruff.lint]
@@ -15,8 +17,13 @@ pythonpath = [
   "mcp/prow-analyzer",
   "scripts/nno",
 ]
-testpaths = [
-  ".github/scripts",
-  "mcp/prow-analyzer",
-  "scripts",
+testpaths = ["."]
+norecursedirs = [
+  ".git",
+  ".venv",
+  "__pycache__",
+  "_scratch",
+  "_worktrees",
+  "vendor",
+  "venv",
 ]
