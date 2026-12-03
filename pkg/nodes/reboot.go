@@ -20,9 +20,10 @@ const (
 )
 
 // RebootNode triggers a reboot of the specified node by creating a privileged
-// pod that runs nsenter to execute "systemctl reboot" on the host. The pod is
-// cleaned up after the reboot command is issued. The caller is responsible for
-// waiting until the reboot completes (see WaitForNodeReboot).
+// pod that runs "chroot /host systemctl reboot" (the same approach as
+// "oc debug node/"). The pod is cleaned up after the reboot command is
+// issued. The caller is responsible for waiting until the reboot completes
+// (see WaitForNodeReboot).
 func RebootNode(apiClient *clients.Settings, nodeName string) error {
 	glog.V(100).Infof("Triggering reboot on node %s", nodeName)
 
@@ -36,18 +37,32 @@ func RebootNode(apiClient *clients.Settings, nodeName string) error {
 		},
 		Spec: corev1.PodSpec{
 			HostPID:       true,
+			HostNetwork:   true,
 			NodeName:      nodeName,
 			RestartPolicy: corev1.RestartPolicyNever,
+			Volumes: []corev1.Volume{
+				{
+					Name: "host-root",
+					VolumeSource: corev1.VolumeSource{
+						HostPath: &corev1.HostPathVolumeSource{
+							Path: "/",
+						},
+					},
+				},
+			},
 			Containers: []corev1.Container{
 				{
-					Name:  "reboot",
-					Image: rebootPodImage,
-					Command: []string{
-						"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
-						"sh", "-c", "systemctl reboot",
-					},
+					Name:    "reboot",
+					Image:   rebootPodImage,
+					Command: []string{"chroot", "/host", "systemctl", "reboot"},
 					SecurityContext: &corev1.SecurityContext{
 						Privileged: &isTrue,
+					},
+					VolumeMounts: []corev1.VolumeMount{
+						{
+							Name:      "host-root",
+							MountPath: "/host",
+						},
 					},
 				},
 			},
