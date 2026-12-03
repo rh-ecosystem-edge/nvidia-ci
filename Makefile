@@ -38,7 +38,8 @@ python-lint: ## Run Python lint checks
 python-unit-test: ## Run Python unit tests
 	scripts/python-validation.sh unit-test
 
-python-validation: python-lint python-unit-test ## Run all Python validation
+python-validation: ## Run all Python validation
+	scripts/python-validation.sh all
 deps-update: ## Update dependencies (go mod tidy and vendor)
 	go mod tidy && \
 	go mod vendor
