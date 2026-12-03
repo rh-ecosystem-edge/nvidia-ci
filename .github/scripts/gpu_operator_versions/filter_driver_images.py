@@ -55,26 +55,29 @@ def project_ocp_versions(
     for minor in sorted(active_minors):
         raw_patch = raw_ocp_versions[minor]
         tracked_patch = old_ocp_versions.get(minor)
-        selected: str | None = None
-        raw_result: dict[str, Any] | None = None
+        raw_result = checker(
+            release_payload(raw_patch, architecture), architecture, auth_file
+        )
 
+        if raw_result["available"]:
+            effective[minor] = raw_patch
+            continue
+
+        selected: str | None = None
         for patch in candidate_patches(
             raw_patch,
             tracked_patch,
             accepted_patches.get(minor, []),
         ):
-            result = checker(release_payload(patch, architecture), architecture, auth_file)
             if patch == raw_patch:
-                raw_result = result
+                continue
+            result = checker(release_payload(patch, architecture), architecture, auth_file)
             if result["available"]:
                 selected = patch
                 break
 
         if selected is not None:
             effective[minor] = selected
-
-        if raw_result is None:
-            raise ValueError(f"did not check raw OCP patch {raw_patch} for {minor}")
 
         if not raw_result["available"]:
             delayed.append({
