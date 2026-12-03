@@ -1,5 +1,6 @@
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gpu_operator_versions import driver_images
@@ -61,6 +62,21 @@ class DriverImageTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "registry authentication failed"):
                 driver_images.find_gpu_drivers("repo", "auth", "kernel", "amd64")
+
+    def test_command_error_does_not_expose_arguments(self):
+        result = SimpleNamespace(returncode=1, stderr="lookup failed")
+        with patch.object(
+            driver_images,
+            "subprocess",
+        ) as subprocess_module:
+            subprocess_module.run.return_value = result
+            with self.assertRaises(RuntimeError) as context:
+                driver_images._run(["skopeo", "--password", "secret-value"])
+
+        message = str(context.exception)
+        self.assertIn("command skopeo failed", message)
+        self.assertNotIn("--password", message)
+        self.assertNotIn("secret-value", message)
 
     def test_invalid_tag_json_fails(self):
         with patch.object(driver_images, "_run", return_value="{invalid"):

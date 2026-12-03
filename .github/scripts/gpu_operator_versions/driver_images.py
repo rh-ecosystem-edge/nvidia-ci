@@ -33,7 +33,7 @@ def _run(command: list[str]) -> str:
     )
     if result.returncode:
         raise RuntimeError(
-            f"command failed with exit code {result.returncode}: {' '.join(command)}\n"
+            f"command {command[0]} failed with exit code {result.returncode}\n"
             f"stderr: {result.stderr.strip() or '<empty>'}"
         )
     return result.stdout
