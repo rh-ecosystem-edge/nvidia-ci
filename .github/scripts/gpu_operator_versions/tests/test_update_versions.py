@@ -14,8 +14,9 @@ from packaging.specifiers import InvalidSpecifier
 from gpu_operator_versions.settings import build_explicit_support_policies, build_support_policies
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
-    get_ocp_support_config,
     collect_config_warnings,
+    get_ocp_support_config,
+    load_effective_ocp_versions,
     create_tests_commands,
     create_tests_matrix,
     filter_new_gpu_versions_by_catalog,
@@ -58,6 +59,28 @@ base_versions = {
 default_support_matrix = {
     "openshift_support": {}
 }
+
+
+class TestLoadEffectiveOcpVersions(unittest.TestCase):
+    def test_loads_effective_map(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "effective.json"
+            path.write_text(json.dumps({"4.22": "4.22.22"}))
+            self.assertEqual(load_effective_ocp_versions(str(path)), {"4.22": "4.22.22"})
+
+    def test_rejects_non_object_map(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "effective.json"
+            path.write_text(json.dumps([]))
+            with self.assertRaisesRegex(ValueError, "must be an object"):
+                load_effective_ocp_versions(str(path))
+
+    def test_rejects_non_string_patch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "effective.json"
+            path.write_text(json.dumps({"4.22": 22}))
+            with self.assertRaisesRegex(ValueError, "map minor strings to patch strings"):
+                load_effective_ocp_versions(str(path))
 
 
 class TestCalculateDiffs(unittest.TestCase):
