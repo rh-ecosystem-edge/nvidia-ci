@@ -50,9 +50,10 @@ install_runtime_requirements() {
   while IFS= read -r requirements; do
     args+=( -r "$requirements" )
   done < <(
-    find "$ROOT/.github/scripts" "$ROOT/mcp/prow-analyzer" \
-      -type f -name requirements.txt \
-      -not -path '*/venv/*' | sort
+    find "$ROOT" \
+      \( -name .git -o -name .venv -o -name venv -o -name __pycache__ \
+         -o -name vendor -o -name _worktrees \) -prune -o \
+      -type f -name requirements.txt -print | sort
   )
 
   if (( ${#args[@]} )); then
@@ -64,7 +65,7 @@ run_lint() {
   install_tools
   (
     cd "$ROOT"
-    "$VENV_DIR/bin/python" -m ruff check .github/scripts mcp/prow-analyzer scripts
+    "$VENV_DIR/bin/python" -m ruff check .
   )
 }
 
