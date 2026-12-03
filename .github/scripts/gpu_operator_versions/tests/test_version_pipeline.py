@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from gpu_operator_versions.create_test_commands import build_version_update
 from gpu_operator_versions.filter_driver_images import (
     NO_MATCHING_DRIVER_TAGS,
+    build_driver_alerts,
     candidate_patches,
     project_ocp_versions,
 )
@@ -172,6 +173,35 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "registry authentication failed"):
             project_ocp_versions(value, ["4.22"], "amd64", Path("auth"), failing_checker)
 
+    def test_driver_alerts_are_structured_for_issue_step(self):
+        value = state(raw_ocp={"4.22": "4.22.23"}, old_ocp={"4.22": "4.22.22"})
+        results = {("4.22", "4.22.23"): availability(False)}
+        alerts = build_driver_alerts(
+            value, ["4.22"], {"4.22": "4.22.22"}, results, "amd64", "now"
+        )
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0], {
+            "action": "open",
+            "ocp_patch": "4.22.23",
+            "architecture": "amd64",
+            "selected_patch": "4.22.22",
+            "kernel_version": "kernel",
+            "rhel_version": "9.4",
+            "gpu_repository": "nvidia/gpu-driver-rhel9",
+            "driver_versions": [],
+            "checked_at": "now",
+        })
+
+    def test_driver_alerts_close_resolved_raw_patch(self):
+        value = state(raw_ocp={"4.22": "4.22.23"}, old_ocp={"4.22": "4.22.22"})
+        results = {("4.22", "4.22.23"): availability(True)}
+        alerts = build_driver_alerts(
+            value, ["4.22"], {"4.22": "4.22.23"}, results, "amd64", "now"
+        )
+        self.assertEqual(alerts[0]["action"], "close")
+        self.assertEqual(alerts[0]["selected_patch"], "4.22.23")
+        self.assertEqual(alerts[0]["driver_versions"], ["550"])
+
 
 class StandardRuleTests(unittest.TestCase):
     def test_ocp_diff_tests_latest_two_gpu_channels(self):
@@ -179,7 +209,7 @@ class StandardRuleTests(unittest.TestCase):
             raw_ocp={"4.22": "4.22.23"},
             old_ocp={"4.22": "4.22.22"},
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings())
+        diffs, final, tests, _commands, _, _ = build_version_update(value, settings())
         self.assertEqual(diffs, {"ocp": {"4.22": "4.22.23"}})
         self.assertEqual(
             {(item[0], item[1]) for item in tests},
@@ -191,7 +221,7 @@ class StandardRuleTests(unittest.TestCase):
         value = state(
             gpu_versions={"26.3": "26.3.0", "26.7": "26.7.1"},
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings())
+        diffs, _final, tests, _commands, _, _ = build_version_update(value, settings())
         self.assertEqual(diffs, {"gpu-operator": {"26.7": "26.7.1"}})
         self.assertEqual(
             {(item[0], item[1]) for item in tests},
@@ -200,7 +230,7 @@ class StandardRuleTests(unittest.TestCase):
 
     def test_development_bundle_uses_newest_and_oldest_active_ocp(self):
         value = state(gpu_main="new-sha")
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings())
+        diffs, _final, tests, _commands, _, _ = build_version_update(value, settings())
         self.assertEqual(diffs, {"gpu-main-latest": "new-sha"})
         self.assertEqual(
             {(item[0], item[1]) for item in tests},
@@ -214,7 +244,7 @@ class StandardRuleTests(unittest.TestCase):
             gpu_versions={"26.3": "26.3.0", "26.7": "26.7.1"},
             gpu_main="new-sha",
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings())
+        _diffs, _final, tests, _commands, _, _ = build_version_update(value, settings())
         self.assertEqual(
             {(item[0], item[1]) for item in tests},
             {
@@ -244,7 +274,7 @@ class SignedEffectiveMapTests(unittest.TestCase):
             gpu_versions={"26.3": "26.3.0", "26.7": "26.7.1"},
             effective={"4.22": "4.22.22"},
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings("-signed"))
+        diffs, final, tests, _commands, _, _ = build_version_update(value, settings("-signed"))
         self.assertEqual(diffs, {"gpu-operator": {"26.7": "26.7.1"}})
         self.assertEqual(
             {(item[0], item[1]) for item in tests}, {("4.22", "26.7")}
@@ -260,7 +290,7 @@ class SignedEffectiveMapTests(unittest.TestCase):
             gpu_main="new-sha",
             effective={"4.22": "4.22.22"},
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings("-signed"))
+        diffs, final, tests, _commands, _, _ = build_version_update(value, settings("-signed"))
         self.assertEqual(
             diffs,
             {"gpu-main-latest": "new-sha", "gpu-operator": {"26.7": "26.7.1"}},
@@ -279,7 +309,7 @@ class SignedEffectiveMapTests(unittest.TestCase):
             gpu_main="new-sha",
             effective={"4.22": "4.22.23"},
         )
-        diffs, final, tests, commands, _, _ = build_version_update(value, settings("-signed"))
+        diffs, _final, tests, _commands, _, _ = build_version_update(value, settings("-signed"))
         self.assertEqual(
             diffs,
             {

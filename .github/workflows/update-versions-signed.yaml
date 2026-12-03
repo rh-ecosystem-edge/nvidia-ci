@@ -34,7 +34,6 @@ jobs:
     with:
       ref: ${{ needs.detect-versions.outputs.source_commit }}
       architecture: amd64
-      github-repo: rh-ecosystem-edge/nvidia-ci
       version-file: .github/scripts/gpu_operator_versions/signed_versions.json
       settings-file: .github/scripts/gpu_operator_versions/signed_settings.json
       tests-file: .github/scripts/generated-files/signed_tests_to_trigger.txt

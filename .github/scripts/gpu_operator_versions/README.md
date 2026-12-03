@@ -104,8 +104,9 @@ For each signed-active OCP minor, the projection step:
 - Selects the newest patch with an available driver.
 - Omits the minor from the effective map if no candidate has a driver.
 - Records ignored raw patches and their reasons in the state artifact.
-- Opens or updates a `missing-precompiled-driver` issue for an ignored newest raw
-  patch and closes it when that patch becomes available.
+- Writes structured alert records for an ignored newest raw patch.
+- A reusable GitHub Actions step creates or updates a `missing-precompiled-driver`
+  issue and closes it when that patch becomes available.
 
 A successful lookup with no tags means the patch is not eligible. Registry
 authentication, tool, OCP metadata, DTK metadata, or parsing failures fail the
@@ -186,8 +187,7 @@ The workflow supports several environment variables:
 - `VERSION_STATE_PATH` - Version-state artifact path (Defaults to `version_state.json`)
 - `GPU_PREFLIGHT_ARCHITECTURE` - Architecture for signed driver checks (Defaults to `amd64`)
 - `REGISTRY_AUTH_FILE` - Red Hat registry Docker config used by `oc` and `skopeo`
-- `GITHUB_TOKEN` - GitHub token used for missing-driver issue alerts
-- `GPU_PREFLIGHT_GITHUB_REPO` - Repository for missing-driver issue alerts
+- `DRIVER_ALERTS_PATH` - Structured driver-alert output path (Defaults to `driver_alerts.json`)
 
 ### Running Tests
 

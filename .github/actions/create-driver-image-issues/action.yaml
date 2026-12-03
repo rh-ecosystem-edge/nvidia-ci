@@ -1,0 +1,135 @@
+name: 'Create or update missing-driver issues'
+description: 'Creates, comments on, or closes precompiled-driver availability issues from structured discovery output.'
+inputs:
+  alerts-file:
+    description: 'JSON file containing driver-image alert records'
+    required: true
+  github-token:
+    description: 'GitHub token used to manage issues'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Synchronize missing-driver issues
+      uses: actions/github-script@v8
+      env:
+        ALERTS_FILE: ${{ inputs.alerts-file }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+
+          const alertsFile = process.env.ALERTS_FILE;
+          const alerts = JSON.parse(fs.readFileSync(alertsFile, 'utf8'));
+          if (!Array.isArray(alerts)) {
+            throw new Error(`Driver alert file must contain a JSON array: ${alertsFile}`);
+          }
+
+          const label = 'missing-precompiled-driver';
+          try {
+            await github.rest.issues.getLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: label
+            });
+          } catch (error) {
+            if (error.status !== 404) {
+              throw error;
+            }
+            await github.rest.issues.createLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: label,
+              description: 'A required precompiled GPU driver image is missing',
+              color: 'D93F0B'
+            });
+          }
+
+          const { data: openIssues } = await github.rest.issues.listForRepo({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            state: 'open',
+            labels: label,
+            per_page: 100
+          });
+
+          for (const alert of alerts) {
+            const action = alert.action;
+            if (!['open', 'close'].includes(action)) {
+              throw new Error(`Unsupported driver alert action: ${action}`);
+            }
+            for (const field of ['ocp_patch', 'architecture', 'kernel_version', 'gpu_repository']) {
+              if (!alert[field]) {
+                throw new Error(`Driver alert is missing required field: ${field}`);
+              }
+            }
+
+            const title = `Missing precompiled GPU driver for signed tests: OCP ${alert.ocp_patch} (${alert.architecture})`;
+            const existing = openIssues.find(issue => issue.title === title);
+            const selectedPatch = alert.selected_patch || 'none';
+
+            if (action === 'open') {
+              const body = [
+                'The signed-driver workflow ignored this raw OCP patch because no matching precompiled GPU driver image was found.',
+                '',
+                `- **Raw OCP patch:** \`${alert.ocp_patch}\``,
+                `- **Effective OCP patch:** \`${selectedPatch}\``,
+                `- **Architecture:** \`${alert.architecture}\``,
+                `- **Kernel:** \`${alert.kernel_version}\``,
+                `- **Driver repository:** \`registry.redhat.io/${alert.gpu_repository}\``,
+                `- **Checked at:** \`${alert.checked_at || 'unknown'}\``,
+                '',
+                'The workflow will reconsider this patch on the next run.'
+              ].join('\n');
+
+              if (existing) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body
+                });
+                core.info(`Updated missing-driver issue #${existing.number}`);
+              } else {
+                const { data: issue } = await github.rest.issues.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title,
+                  body,
+                  labels: [label]
+                });
+                core.info(`Created missing-driver issue #${issue.number}`);
+              }
+              continue;
+            }
+
+            if (!existing) {
+              core.info(`No open missing-driver issue for ${title}`);
+              continue;
+            }
+
+            const body = [
+              'A matching precompiled GPU driver image is now available.',
+              '',
+              `- **OCP patch:** \`${alert.ocp_patch}\``,
+              `- **Architecture:** \`${alert.architecture}\``,
+              `- **Driver versions:** \`${(alert.driver_versions || []).join(', ')}\``,
+              `- **Resolved at:** \`${alert.checked_at || 'unknown'}\``,
+              ''
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: existing.number,
+              body
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: existing.number,
+              state: 'closed'
+            });
+            core.info(`Closed missing-driver issue #${existing.number}`);
+          }

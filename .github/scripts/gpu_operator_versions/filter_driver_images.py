@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import os
-
-from packaging.version import Version
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 from common.utils import logger
-from gpu_operator_versions.driver_alerts import alert_driver_found, alert_ignored_driver
-from gpu_operator_versions.driver_images import check_driver_availability, release_payload
+from packaging.version import Version
+
+from gpu_operator_versions.driver_images import (
+    check_driver_availability,
+    release_payload,
+)
 from gpu_operator_versions.settings import Settings, build_support_policies
 from gpu_operator_versions.update_versions import get_active_ocp_versions
 from gpu_operator_versions.version_pipeline import (
@@ -53,7 +56,7 @@ def project_ocp_versions(
     effective: dict[str, str] = {}
     ignored: list[IgnoredOcpPatch] = []
     results: dict[tuple[str, str], dict] = {}
-    checked_at = datetime.now(timezone.utc).isoformat()
+    checked_at = datetime.now(UTC).isoformat()
 
     for minor in active_minors:
         raw_patch = state.raw_ocp_versions[minor]
@@ -87,18 +90,45 @@ def project_ocp_versions(
     return effective, ignored, results
 
 
+def build_driver_alerts(
+    state: VersionState,
+    active_minors: list[str],
+    effective: dict[str, str],
+    results: dict[tuple[str, str], dict],
+    architecture: str,
+    checked_at: str,
+) -> list[dict]:
+    """Build structured alert records for the reusable GitHub issue step."""
+    alerts: list[dict] = []
+    for minor in sorted(active_minors):
+        raw_patch = state.raw_ocp_versions[minor]
+        result = results[(minor, raw_patch)]
+        selected_patch = effective.get(minor)
+        alerts.append({
+            'action': 'close' if selected_patch == raw_patch else 'open',
+            'ocp_patch': raw_patch,
+            'architecture': architecture,
+            'selected_patch': selected_patch,
+            'kernel_version': result['kernel_version'],
+            'rhel_version': result['rhel_version'],
+            'gpu_repository': result['gpu_repository'],
+            'driver_versions': result['driver_versions'],
+            'checked_at': checked_at,
+        })
+    return alerts
+
+
 def main() -> None:
     state_path = Path(os.environ.get("VERSION_STATE_PATH", "version_state.json"))
+    alerts_path = Path(os.environ.get("DRIVER_ALERTS_PATH", "driver_alerts.json"))
     architecture = os.environ.get("GPU_PREFLIGHT_ARCHITECTURE", "amd64")
-    required_environment = ("REGISTRY_AUTH_FILE", "GITHUB_TOKEN", "GPU_PREFLIGHT_GITHUB_REPO")
+    required_environment = ("REGISTRY_AUTH_FILE",)
     missing_environment = [name for name in required_environment if not os.environ.get(name)]
     if missing_environment:
         raise ValueError(f"filter_driver_images requires environment: {', '.join(missing_environment)}")
 
     settings = Settings()
     auth_file = Path(os.environ["REGISTRY_AUTH_FILE"])
-    github_token = os.environ["GITHUB_TOKEN"]
-    github_repository = os.environ["GPU_PREFLIGHT_GITHUB_REPO"]
 
     state = load_state(state_path)
     policies = build_support_policies(
@@ -108,21 +138,13 @@ def main() -> None:
     effective, ignored, results = project_ocp_versions(
         state, active_minors, architecture, auth_file
     )
-
-    for minor in active_minors:
-        raw_patch = state.raw_ocp_versions[minor]
-        result = results[(minor, raw_patch)]
-        selected_patch = effective.get(minor)
-        if selected_patch == raw_patch:
-            alert_driver_found(
-                github_token, github_repository, raw_patch, architecture, result,
-                datetime.now(timezone.utc).isoformat(),
-            )
-        else:
-            alert_ignored_driver(
-                github_token, github_repository, raw_patch, architecture,
-                result, selected_patch, datetime.now(timezone.utc).isoformat(),
-            )
+    checked_at = datetime.now(UTC).isoformat()
+    alerts = build_driver_alerts(
+        state, active_minors, effective, results, architecture, checked_at
+    )
+    with alerts_path.open('w', encoding='utf-8') as stream:
+        json.dump(alerts, stream, indent=2)
+        stream.write('\n')
 
     state.effective_ocp_versions = effective
     state.ignored_ocp_patches = ignored

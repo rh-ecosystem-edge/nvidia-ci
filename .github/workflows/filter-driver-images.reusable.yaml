@@ -12,11 +12,6 @@ on:
         required: false
         default: 'amd64'
         type: string
-      github-repo:
-        description: 'GitHub repository for missing-driver issue alerts'
-        required: false
-        default: 'rh-ecosystem-edge/nvidia-ci'
-        type: string
       version-file:
         description: 'Signed version matrix used to determine tracked OCP patches'
         required: true
@@ -87,13 +82,19 @@ jobs:
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
           GPU_PREFLIGHT_ARCHITECTURE: ${{ inputs.architecture }}
           REGISTRY_AUTH_FILE: ${{ runner.temp }}/config.json
-          GITHUB_TOKEN: ${{ secrets.github_token }}
-          GPU_PREFLIGHT_GITHUB_REPO: ${{ inputs.github-repo }}
+          DRIVER_ALERTS_PATH: driver_alerts.json
+      - name: Create or update missing-driver issues
+        uses: ./.github/actions/create-driver-image-issues
+        with:
+          alerts-file: driver_alerts.json
+          github-token: ${{ secrets.github_token }}
       - name: Upload effective version state
         uses: actions/upload-artifact@v4
         with:
           name: effective-version-state
-          path: version_state.json
+          path: |
+            version_state.json
+            driver_alerts.json
           retention-days: 1
       - name: Notify on failure
         if: failure()
