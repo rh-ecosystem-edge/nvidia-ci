@@ -87,16 +87,9 @@ Both variants test the latest two GPU Operator channels. Historical channels are
 
 Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
 
-Before updating the signed matrix, the signed workflow checks each active OpenShift patch for a matching precompiled GPU driver image:
+Before updating the signed matrix, the signed workflow checks each active OpenShift minor for a matching precompiled GPU driver image. A successful lookup with no matching tags means the patch is not available. If the newest patch is unavailable, the workflow selects the newest available older patch and records the newest patch as delayed.
 
-- The OpenShift release payload provides the Driver Toolkit image.
-- Driver Toolkit labels provide the kernel and RHEL version.
-- The matching Red Hat registry driver repository is checked for a compatible tag.
-- A successful registry lookup with no matching tags is an ordinary “not available” result.
-- Registry authentication, tool, OpenShift metadata, Driver Toolkit metadata, and parsing failures fail the workflow.
-- If the newest patch is unavailable, the workflow selects the newest available older patch and records the newest patch as delayed.
-- A week-scoped aggregate GitHub issue tracks delayed raw patches. It is updated when that week’s delayed set changes; all open delayed-driver issues are closed when every newest patch has a matching image.
-- Expected delay notifications are separate from the workflow-failure notification.
+A week-scoped aggregate GitHub issue tracks the current delayed set. All open delayed-driver issues are closed when no newest patch is delayed. Expected delay notifications remain separate from workflow-failure notifications.
 
 Automatic update PRs carry a GPU Operator verification label:
 
