@@ -63,6 +63,26 @@ class FilterDriverImagesTests(unittest.TestCase):
         self.assertEqual(effective, {"4.22": "4.22.23"})
         self.assertEqual(delayed, [])
 
+    def test_checks_raw_patch_before_fallback_selection(self):
+        effective, delayed = project_ocp_versions(
+            {"4.22": "4.22.20"},
+            {"4.22": ["4.22.23", "4.22.20", "4.22.21"]},
+            {"4.22": "4.22.21"},
+            ["4.22"],
+            "amd64",
+            Path("auth"),
+            self.checker({
+                "4.22.20": False,
+                "4.22.23": True,
+                "4.22.21": True,
+            }),
+        )
+
+        self.assertEqual(effective, {"4.22": "4.22.23"})
+        self.assertEqual(len(delayed), 1)
+        self.assertEqual(delayed[0]["raw_ocp_patch"], "4.22.20")
+        self.assertEqual(delayed[0]["effective_ocp_patch"], "4.22.23")
+
     def test_lookup_error_fails_projection(self):
         def failing_checker(payload, architecture, auth_file):
             raise RuntimeError("Driver Toolkit metadata lookup failed")
