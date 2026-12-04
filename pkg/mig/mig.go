@@ -62,8 +62,12 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 	var useMigIndex int      // will be set to random value after migCapabilities is populated
 	var migCapabilities []MIGProfileInfo
 
+	By("Load supported mig.config profiles from mig-parted ConfigMap")
+	_, err := ReadSupportedMigProfiles(workerNodeSelector)
+	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
+
 	By("Check mig.capability on GPU nodes")
-	err := wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -232,8 +236,12 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	var useMigIndex int // will be set to random value after migCapabilities is populated
 	var migCapabilities []MIGProfileInfo
 
+	By("Load supported mig.config profiles from mig-parted ConfigMap")
+	_, err := ReadSupportedMigProfiles(workerNodeSelector)
+	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
+
 	By("Check mig.capability on GPU nodes")
-	err := wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -1600,6 +1608,13 @@ func SetMIGLabelsOnNodes(migCapabilities []MIGProfileInfo, useMigIndex int, work
 		MigProfile = migStrategy
 		migStrategy = MIGStrategyMixed
 		useMigProfile = MIGStrategyMixed
+	}
+
+	// Skip when the chosen nvidia.com/mig.config value is absent from the mig-parted ConfigMap
+	// (e.g. all-balanced for mixed-mig, or all-<profile> for single-mig).
+	if !IsMigProfileSupported(MigProfile) {
+		Skip(fmt.Sprintf("mig.config profile %q is not supported by the active mig-parted ConfigMap (supported: %v)",
+			MigProfile, SupportedMigProfiles))
 	}
 
 	// use first mig profile from the list, unless specified otherwise
