@@ -1642,10 +1642,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 		// label filter; dcgm-monitoring remains available for standalone selection.
 		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
 			burnTimeSec := mig.ReadBurnTime()
-			startDCGMGPUBurn()
 			defer stopDCGMGPUBurn()
+			startDCGMGPUBurn()
 			// Polls and prints metrics for the full gpu-burn lifetime.
-			dcgm.TestDCGMMetrics(isDCGMGPUBurnRunning, burnTimeSec)
+			dcgm.TestDCGMMetrics(dcgmGPUBurnWorkloadStatus, burnTimeSec)
 		})
 	})
 })
@@ -1709,18 +1709,41 @@ func startDCGMGPUBurn() {
 
 	err = gpuPodPulled.WaitUntilRunningOrSucceeded(nvidiagpu.BurnPodRunningTimeout)
 	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod did not reach Running/Succeeded: %v", err)
-	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod %s is Running/Succeeded", gpuPodName)
+
+	// DCGM monitoring needs concurrent load; an already-completed pod is not usable.
+	gpuPodPulled, err = pod.Pull(inittools.APIClient, gpuPodName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error re-pulling gpu-burn pod after start: %v", err)
+	Expect(gpuPodPulled.Object).ToNot(BeNil(), "gpu-burn pod object is nil after start")
+	Expect(gpuPodPulled.Object.Status.Phase).To(Equal(corev1.PodRunning),
+		"gpu-burn pod %s is %s after start; need Running for concurrent DCGM load (not already completed)",
+		gpuPodName, gpuPodPulled.Object.Status.Phase)
+	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod %s is Running", gpuPodName)
 }
 
-// isDCGMGPUBurnRunning reports whether the DCGM gpu-burn pod is still in Running phase.
-func isDCGMGPUBurnRunning() bool {
+// dcgmGPUBurnWorkloadStatus reports gpu-burn pod state for DCGM metrics polling.
+// Lookup failures and Failed are returned distinctly from normal Succeeded completion.
+func dcgmGPUBurnWorkloadStatus() (dcgm.WorkloadStatus, error) {
 	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
 	if err != nil || existing == nil || existing.Object == nil {
-		return false
+		if err != nil {
+			return 0, fmt.Errorf("gpu-burn pod lookup failed: %w", err)
+		}
+		return 0, fmt.Errorf("gpu-burn pod %q not found in namespace %q", burn.PodName, burn.Namespace)
 	}
 	phase := existing.Object.Status.Phase
 	glog.V(gpuparams.Gpu100LogLevel).Infof("gpu-burn pod phase=%s", phase)
-	return phase == corev1.PodRunning
+	switch phase {
+	case corev1.PodRunning:
+		return dcgm.WorkloadRunning, nil
+	case corev1.PodSucceeded:
+		return dcgm.WorkloadCompleted, nil
+	case corev1.PodFailed:
+		return dcgm.WorkloadFailed, nil
+	case corev1.PodPending, corev1.PodUnknown:
+		return 0, fmt.Errorf("gpu-burn pod %q in unexpected phase %s", existing.Definition.Name, phase)
+	default:
+		return 0, fmt.Errorf("gpu-burn pod %q in unexpected phase %s", existing.Definition.Name, phase)
+	}
 }
 
 // stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.

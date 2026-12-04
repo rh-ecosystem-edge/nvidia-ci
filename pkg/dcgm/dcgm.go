@@ -101,14 +101,27 @@ func metricsPollInterval(burnTimeSec int) time.Duration {
 	return time.Duration(intervalSec) * time.Second
 }
 
+// WorkloadStatus is the gpu-burn (or similar) pod state observed between metric rounds.
+type WorkloadStatus int
+
+const (
+	// WorkloadRunning means the workload is still generating load.
+	WorkloadRunning WorkloadStatus = iota
+	// WorkloadCompleted means the workload finished successfully (e.g. PodSucceeded).
+	WorkloadCompleted
+	// WorkloadFailed means the workload failed (e.g. PodFailed).
+	WorkloadFailed
+)
+
 // TestDCGMMetrics probes DCGM exporter metrics via the OpenShift Thanos Querier.
-// Basic ClusterPolicy/RBAC/exporter checks run once. When stillRunning is set
-// (e.g. gpu-burn), metric queries and printouts continue for the workload
-// lifetime (bounded by maxMetricQueryRounds). Success still requires every
-// DCGM metric family to have a valid sample and an advancing GPU temperature
-// timestamp at some point during that window. burnTimeSec selects the poll
-// interval from the gpu-burn workload duration.
-func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
+// Basic ClusterPolicy/RBAC/exporter checks run once. When workloadStatus is set
+// (e.g. gpu-burn), metric queries and printouts continue while the workload is
+// Running (bounded by maxMetricQueryRounds). Succeeded ends monitoring normally;
+// lookup errors and Failed fail the test. Success still requires every DCGM
+// metric family to have a valid sample, an advancing GPU temperature timestamp,
+// and at least one metrics round while the workload was Running. burnTimeSec
+// selects the poll interval from the gpu-burn workload duration.
+func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec int) {
 	ginkgo.By("Checking ClusterPolicy dcgmExporter and serviceMonitor are enabled")
 	requireDCGMExporterServiceMonitorEnabled()
 
@@ -141,6 +154,7 @@ func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
 	stableTempSeriesKey := ""
 	tempTimestampAdvanced := false
 	roundsCompleted := 0
+	roundsWhileRunning := 0
 
 	for round := 1; round <= maxMetricQueryRounds; round++ {
 		roundsCompleted = round
@@ -168,10 +182,19 @@ func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
 				continue
 			}
 
-			observedMetrics[metric] = true
+			validSample := false
 			for i, ts := range result.Data.Result {
+				if hasValidPromSample(ts) {
+					validSample = true
+				}
 				logSeriesValue(metric, i, ts)
 			}
+			if !validSample {
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"metric %s returned no valid sample values (missing observation)", metric)
+				continue
+			}
+			observedMetrics[metric] = true
 		}
 
 		if compareTempFreshness(
@@ -180,22 +203,38 @@ func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
 		}
 
 		successMet := len(observedMetrics) == len(dcgmMetrics) && tempTimestampAdvanced
-		workloadRunning := stillRunning != nil && stillRunning()
+		workloadRunning := false
+		stopAfterRound := false
 
-		// Keep printing for the full workload lifetime when stillRunning is set.
-		// Without stillRunning, stop once success criteria are met.
-		if stillRunning != nil {
-			if !workloadRunning {
+		if workloadStatus != nil {
+			status, statusErr := workloadStatus()
+			gomega.Expect(statusErr).ToNot(gomega.HaveOccurred(),
+				"failed to determine GPU workload status during DCGM metrics round %d", round)
+			switch status {
+			case WorkloadRunning:
+				workloadRunning = true
+				roundsWhileRunning++
+			case WorkloadCompleted:
 				glog.V(gpuparams.Gpu10LogLevel).Infof(
-					"GPU workload finished after %d metrics round(s); successMet=%v",
-					roundsCompleted, successMet)
-				break
+					"GPU workload Succeeded after %d metrics round(s) (%d while Running); successMet=%v",
+					roundsCompleted, roundsWhileRunning, successMet)
+				gomega.Expect(roundsWhileRunning).To(gomega.BeNumerically(">=", 1),
+					"GPU workload completed without any metrics round while Running; "+
+						"need concurrent load for DCGM monitoring")
+				stopAfterRound = true
+			case WorkloadFailed:
+				ginkgo.Fail(fmt.Sprintf(
+					"GPU workload Failed during DCGM metrics round %d (rounds while Running=%d)",
+					round, roundsWhileRunning))
+			default:
+				ginkgo.Fail(fmt.Sprintf("unexpected GPU workload status %v during DCGM metrics round %d",
+					status, round))
 			}
 		} else if successMet {
-			break
+			stopAfterRound = true
 		}
 
-		if round == maxMetricQueryRounds {
+		if stopAfterRound || round == maxMetricQueryRounds {
 			break
 		}
 
@@ -217,11 +256,15 @@ func TestDCGMMetrics(stillRunning func() bool, burnTimeSec int) {
 	gomega.Expect(tempTimestampAdvanced).To(gomega.BeTrue(),
 		"DCGM Thanos queries exhausted %d rounds without an advancing GPU temperature timestamp",
 		roundsCompleted)
+	if workloadStatus != nil {
+		gomega.Expect(roundsWhileRunning).To(gomega.BeNumerically(">=", 1),
+			"DCGM metrics completed without observing the GPU workload in Running phase")
+	}
 
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s",
 		colorLog(colorGreen+colorBold,
-			fmt.Sprintf("GPU temperature exposure pipeline works: all %d metric families observed with advancing temp sample across %d round(s)",
-				len(dcgmMetrics), roundsCompleted)))
+			fmt.Sprintf("GPU temperature exposure pipeline works: all %d metric families observed with advancing temp sample across %d round(s) (%d while Running)",
+				len(dcgmMetrics), roundsCompleted, roundsWhileRunning)))
 }
 
 func missingMetricObservations(observed map[string]bool) []string {
@@ -370,6 +413,15 @@ func requireDCGMExporterServiceMonitorEnabled() {
 	gomega.Expect(smEnabled).To(gomega.BeTrue(),
 		"ClusterPolicy.spec.dcgmExporter.serviceMonitor.enabled must be true so OpenShift "+
 			"Monitoring scrapes DCGM metrics; enable serviceMonitor in the ClusterPolicy")
+}
+
+// hasValidPromSample reports whether an instant-vector series has a parseable sample value.
+func hasValidPromSample(ts thanosResult) bool {
+	if len(ts.Value) < 2 {
+		return false
+	}
+	_, err := parsePromTimestamp(ts.Value[1])
+	return err == nil
 }
 
 // logSeriesValue prints value[0] as a human-readable time and value[1] as the sample.
