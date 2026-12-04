@@ -41,8 +41,9 @@ type migPartedConfigFile struct {
 // SupportedMigProfiles, and returns the cached list on later calls. Prefer a
 // per-node generated ConfigMap (<node>-mig-config) when present; otherwise use
 // ClusterPolicy.spec.migManager.config.name or default-mig-parted-config.
-// Call from shared MIG workload entrypoints (or mig_test BeforeAll) after the
-// ConfigMap exists — not from deploygpu BeforeAll before operator install.
+// Call from shared MIG workload entrypoints after the ConfigMap exists —
+// not from a shared BeforeAll that also covers time-slicing, and not from
+// deploygpu BeforeAll before operator install.
 func ReadSupportedMigProfiles(workerNodeSelector map[string]string) ([]string, error) {
 	supportedMigProfilesOnce.Do(func() {
 		glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "ReadSupportedMigProfiles"))
