@@ -58,11 +58,6 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			By("Report OpenShift version")
 			ReportOpenShiftVersionAndEnsureNFD(nfdInstance)
-
-			// Operator is already installed for mig_test; load mig-parted profiles once here.
-			By("Load supported mig.config profiles from mig-parted ConfigMap")
-			_, err := mig.ReadSupportedMigProfiles(WorkerNodeSelector)
-			Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
 		})
 
 		BeforeEach(func() {
