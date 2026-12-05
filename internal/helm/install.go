@@ -5,6 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang/glog"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testconfig"
+
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
@@ -76,6 +79,9 @@ func InstallChart(actionConfig *action.Configuration, config InstallConfig) erro
 		return fmt.Errorf("failed to load chart: %w", err)
 	}
 
+	if err := testconfig.Record("dra", testconfig.Observation{DRAChartVersion: chart.Metadata.Version}); err != nil {
+		glog.Warning("could not record the DRA chart version")
+	}
 	_, err = client.Run(chart, config.Chart.Values)
 	if err != nil {
 		return fmt.Errorf("failed to install chart: %w", err)

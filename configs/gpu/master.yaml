@@ -1,0 +1,16 @@
+version: 1
+run:
+  suites:
+  - nvidiagpu
+  labelFilter: ''
+  trace: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+gpu:
+  install:
+    source: bundle
+  driver:
+    usePrecompiled: false
+  cleanupAfterTest: false

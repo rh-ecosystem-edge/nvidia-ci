@@ -67,6 +67,31 @@ class SignedGPUPolicyTests(unittest.TestCase):
         self.assertEqual(json.loads(self.capture.read_text())["NVIDIAGPU_USE_PRECOMPILED_DRIVER"], "true")
         self.assertIn("DMA-BUF", result.stdout)
 
+    def test_signed_gpu_capture_replays_effective_policy(self):
+        artifact_dir = self.root / "artifacts"
+        self.env["ARTIFACT_DIR"] = str(artifact_dir)
+        self.env["OPENSHIFT_CI"] = "true"
+        self.env["KUBECONFIG"] = "/private/kubeconfig"
+        oc = self.root / "bin" / "oc"
+        oc.write_text("#!/bin/sh\ncase \"$1\" in get) echo node/worker ;; debug) echo 'SecureBoot enabled' ;; *) exit 1 ;; esac\n")
+        oc.chmod(0o755)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = json.loads(self.capture.read_text())
+        config, = artifact_dir.glob("test-configs/*/02-gpu-dma-buf-install.yaml")
+        self.assertNotIn("/private/kubeconfig", config.read_text())
+
+        self.handoff.unlink()
+        self.env["TEST_CONFIG"] = str(config)
+        self.env["NVIDIAGPU_USE_PRECOMPILED_DRIVER"] = "false"
+        self.env["NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH"] = "invalid inherited patch"
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replay = json.loads(self.capture.read_text())
+        self.assertEqual(replay["NVIDIAGPU_USE_PRECOMPILED_DRIVER"], "true")
+        self.assertEqual(json.loads(replay["NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH"]),
+                         json.loads(original["NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH"]))
+
     def test_signed_gpu_without_existing_patch(self):
         for value in [None, ""]:
             with self.subTest(value=value):

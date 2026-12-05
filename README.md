@@ -71,6 +71,50 @@ In order to enable k8reporter the following needs to be done:
 
 The test-runner [script](scripts/test-runner.sh) is the recommended way for executing tests.
 
+### Run from a YAML file
+
+Copy a version 1 file from [configs/](configs/) and set its suite and options. Run it against an existing compatible OpenShift cluster.
+
+```bash
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_CONFIG=./configs/gpu/26.7.yaml
+```
+
+`version: 1` and `run.suites` are required. An empty or omitted `run.labelFilter` runs the full suite. `run.trace`, `run.verbose`, `run.dryRun`, `logging.verbosity`, and `reports.dumpOnFailure` default to false or zero. GPU and NNO installs default to a catalog install and clean up afterward. Catalog and driver selections fall back to the suite's defaults when omitted. Keep `cleanupAfterTest: false` for an install that a later stage reuses. See [GPU](configs/gpu/26.7-signed.yaml), [NNO](configs/nno/gpudirect.yaml), and [DRA](configs/dra/imex.yaml) examples.
+
+File mode uses the YAML values and defaults. For MIG or workload tuning, put the [existing flag names](#cli-parameters) in `run.suiteFlags`. For example, `nvidia-ci.burntime: 60` explicitly supplies the flag, even though sixty seconds is the suite's default. An invocation that supplies both `TEST_CONFIG` and `ARGS` fails before launching tests. `make run-tests` without `TEST_CONFIG` still accepts the environment settings below. Existing `make run-mig-tests` invocations can keep using their environment and flags. Use `run.suites: [mig]` with `make run-tests` to run MIG from a file.
+
+### Replay a Prow test stage
+
+In Prow, open the test step's **Artifacts** and follow the **Replay YAML** path printed in its build log. Each invocation has its own directory under `test-configs/`. Download the numbered YAML from that directory. For DRA, run GPU setup, IMEX, and GPU in that order when starting with a fresh cluster. For NNO, follow the job's stage order and prepare its prior operators and firmware before replaying a later stage.
+
+```bash
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_CONFIG=./01-gpu-operator-e2e.yaml
+```
+
+Use the recorded runner revision and a prepared cluster with the recorded payload and compatible workers. Signed replays that declare the Secure Boot prerequisite verify the workers with `oc`. If an NNO YAML names the protected `nno-e2e-env` lab profile, point `TEST_CONFIG_PROFILE_DIR` at the directory containing your authorized copy. The profile supplies the protected worker and interface fields. Registry credentials and kubeconfig are provided by the environment.
+
+`launch.yaml` records the settings at invocation start. The numbered YAML includes choices resolved during the test when available. `status.json` reports the command result and whether the YAML is pinned, requires discovery, or could not be assembled. For example, a driver lookup that fails before selecting an image preserves the discovery setting. A replay that specifies a pinned image, catalog, payload, or expected operator CSV checks the recorded choice. Existing version and suite-report artifacts remain available beside it.
+
+Prow wrappers can write a stage-local YAML when a lookup supplies a value. For example, after resolving the DRA chart version once, a wrapper can run the following for each DRA stage using the same version. The image includes `nvidia-ci-test-config`. From a checkout, run the command with `go run ./cmd/testconfig`.
+
+```bash
+nvidia-ci-test-config materialize --input configs/dra/imex.yaml \
+    --output /tmp/dra-imex.yaml --dra-chart-version "$chart_version"
+make run-tests TEST_CONFIG=/tmp/dra-imex.yaml
+```
+
+GPU jobs can also reuse a stage file and supply the catalog images defined for their OpenShift lane.
+
+```bash
+nvidia-ci-test-config materialize --input configs/gpu/26.3.yaml \
+    --output /tmp/gpu-26.3.yaml \
+    --gpu-fallback-catalog "$NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE" \
+    --nfd-fallback-catalog "$NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE"
+make run-tests TEST_CONFIG=/tmp/gpu-26.3.yaml
+```
+
+Pass only the overrides supplied by the job. `--gpu-cluster-policy-patch` accepts the job's complete JSON Patch array and replaces the base file's patch. The original base file stays reusable, and the replay artifact includes the applied values.
+
 ### Environment variables
 
 General Parameters for the script are controlled by the following environment variables:

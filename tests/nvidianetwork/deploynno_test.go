@@ -18,6 +18,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidianetworkconfig"
 	rdmatest "github.com/rh-ecosystem-edge/nvidia-ci/internal/rdma"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testconfig"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
@@ -194,6 +195,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				SubscriptionChannel = nvidiaNetworkConfig.SubscriptionChannel
 				glog.V(networkparams.LogLevel).Infof("NNO Subscription Channel now set to env variable "+
 					"NVIDIANETWORK_SUBSCRIPTION_CHANNEL value '%s'", SubscriptionChannel)
+			}
+
+			if os.Getenv("TEST_CONFIG") != "" && nvidiaNetworkConfig.ReuseNNO {
+				csv, err := nnoCSV(true)
+				Expect(err).ToNot(HaveOccurred(), "cannot inspect the existing NNO installation")
+				Expect(csv).NotTo(BeNil(), "this replay stage requires the prior NNO install")
+				Expect(olm.CheckReplayCatalog("", "", os.Getenv(testconfig.ExpectedNNOCSVEnv), csv.Name)).To(Succeed())
+				inittools.RecordReplay("nno-existing", testconfig.Observation{NNOCSV: csv.Name})
 			}
 
 			// Preparation needs only the existing NNO, worker inventory and staging
@@ -629,6 +638,10 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 							return err
 						}
 					}
+					if err := olm.CheckReplayCatalog("", "", os.Getenv(testconfig.ExpectedNNOCSVEnv), csv.Name); err != nil {
+						return err
+					}
+					inittools.RecordReplay("nno-existing", testconfig.Observation{NNOCSV: csv.Name})
 					currentNNOCSVVersion = csv.Spec.Version.String()
 					return nil
 				}, time.Minute, 5*time.Second).Should(Succeed(), "cannot verify installed NNO before RDMA")
@@ -674,6 +687,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			var selectedPrecompiledOFED *nvidianetwork.OFEDImage
 			var bundleCSV *v1alpha1.ClusterServiceVersion
 			requestedNNOVersion := ""
+			catalogImage := ""
 			discoverPrecompiled := nvidiaNetworkConfig.UsePrecompiledOFED &&
 				(nvidiaNetworkConfig.OfedDriverPullSpec != "" ||
 					nvidiaNetworkConfig.OfedDriverVersion == "" && nvidiaNetworkConfig.OfedDriverRepository == "")
@@ -726,6 +740,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 				if manifest == nil {
 					if !createNNOCustomCatalogsource {
+						if os.Getenv(testconfig.ExpectedNNOCSVEnv) != "" || os.Getenv(testconfig.ExpectedNNOCatalogEnv) != "" {
+							Fail("prepared cluster does not have the NNO catalog required by the replay file")
+						}
 						Skip(fmt.Sprintf("NNO package not found in catalog %s and no fallback index is configured: %v",
 							CatalogSource, err))
 					}
@@ -747,9 +764,18 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				if SubscriptionChannel == UndefinedValue {
 					SubscriptionChannel = manifest.Object.Status.DefaultChannel
 				}
+				if os.Getenv(testconfig.ObservationEnv) != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					catalogImage = olm.CatalogSnapshot(ctx, inittools.APIClient, CatalogSource, nnoCatalogSourceNamespace)
+					cancel()
+				}
 				for _, channel := range manifest.Object.Status.Channels {
 					if channel.Name == SubscriptionChannel {
 						requestedNNOVersion = channel.CurrentCSVDesc.Version.String()
+						if !nvidiaNetworkConfig.ReuseNNO {
+							Expect(olm.CheckReplayCatalog(os.Getenv(testconfig.ExpectedNNOCatalogEnv), catalogImage,
+								os.Getenv(testconfig.ExpectedNNOCSVEnv), channel.CurrentCSV)).To(Succeed())
+						}
 					}
 				}
 				Expect(requestedNNOVersion).ToNot(BeEmpty(), "requested NNO channel is absent from catalog")
@@ -913,6 +939,15 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				return nil
 			}, 5*time.Minute, 10*time.Second).Should(Succeed(), "requested NNO family is not ready")
 			nnoCurrentCSV := installedCSV.Name
+			Expect(olm.CheckReplayCatalog("", "", os.Getenv(testconfig.ExpectedNNOCSVEnv), nnoCurrentCSV)).To(Succeed())
+			observedInstall := testconfig.Observation{NNOCSV: nnoCurrentCSV}
+			if deployFromBundle {
+				observedInstall.NNOBundle = networkOperatorBundleImage
+			} else {
+				observedInstall.NNOCatalogImage = catalogImage
+				observedInstall.NNOChannel = SubscriptionChannel
+			}
+			inittools.RecordReplay("nno-install", observedInstall)
 
 			glog.V(networkparams.LogLevel).Infof("Deployed ClusterServiceVersion is: '%s'", nnoCurrentCSV)
 
@@ -1840,8 +1875,12 @@ func readBundleCSV(image string) (*v1alpha1.ClusterServiceVersion, error) {
 func resolveRequestedPrecompiledDriver(nnoVersion string) *nvidianetwork.OFEDImage {
 	By("Resolve the precompiled driver for the requested NNO family and both RDMA workers")
 	selected, err := selectPrecompiledOFEDDriver(nvidiaNetworkConfig.OfedDriverPullSpec, nnoVersion)
+	if err != nil {
+		inittools.RecordReplay("nno-driver", testconfig.Observation{Selection: testconfig.SelectionError})
+	}
 	Expect(err).ToNot(HaveOccurred(), "precompiled DOCA/OFED image resolution failed")
 	if selected == nil {
+		inittools.RecordReplay("nno-driver", testconfig.Observation{Selection: testconfig.SelectionNoMatch})
 		if nvidiaNetworkConfig.PreparePrecompiledOnly {
 			err := os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), "skip-nno-precompiled"),
 				[]byte(precompiledOFEDSkipReason+"\n"), 0644)
@@ -1851,6 +1890,7 @@ func resolveRequestedPrecompiledDriver(nnoVersion string) *nvidianetwork.OFEDIma
 		Skip(precompiledOFEDSkipReason)
 	}
 	By(fmt.Sprintf("Using precompiled DOCA/OFED image %s", selected.PullSpec()))
+	inittools.RecordReplay("nno-driver", testconfig.Observation{Selection: testconfig.SelectionSelected, OFEDPullSpec: selected.PullSpec()})
 	return selected
 }
 
