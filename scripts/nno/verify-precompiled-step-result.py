@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 
+from _repo_python import test_artifacts
 from signed_images import nno_channel, nno_version_matches
 
 
@@ -13,7 +14,7 @@ def verify(directory, image, attempt, workers):
     """Reject skipped suites, stale reports and evidence for another image/worker."""
     directory = Path(directory)
     step = "network-operator-e2e-precompiled"
-    reports = [json.loads(path.read_text()) for path in directory.glob("nno-step-result-*.json")]
+    reports = [json.loads(path.read_text()) for path in directory.glob(f"{test_artifacts.STEP_RESULT_PREFIX}*.json")]
     for name, required in [
         (step, ["requested_driver_policy", "requested_driver_running", "nic_cluster_policy_ready"]),
         (step + "-rdma", ["rdma_shared_device"]),
@@ -28,7 +29,7 @@ def verify(directory, image, attempt, workers):
                 raise ValueError(f"{name} did not use the prepared image")
             if not nno_version_matches(nno_channel(image), report.get("nno_csv_version")):
                 raise ValueError(f"{name} did not retain the selected NNO release family")
-    evidence = json.loads((directory / "nno-signed-driver-images.json").read_text())
+    evidence = json.loads((directory / test_artifacts.SIGNED_DRIVER_IMAGES).read_text())
     if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
         raise ValueError("driver evidence does not belong to this image and invocation")
     observed = evidence.get("workers") or {}

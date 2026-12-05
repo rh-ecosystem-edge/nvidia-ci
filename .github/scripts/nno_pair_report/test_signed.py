@@ -17,7 +17,7 @@ DIGEST = "sha256:" + "a" * 64
 IMAGE_ID = IMAGE.rsplit(":", 1)[0] + "@" + DIGEST
 
 
-def artifacts(job=signed.MANUAL_JOB, build="123"):
+def artifacts(job=signed.MANUAL_JOB, build="123", *, image=IMAGE):
     root = (f"logs/{job}/{build}" if job.startswith("periodic-") else
             f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/747/{job}/{build}")
     records = {
@@ -28,7 +28,7 @@ def artifacts(job=signed.MANUAL_JOB, build="123"):
         "schema_version": 1,
         "provenance": {"job_name": job, "build_id": build, "pull_number": "747"},
         "pairs": [{"id": "requested-pair", "openshift_version": "4.22.9-multi", "status": "planned",
-                   "driver_requested": {"image": IMAGE, "kernel": KERNEL, "architecture": "amd64"}}],
+                   "driver_requested": {"image": image, "kernel": KERNEL, "architecture": "amd64"}}],
     }
     records[root + "/artifacts/nno-signed/nno-read-signed-target/artifacts/" + signed.REQUEST] = request
     for stage, step in signed.STAGES.items():
@@ -47,12 +47,12 @@ def artifacts(job=signed.MANUAL_JOB, build="123"):
             "ocp_version": "4.22.9", "nno_csv_version": "26.7.0-1", "checks": checks,
             "configured_ofed_driver": {"version": VERSION, "repository": "registry.stage.redhat.io/nvidia",
                                        "image": "doca-driver-rhel9", "image_id": IMAGE_ID},
-            "precompiled_selection": {"outcome": "selected", "version": VERSION, "pull_spec": IMAGE,
+            "precompiled_selection": {"outcome": "selected", "version": VERSION, "pull_spec": image,
                                       "kernel_version": KERNEL, "architecture": "amd64"},
             "metrics": {"bandwidth_gbps": 93.91} if stage == "gpudirect" else {},
         }
         records[prefix + "/artifacts/" + signed.WORKERS] = {
-            "step": name, "attempt": build + "-" + stage, "pull_spec": IMAGE,
+            "step": name, "attempt": build + "-" + stage, "pull_spec": image,
             "workers": {"worker-a": IMAGE_ID, "worker-b": IMAGE_ID},
         }
     return root, records
@@ -102,9 +102,15 @@ class SignedResultsTests(unittest.TestCase):
         self.assertEqual(len(render.mode_data(collect.merge_builds({}, [build]), "standard")["builds"]), 0)
 
     def test_request_without_kernel_or_architecture_uses_exact_image_tag(self):
+        image = IMAGE.removesuffix("-amd64") + "-6.12.0-legacy.x86_64-rhel10.2-amd64"
+        self.root, self.records = artifacts(image=image)
         request = next(data for path, data in self.records.items() if path.endswith(signed.REQUEST))
-        request["pairs"][0]["driver_requested"] = {"image": IMAGE}
-        self.assertEqual(self.pair()["status"], "passed")
+        request["pairs"][0]["driver_requested"] = {"image": image}
+        pair = self.pair()
+        self.assertEqual(pair["status"], "passed")
+        self.assertEqual(pair["driver_requested"]["kernel"], KERNEL)
+        self.assertEqual(pair["driver_requested"]["version"], VERSION)
+        self.assertEqual(pair["driver_requested"]["architecture"], "amd64")
 
     def test_automatic_selection_preserves_digest_types(self):
         root, records = artifacts(signed.AUTOMATIC_JOB)

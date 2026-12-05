@@ -54,6 +54,18 @@ class SignedGPUPolicyTests(unittest.TestCase):
         return subprocess.run(["bash", str(SCRIPT)], cwd=REPO, env=self.env,
                               capture_output=True, text=True, check=False)
 
+    def test_network_runner_imports_shared_helpers_for_latest_ga(self):
+        manifest = {"items": [{"status": {"catalogSource": "certified-operators", "channels": [
+            {"name": "v26.7", "currentCSV": "nno.26.7.0", "currentCSVDesc": {"version": "26.7.0"}},
+        ]}}]}
+        oc = self.root / "bin" / "oc"
+        oc.write_text(f"#!{sys.executable}\nprint({json.dumps(manifest)!r})\n")
+        oc.chmod(0o755)
+        self.env.update(TEST_FEATURES="nvidianetwork", NVIDIANETWORK_SUBSCRIPTION_CHANNEL="latest-ga")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.capture.read_text())["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.7")
+
     def test_signed_gpu_overrides_legacy_patch_before_ginkgo(self):
         original = LEGACY_PATCH + [
             {"op": "add", "path": "/spec/driver/kernelModuleType", "value": "auto"},

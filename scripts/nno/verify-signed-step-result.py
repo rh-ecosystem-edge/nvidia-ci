@@ -7,11 +7,12 @@ from pathlib import Path
 import re
 import sys
 
-from signed_images import digest, error_message, metadata, nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix
+from _repo_python import container_images, openshift, test_artifacts
+from signed_images import digest, error_message, metadata, nno_channel, nno_version_matches, runtime_digests
 
 
 def selected_image(shared, request):
-    path = shared / "nno-discovery-result.json"
+    path = shared / test_artifacts.DISCOVERY_RESULT
     if not path.exists():
         return None
     result = json.loads(path.read_text())
@@ -40,8 +41,8 @@ def image_digest(image_id, selected=None):
         if digest(config).removeprefix("sha256:") != image_id:
             raise ValueError("bare runtime imageID does not match the selected image config digest")
         return config
-    qualified = image_id.rsplit("@", 1)[-1]
-    if re.fullmatch(r"sha256:[a-f0-9]{64}", qualified) is None:
+    qualified = container_images.qualified_sha256_digest(image_id)
+    if qualified is None:
         raise ValueError("result is missing running driver digest evidence")
     return qualified
 
@@ -52,8 +53,8 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
     channel = nno_channel(driver["image"])
     tagged = metadata(driver["image"])
     # Installer packaging is absent from ClusterVersion; retain release prereleases.
-    requested_version = strip_installer_suffix(pair["openshift_version"])
-    reports = [json.loads(path.read_text()) for path in Path(artifact_dir).glob("nno-step-result-*.json")]
+    requested_version = openshift.strip_installer_suffix(pair["openshift_version"])
+    reports = [json.loads(path.read_text()) for path in Path(artifact_dir).glob(f"{test_artifacts.STEP_RESULT_PREFIX}*.json")]
     reports = [report for report in reports if report.get("step") == step and report.get("attempt") == attempt]
     if not reports:
         raise ValueError(f"no result for signed step {step}, attempt {attempt}")
@@ -72,7 +73,7 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
                 raise ValueError(f"result is missing or mismatches requested {requested}")
         image_digest((report.get("configured_ofed_driver") or {}).get("image_id", ""), selected)
 
-    evidence = json.loads((Path(artifact_dir) / "nno-signed-driver-images.json").read_text())
+    evidence = json.loads((Path(artifact_dir) / test_artifacts.SIGNED_DRIVER_IMAGES).read_text())
     if evidence.get("step") != step or evidence.get("attempt") != attempt or evidence.get("pull_spec") != driver["image"]:
         raise ValueError("worker image evidence does not belong to this signed invocation")
     observed_workers = evidence.get("workers") or {}
@@ -95,7 +96,7 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
 if __name__ == "__main__":
     try:
         shared = Path(os.environ["SHARED_DIR"])
-        request = json.loads((shared / "nno-doca2-signed-request.json").read_text())
+        request = json.loads((shared / test_artifacts.SIGNED_REQUEST).read_text())
         pair = request["pairs"][0]
         channel = nno_channel(pair["driver_requested"]["image"])
         if (shared / "dpf-openshift-version").read_text().strip() != pair["openshift_version"] or \
