@@ -42,6 +42,7 @@ var (
 	driverVersionRegexp = regexp.MustCompile(`^(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?[0-9]{2}\.(?:0?[1-9]|1[0-2])-(?:OFED\.)?[0-9]+(?:\.[0-9]+)+(?:[-.][a-zA-Z0-9.]+)*$`)
 	driverReleaseRegexp = regexp.MustCompile(`^(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(0?[1-9]|1[0-2])(?:-.+)?$`)
 	docaPrefixRegexp    = regexp.MustCompile(`^doca[0-9]+\.[0-9]+\.[0-9]+-`)
+	compactOFEDRegexp   = regexp.MustCompile(`^([0-9]{2})(01|04|07|10)\.([0-9]+\.[0-9]+-[0-9]+)$`)
 )
 
 // CatalogClient lists container images from a catalog repository.
@@ -233,7 +234,7 @@ func SelectPrecompiledOFEDForNNO(ctx context.Context, client CatalogClient, work
 			continue
 		}
 		candidate := mapCatalogImage(CatalogImage{Repository: repository}, tag, workers[0].KernelVersion)
-		if candidate == nil || !driverVersionRegexp.MatchString(candidate.Version) {
+		if candidate == nil || !driverVersionRegexp.MatchString(dottedOFEDVersion(candidate.Version)) {
 			continue
 		}
 		candidateFamily, err := DriverReleaseFamily(candidate.Version)
@@ -258,9 +259,17 @@ func (w OFEDWorker) tag(version string) string {
 	return fmt.Sprintf("%s-%s-%s-%s", version, w.KernelVersion, strings.TrimSpace(w.OSTag), w.Architecture)
 }
 
+// dottedOFEDVersion maps a compact version to the same numeric fields used by
+// legacy validation and ranking. Callers keep the registry version for pulls.
+func dottedOFEDVersion(version string) string {
+	return compactOFEDRegexp.ReplaceAllString(version, "$1.$2-$3")
+}
+
 func newerOFED(candidate, current *OFEDImage) bool {
 	a, b := candidate.Version, current.Version
-	if order := compareDottedVersion(docaPrefixRegexp.ReplaceAllString(a, ""), docaPrefixRegexp.ReplaceAllString(b, "")); order != 0 {
+	aVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(a, ""))
+	bVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(b, ""))
+	if order := compareDottedVersion(aVersion, bVersion); order != 0 {
 		return order > 0
 	}
 	aDOCA, bDOCA := docaPrefixRegexp.FindString(a), docaPrefixRegexp.FindString(b)
@@ -281,7 +290,7 @@ func NNOReleaseFamily(version string) (string, error) {
 
 // DriverReleaseFamily normalizes the quarterly release in a DOCA driver version.
 func DriverReleaseFamily(version string) (string, error) {
-	return releaseFamily(driverReleaseRegexp, version)
+	return releaseFamily(driverReleaseRegexp, dottedOFEDVersion(strings.TrimSpace(version)))
 }
 
 func releaseFamily(pattern *regexp.Regexp, version string) (string, error) {
@@ -296,7 +305,7 @@ func releaseFamily(pattern *regexp.Regexp, version string) (string, error) {
 
 // VerifyOFEDReleaseFamily enforces the CI policy that the driver and installed NNO use the same release family.
 func VerifyOFEDReleaseFamily(nnoVersion, driverVersion string) error {
-	if !driverVersionRegexp.MatchString(driverVersion) {
+	if !driverVersionRegexp.MatchString(dottedOFEDVersion(driverVersion)) {
 		return fmt.Errorf("a complete DOCA/OFED driver version is required, got %q", driverVersion)
 	}
 	nnoFamily, err := NNOReleaseFamily(nnoVersion)
