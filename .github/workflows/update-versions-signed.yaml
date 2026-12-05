@@ -16,6 +16,10 @@ permissions:
   issues: write
   pull-requests: write
 
+concurrency:
+  group: update-versions-signed
+  cancel-in-progress: false
+
 jobs:
   update-versions:
     uses: ./.github/workflows/update-versions.reusable.yaml
@@ -27,4 +31,8 @@ jobs:
       test-command-suffix: '-signed'
       check-catalog-availability: true
       verification-label: 'gpu-operator-verification:signed'
-    secrets: inherit
+      enable-driver-filtering: true
+    secrets:
+      registry_username: ${{ secrets.REGISTRY_REDHAT_USERNAME }}
+      registry_password: ${{ secrets.REGISTRY_REDHAT_PASSWORD }}
+      MAINTAINER_PERSONAL_ACCESS_TOKEN: ${{ secrets.MAINTAINER_PERSONAL_ACCESS_TOKEN }}

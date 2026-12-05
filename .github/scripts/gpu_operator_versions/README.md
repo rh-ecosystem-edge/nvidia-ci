@@ -87,6 +87,10 @@ Both variants test the latest two GPU Operator channels. Historical channels are
 
 Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
 
+Before updating the signed matrix, the signed workflow checks each active OpenShift minor for a matching precompiled GPU driver image. A successful lookup with no matching tags means the patch is not available. If the newest patch is unavailable, the workflow selects the newest available older patch and records the newest patch as delayed.
+
+A week-scoped aggregate GitHub issue tracks the current delayed set. All open delayed-driver issues are closed when no newest patch is delayed. Expected delay notifications remain separate from workflow-failure notifications.
+
 Automatic update PRs carry a GPU Operator verification label:
 
 - `gpu-operator-verification:standard` for regular updates

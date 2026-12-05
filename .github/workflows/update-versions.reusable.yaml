@@ -34,6 +34,27 @@ on:
         description: 'GitHub label identifying the GPU Operator verification variant'
         required: true
         type: string
+      enable-driver-filtering:
+        description: 'Filter OCP patches to those with precompiled GPU driver images'
+        required: false
+        default: false
+        type: boolean
+      driver-filter-architecture:
+        description: 'Architecture used to match precompiled GPU driver images'
+        required: false
+        default: 'amd64'
+        type: string
+
+    secrets:
+      registry_username:
+        description: 'Red Hat registry username used by signed-driver filtering'
+        required: false
+      registry_password:
+        description: 'Red Hat registry password used by signed-driver filtering'
+        required: false
+      MAINTAINER_PERSONAL_ACCESS_TOKEN:
+        description: 'Token used to comment test commands on generated PRs'
+        required: false
 
 permissions:
   contents: write
@@ -56,6 +77,41 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: 3.13
+      - name: Install signed driver lookup tools
+        if: inputs.enable-driver-filtering
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          curl -fsSL \
+            https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            -o "${RUNNER_TEMP}/openshift-client-linux.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/openshift-client-linux.tar.gz" -C /usr/local/bin oc
+          oc version --client
+          skopeo --version
+      - name: Login to Red Hat registry
+        if: inputs.enable-driver-filtering
+        uses: docker/login-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}
+        with:
+          registry: registry.redhat.io
+          username: ${{ secrets.registry_username }}
+          password: ${{ secrets.registry_password }}
+      - name: Filter signed driver images
+        if: inputs.enable-driver-filtering
+        run: |
+          set -euo pipefail
+          pip install -r .github/scripts/gpu_operator_versions/requirements.txt
+          PYTHONPATH=.github/scripts python -m gpu_operator_versions.filter_driver_images
+        env:
+          VERSION_FILE_PATH: ${{ inputs.version-file }}
+          SETTINGS_FILE_PATH: ${{ inputs.settings-file }}
+          TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
+          GPU_DRIVER_ARCHITECTURE: ${{ inputs.driver-filter-architecture }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/config.json
+          EFFECTIVE_OCP_VERSIONS_FILE: ${{ runner.temp }}/effective_ocp_versions.json
+          DELAYED_DRIVER_IMAGES_FILE: ${{ runner.temp }}/delayed_driver_images.json
       - name: Update versions
         id: read_tests
         run: |
@@ -84,6 +140,8 @@ jobs:
           TEST_TO_TRIGGER_FILE_PATH: ${{ inputs.tests-file }}
           TEST_COMMAND_SUFFIX: ${{ inputs.test-command-suffix }}
           CHECK_CATALOG_AVAILABILITY: ${{ inputs.check-catalog-availability }}
+          ENABLE_DRIVER_FILTERING: ${{ inputs.enable-driver-filtering }}
+          EFFECTIVE_OCP_VERSIONS_FILE: ${{ runner.temp }}/effective_ocp_versions.json
       - name: Detect new GPU operator channels
         id: new_gpu_channels
         env:
@@ -154,6 +212,12 @@ jobs:
             exit 0
           fi
           gh pr comment "${PR_NUMBER}" --body "${TEST_TRIGGERS}"
+      - name: Maintain delayed driver-image issue
+        if: inputs.enable-driver-filtering
+        uses: ./.github/actions/sync-delayed-driver-images
+        with:
+          delayed-images-file: ${{ runner.temp }}/delayed_driver_images.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Notify on failure
         if: failure()
         uses: ./.github/actions/notify-failure

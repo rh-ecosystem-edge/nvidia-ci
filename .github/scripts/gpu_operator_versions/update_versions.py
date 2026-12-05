@@ -1,4 +1,5 @@
 import json
+import os
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
@@ -36,6 +37,18 @@ def save_tests_commands(tests_commands: set, file_path: str):
     with open(file_path, "w+") as f:
         for command in sorted(tests_commands):
             f.write(command + "\n")
+
+
+def load_effective_ocp_versions(path: str) -> dict[str, str]:
+    """Load and validate the OCP map produced by signed-driver filtering."""
+    with open(path, encoding="utf-8") as stream:
+        value = json.load(stream)
+
+    if not isinstance(value, dict):
+        raise ValueError(f"effective OCP versions must be an object: {path}")
+    if not all(isinstance(key, str) and isinstance(patch, str) for key, patch in value.items()):
+        raise ValueError(f"effective OCP versions must map minor strings to patch strings: {path}")
+    return value
 
 
 def save_config_warnings(config_warnings: list[str], file_path: str):
@@ -403,7 +416,25 @@ def main():
     settings = Settings()
     sha = get_sha(settings)
     gpu_versions = get_operator_versions(settings)
-    ocp_versions = fetch_ocp_versions(settings)
+    raw_ocp_versions = fetch_ocp_versions(settings)
+
+    if os.getenv("ENABLE_DRIVER_FILTERING", "false").lower() == "true":
+        effective_path = os.getenv("EFFECTIVE_OCP_VERSIONS_FILE")
+        if not effective_path:
+            raise ValueError("EFFECTIVE_OCP_VERSIONS_FILE must be specified")
+        effective_ocp_versions = load_effective_ocp_versions(effective_path)
+        unknown_minors = sorted(set(effective_ocp_versions) - set(raw_ocp_versions))
+        if unknown_minors:
+            raise ValueError(
+                f"effective OCP versions contain unknown minors: {', '.join(unknown_minors)}"
+            )
+        ocp_versions = effective_ocp_versions
+        logger.info(
+            "Using %d effective OCP version(s) after signed-driver filtering",
+            len(ocp_versions),
+        )
+    else:
+        ocp_versions = raw_ocp_versions
 
     # Version tracking exists to decide which tests to trigger. Only the latest
     # GPU Operator channels are eligible for new tests, so historical channels
