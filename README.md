@@ -103,6 +103,71 @@ See the [Testing native DRA with GPU Operator](#testing-native-dra-with-gpu-oper
 below for the "native-dra" testcase, which is part of the `nvidiagpu` feature/suite and reuses
 the `NVIDIAGPU_*` variables above (no separate variables of its own).
 
+OpenShift Virtualization (CNV)-specific parameters for the script are controlled by the
+following environment variables:
+- `CNV_SUBSCRIPTION_CHANNEL`: kubevirt-hyperconverged subscription channel to be used.  If not
+  specified, the package manifest's default channel is used - _optional_
+- `CNV_CLEANUP`: boolean flag to cleanup resources created by the testcase after testcase
+  execution - Default value is true - _required only when cleanup is not needed_
+
+### Testing OpenShift Virtualization (CNV) installation
+
+The `cnv` feature/suite installs OpenShift Virtualization (the `kubevirt-hyperconverged`
+operator from `redhat-operators`) on the cluster and reports its installation status:
+
+```bash
+KUBECONFIG=<path> TEST_FEATURES=cnv TEST_LABELS='nvidia-ci,cnv' make run-tests
+```
+
+The testcase is idempotent: when OpenShift Virtualization is already installed and the
+HyperConverged resource reports Available, it only verifies and reports the installation
+status. It covers **installation checks only** - operator installed, CNV APIs served,
+HyperConverged Available and the component deployments (virt-operator, CDI, network
+addons, SSP) ready - and deliberately does not claim the cluster can run virtual
+machines; that requires worker nodes with nested virtualization or bare metal and is
+validated by separate testcases.
+
+### Preparing an environment for GPU/CNV validation (envprep)
+
+The `envprep` feature/suite stages everything the GPU and CNV validation needs
+that does not require a GPU worker node, and is safe to re-run (idempotent; it
+adopts resources that already exist and leaves them installed):
+
+```bash
+KUBECONFIG=<path> TEST_FEATURES=envprep TEST_LABELS='nvidia-ci,envprep' make run-tests
+```
+
+It covers three steps, each also runnable individually via its label
+(`nfd-install`, `gpu-operator-install`, `vm-storage`):
+
+1. **NFD** (`nfd-install`): deploys the NFD operator and CR instance (from the
+   CSV alm-examples), and verifies nodes are labeled in the vendor-only PCI
+   format the GPU suites check for (e.g. `pci-10de.present`)
+2. **GPU Operator** (`gpu-operator-install`): installation check only - the
+   Subscription and CSV, no ClusterPolicy (that is created by the `nvidiagpu`
+   suite once a GPU node is labeled)
+3. **VM storage** (`vm-storage`): configures the HostPath Provisioner and the
+   `hostpath-cnv` StorageClass for VM disks (cloud-backed PVCs cannot be
+   mounted by VMs on bare-metal workers), and validates the full provisioning
+   path with a test PVC
+
+The `preflight` feature/suite complements it by *verifying* the environment
+assumptions before any of this runs:
+
+```bash
+KUBECONFIG=<path> TEST_FEATURES=preflight TEST_LABELS='nvidia-ci,preflight' make run-tests
+```
+
+NOTE on ordering: the `vm-storage` step requires OpenShift Virtualization to be
+installed first (the HostPath Provisioner CRD comes with the CNV operator) - it
+skips with a pointer to the `cnv` suite when CNV is absent. The recommended
+order on a fresh cluster is therefore: `preflight` -> `cnv` -> `envprep` (or
+re-run `envprep` after `cnv` to pick up `vm-storage`).
+
+NOTE on label filters: combine labels with `&&` (AND). In current Ginkgo
+versions a comma in `--label-filter` acts as OR, e.g. to run a single envprep
+step use `TEST_LABELS='nvidia-ci && vm-storage'`.
+
 NVIDIA Network Operator-specific (NNO) parameters for the script are controlled by the following environment variables:
 
 - `NVIDIANETWORK_CATALOGSOURCE`: custom catalogsource to be used.  If not specified, the default "certified-operators" catalog is used - *optional*
