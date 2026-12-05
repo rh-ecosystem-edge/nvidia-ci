@@ -35,7 +35,7 @@ func ParseExplicitPrecompiledOFEDPullSpec(
 	if selected != nil {
 		selected.Version = strings.TrimSuffix(tag, suffix)
 	}
-	if selected == nil || !driverVersionRegexp.MatchString(selected.Version) {
+	if selected == nil || !driverVersionRegexp.MatchString(dottedOFEDVersion(selected.Version)) {
 		return nil, fmt.Errorf("requested image tag %q has no valid OFED base version", tag)
 	}
 	return selected, nil
