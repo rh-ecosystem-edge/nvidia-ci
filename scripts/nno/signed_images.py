@@ -55,8 +55,11 @@ def nno_channel(image):
     """CI policy: test a signed driver with its matching quarterly NNO channel."""
     match = image_re.fullmatch(image)
     tag = tag_re.fullmatch(match['tag']) if match else None
-    release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+',
-                           tag['version']) if tag else None
+    version = tag['version'] if tag else ''
+    release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+', version)
+    if not release:
+        # DOCA 3.6 uses YYMM for the release prefix (for example, 2610.0.60-1).
+        release = re.fullmatch(r'([0-9]{2})(01|04|07|10)\.[0-9]+\.[0-9]+-[0-9]+', version)
     if not release:
         raise ValueError(f'cannot derive an NNO release channel from staging driver image: {image}')
     return f'v{int(release[1])}.{int(release[2])}'
