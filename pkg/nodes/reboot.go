@@ -17,6 +17,14 @@ const (
 	rebootPodNamespace = "default"
 	rebootPodImage     = "registry.access.redhat.com/ubi9/ubi-minimal:latest"
 	cleanupTimeout     = 10 * time.Second
+
+	// NodeRebootTimeout is how long to wait for a node to come back Ready
+	// after a reboot has been triggered.
+	NodeRebootTimeout = 15 * time.Minute
+
+	// PostRebootClusterPolicyTimeout is how long to wait for the
+	// ClusterPolicy to become ready again after a node reboot.
+	PostRebootClusterPolicyTimeout = 12 * time.Minute
 )
 
 // RebootNode triggers a reboot of the specified node by creating a privileged
@@ -154,8 +162,8 @@ func RebootNode(apiClient *clients.Settings, nodeName string) error {
 			}
 
 			// Graceful node shutdown (KEP-2000): kubelet sets the
-			// pod-level reason to "Shutdown" before terminating pods.
-			if p.Status.Reason == "Shutdown" {
+			// pod-level reason to "Terminated" before terminating pods.
+			if p.Status.Reason == "Terminated" {
 				glog.V(100).Infof("Reboot pod %s terminated during graceful node shutdown", podName)
 
 				return nil
