@@ -235,7 +235,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
 			// if any of the following labels are present, the operator should be kept
-			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing"}
+			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
@@ -1369,6 +1369,64 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				workloadBuilder.Error())
 		})
 
+		It("Validate GPU functionality after worker node reboot", Label("reboot"), func() {
+			if !mig.IsLabelInFilter("reboot") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'reboot' label not present in ginkgo label filter")
+				Skip("Test skipped: 'reboot' label not present in ginkgo label filter")
+			}
+
+			By("Get GPU worker nodes")
+			gpuNodeSelector := fmt.Sprintf("%s=,%s=true",
+				inittools.GeneralConfig.WorkerLabel, nvidiagpu.NvidiaGPULabel)
+			gpuWorkerNodes, err := nodes.List(inittools.APIClient,
+				metav1.ListOptions{LabelSelector: gpuNodeSelector})
+			Expect(err).ToNot(HaveOccurred(), "error listing GPU worker nodes: %v", err)
+			Expect(gpuWorkerNodes).ToNot(BeEmpty(), "no GPU worker nodes found")
+
+			targetNode := gpuWorkerNodes[0]
+			targetNodeName := targetNode.Object.Name
+			glog.V(gpuparams.GpuLogLevel).Infof("Selected GPU worker node for reboot test: %s", targetNodeName)
+
+			By("Get cluster architecture")
+			clusterArch, err := get.GetClusterArchitecture(inittools.APIClient, WorkerNodeSelector)
+			Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture: %v", err)
+
+			By(fmt.Sprintf("Run pre-reboot gpu-burn on node %s", targetNodeName))
+			runGPUBurnOnNode("gpu-burn-pre-reboot", targetNodeName, clusterArch)
+
+			By("Capture BootID before reboot")
+			bootIDCtx, bootIDCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			freshNode, err := inittools.APIClient.CoreV1Interface.Nodes().Get(
+				bootIDCtx, targetNodeName, metav1.GetOptions{})
+			bootIDCancel()
+			Expect(err).ToNot(HaveOccurred(), "error refreshing node %s before capturing BootID: %v",
+				targetNodeName, err)
+
+			originalBootID := freshNode.Status.NodeInfo.BootID
+			glog.V(gpuparams.GpuLogLevel).Infof("Node %s BootID before reboot: %s", targetNodeName, originalBootID)
+
+			By(fmt.Sprintf("Trigger reboot on node %s", targetNodeName))
+			err = nodes.RebootNode(inittools.APIClient, targetNodeName)
+			Expect(err).ToNot(HaveOccurred(), "error triggering reboot on node %s: %v", targetNodeName, err)
+
+			By(fmt.Sprintf("Wait for node %s to reboot (BootID change) and become Ready", targetNodeName))
+			err = nodes.WaitForNodeReboot(inittools.APIClient, targetNodeName, originalBootID, nodes.NodeRebootTimeout)
+			Expect(err).ToNot(HaveOccurred(), "node %s did not complete reboot: %v", targetNodeName, err)
+			glog.V(gpuparams.GpuLogLevel).Infof("Node %s is Ready with new BootID after reboot", targetNodeName)
+
+			By("Wait for ClusterPolicy to be ready after reboot")
+			err = wait.ClusterPolicyReady(inittools.APIClient, nvidiagpu.ClusterPolicyName,
+				nvidiagpu.ClusterPolicyReadyCheckInterval, nodes.PostRebootClusterPolicyTimeout)
+			Expect(err).ToNot(HaveOccurred(), "ClusterPolicy did not become ready after reboot: %v", err)
+			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy is ready after reboot")
+
+			By(fmt.Sprintf("Run post-reboot gpu-burn on node %s", targetNodeName))
+			runGPUBurnOnNode("gpu-burn-post-reboot", targetNodeName, clusterArch)
+
+			glog.V(gpuparams.GpuLogLevel).Infof("Reboot test passed: GPU functionality validated on node %s after reboot",
+				targetNodeName)
+		})
+
 		It("Upgrade NVIDIA GPU Operator", Label("operator-upgrade"), func() {
 
 			if OperatorUpgradeToChannel == UndefinedValue {
@@ -2067,4 +2125,43 @@ func cleanupGPUBurnNamespace() {
 		Expect(err).ToNot(HaveOccurred(), "Error deleting burn namespace: %v", err)
 		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", burn.Namespace)
 	}
+}
+
+func runGPUBurnOnNode(podName, nodeName, clusterArch string) {
+	burnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient,
+		podName, burn.Namespace, BurnImageName[clusterArch],
+		"gpu", 1, nvidiagpu.BurnPodCreationTimeout)
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod %s: %v", podName, err)
+
+	burnPod.Spec.NodeName = nodeName
+	burnPod.Spec.NodeSelector = nil
+
+	_, err = inittools.APIClient.Pods(burn.Namespace).Create(context.TODO(),
+		burnPod, metav1.CreateOptions{})
+	Expect(err).ToNot(HaveOccurred(), "error deploying gpu-burn pod %s: %v", podName, err)
+
+	burnPodPulled, err := pod.Pull(inittools.APIClient, podName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod %s: %v", podName, err)
+
+	defer func() {
+		defer GinkgoRecover()
+		if p, e := pod.Pull(inittools.APIClient, podName, burn.Namespace); e == nil {
+			_, _ = p.Delete()
+		}
+	}()
+
+	err = burnPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s was not scheduled: %v", podName, err)
+
+	err = burnPodPulled.WaitUntilRunningOrSucceeded(nvidiagpu.BurnPodRunningTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s did not reach Running: %v", podName, err)
+
+	err = burnPodPulled.WaitUntilInStatus(corev1.PodSucceeded, nvidiagpu.BurnPodSuccessTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s did not succeed: %v", podName, err)
+
+	burnLogs, err := burnPodPulled.GetLog(nvidiagpu.BurnLogCollectionPeriod, "gpu-burn-ctr")
+	Expect(err).ToNot(HaveOccurred(), "error getting gpu-burn pod %s logs: %v", podName, err)
+	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn %s logs:\n%s", podName, burnLogs)
+
+	mig.CheckGPUBurnPodLogs(burnLogs, 1)
 }
