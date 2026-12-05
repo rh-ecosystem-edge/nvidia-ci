@@ -78,6 +78,20 @@ class SignedGPUPolicyTests(unittest.TestCase):
                 patch = json.loads(json.loads(self.capture.read_text())["NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH"])
                 self.assertEqual(patch, DMA_BUF_PATCH)
 
+    def test_prepared_ofed_uses_the_same_gpu_configuration(self):
+        self.handoff.unlink()
+        (self.shared / "nno-precompiled-pullspec").write_text("prepared-image\n")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("NVIDIAGPU_USE_PRECOMPILED_DRIVER", json.loads(self.capture.read_text()))
+
+        self.env["NNO_USE_PREPARED_OFED"] = "true"
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        captured = json.loads(self.capture.read_text())
+        self.assertEqual(captured["NVIDIAGPU_USE_PRECOMPILED_DRIVER"], "true")
+        self.assertEqual(json.loads(captured["NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH"]), LEGACY_PATCH + DMA_BUF_PATCH)
+
     def test_regular_gpu_and_signed_network_keep_existing_patch(self):
         """Leave policy and precompiled mode unchanged outside the signed GPU gate."""
         for case in ["no-shared-dir", "no-handoff", "empty-handoff", "network", "all"]:
