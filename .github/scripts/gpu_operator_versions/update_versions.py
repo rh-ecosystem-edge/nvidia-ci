@@ -513,6 +513,11 @@ def main():
         test_command_suffix=settings.test_command_suffix
     )
 
+    if not any(command.startswith("/test ") for command in tests_commands):
+        logger.info("No test commands generated; leaving version file unchanged")
+        save_tests_commands(set(), settings.tests_to_trigger_file_path)
+        return
+
     with open(settings.version_file_path, "w") as json_f:
         json.dump(final_versions, json_f, indent=4)
         json_f.write("\n")

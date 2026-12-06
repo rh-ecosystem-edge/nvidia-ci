@@ -596,8 +596,8 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
         # Catalog API should not be called
         mock_fetch.assert_not_called()
 
-    def test_catalog_filtering_uses_raw_minors_when_effective_map_is_empty(self):
-        """Catalog eligibility must still be checked when signed OCP selection is empty."""
+    def test_catalog_available_version_is_not_tracked_without_testable_ocp(self):
+        """A catalog-available version must remain untracked until a test can run."""
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             version_file = temp_path / "versions.json"
@@ -642,7 +642,7 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
                 return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
             ), patch(
                 "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries",
-                return_value=[]
+                return_value=[{"version": "25.1.1", "ocp_version": "4.12"}]
             ) as fetch_catalog:
                 main()
 
