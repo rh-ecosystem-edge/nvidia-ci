@@ -1,14 +1,10 @@
 ## Troubleshooting
 
-If the failure is related to authentication or permissions, check the `MAINTAINER_PERSONAL_ACCESS_TOKEN` secret:
+The `/test` comment step uses the workflow's built-in `github.token` (GitHub Actions app token).
 
-1. Go to **Repository Settings > Secrets and variables > Actions**
-2. Verify `MAINTAINER_PERSONAL_ACCESS_TOKEN` exists and is not expired
-3. If expired, create a new fine-grained PAT:
-   - GitHub Settings > Developer settings > Personal access tokens > Fine-grained tokens
-   - Name: `nvidia-ci-automated-tests`
-   - Resource owner: `rh-ecosystem-edge`
-   - Repository: `nvidia-ci` only
-   - Permissions: Contents (R/W), Pull requests (R/W)
-   - Request org admin approval (see [GitHub docs](https://docs.github.com/en/organizations/managing-programmatic-access-to-your-organization/managing-requests-for-personal-access-tokens-in-your-organization))
-   - Update the repository secret with the new token
+If the step fails with an authentication or permissions error:
+
+1. Verify the workflow has `pull-requests: write` permission (set in the workflow YAML)
+2. Check that `github.token` is not restricted by repository or organization settings
+   - Go to **Repository Settings > Actions > General > Workflow permissions**
+   - Ensure "Read and write permissions" is selected
