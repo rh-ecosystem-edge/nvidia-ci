@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,9 +9,11 @@ from gpu_operator_versions import driver_images
 
 
 def response(payload):
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     return SimpleNamespace(
         raise_for_status=lambda: None,
-        json=lambda: payload,
+        iter_content=lambda chunk_size: iter([body]),
+        close=lambda: None,
     )
 
 
@@ -37,8 +40,29 @@ class DriverImageTests(unittest.TestCase):
         self.assertEqual(
             driver_images.release_controller_url("4.22.2", "arm64"),
             "https://arm64.ocp.releases.ci.openshift.org/api/v1/"
+            "releasestream/4-stable-arm64/release/4.22.2",
+        )
+        self.assertEqual(
+            driver_images.release_controller_url("5.0.3", "amd64"),
+            "https://amd64.ocp.releases.ci.openshift.org/api/v1/"
+            "releasestream/5-stable/release/5.0.3",
+        )
+
+    def test_release_controller_url_normalizes_architecture_aliases(self):
+        self.assertEqual(
+            driver_images.release_controller_url("4.22.2", "x86_64"),
+            "https://amd64.ocp.releases.ci.openshift.org/api/v1/"
             "releasestream/4-stable/release/4.22.2",
         )
+        self.assertEqual(
+            driver_images.release_controller_url("5.0.3", "aarch64"),
+            "https://arm64.ocp.releases.ci.openshift.org/api/v1/"
+            "releasestream/5-stable-arm64/release/5.0.3",
+        )
+
+    def test_release_controller_url_rejects_multi(self):
+        with self.assertRaisesRegex(ValueError, "unsupported release-controller architecture: multi"):
+            driver_images.release_controller_url("4.22.2", "multi")
 
     def test_release_info_selects_default_rhel_coreos_stream_for_ocp_4(self):
         release = {
@@ -70,11 +94,13 @@ class DriverImageTests(unittest.TestCase):
         ) as get:
             info = driver_images.release_info("4.22.24", "amd64")
 
-        self.assertEqual(info["kernel_version"], "5.14.0-2.el9_8")
+        self.assertEqual(info["kernel_version"], "5.14.0-2.el9_8.x86_64")
         self.assertEqual(info["rhel_version"], "9.8")
         self.assertEqual(info["os_stream"], "rhel-coreos")
+        self.assertEqual(info["source"], "release-controller-rpm-diff")
         self.assertIn("amd64.ocp.releases.ci.openshift.org", get.call_args.args[0])
         self.assertIn("/4-stable/release/4.22.24", get.call_args.args[0])
+        self.assertEqual(get.call_count, 1)
 
     def test_release_info_selects_default_rhel_coreos_10_stream_for_ocp_5(self):
         release = {
@@ -104,9 +130,106 @@ class DriverImageTests(unittest.TestCase):
         with patch.object(driver_images.requests, "get", return_value=response(release)):
             info = driver_images.release_info("5.0.3", "amd64")
 
-        self.assertEqual(info["kernel_version"], "6.12.0-2.el10_2")
+        self.assertEqual(info["kernel_version"], "6.12.0-2.el10_2.x86_64")
         self.assertEqual(info["rhel_version"], "10.2")
         self.assertEqual(info["os_stream"], "rhel-coreos-10")
+
+    def test_missing_rpm_diff_kernel_uses_verified_commitmeta(self):
+        release = {
+            "name": "4.20.0",
+            "nodeImageStreams": [
+                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}}
+            ],
+        }
+        release_text = (
+            b"  machine-os       9.6.20250925-0 Red Hat Enterprise Linux CoreOS\n"
+            b"  rhel-coreos                                    "
+            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:test\n"
+        )
+        commitmeta = {
+            "version": "9.6.20250925-0",
+            "coreos-assembler.basearch": "x86_64",
+            "ostree.linux": "5.14.0-570.49.1.el9_6.x86_64",
+        }
+
+        with patch.object(
+            driver_images.requests,
+            "get",
+            side_effect=[response(release), response(release_text), response(commitmeta)],
+        ) as get:
+            info = driver_images.release_info("4.20.0", "amd64")
+
+        self.assertEqual(info["kernel_version"], "5.14.0-570.49.1.el9_6.x86_64")
+        self.assertEqual(info["rhel_version"], "9.6")
+        self.assertEqual(info["source"], "rhcos-commitmeta")
+        self.assertIn("mirror.openshift.com/pub/openshift-v4/x86_64", get.call_args_list[1].args[0])
+        self.assertIn(
+            "streams/rhel-9.6/builds/9.6.20250925-0/x86_64/commitmeta.json",
+            get.call_args_list[2].args[0],
+        )
+
+    def test_invalid_api_kernel_uses_verified_commitmeta(self):
+        release = {
+            "name": "4.20.0",
+            "nodeImageStreams": [
+                {
+                    "tag": "rhel-coreos",
+                    "rpmDiff": {"changed": {"kernel": {"new": "not-a-kernel"}}},
+                }
+            ],
+        }
+        release_text = (
+            b"  machine-os       9.6.20250925-0 Red Hat Enterprise Linux CoreOS\n"
+            b"  rhel-coreos                                    "
+            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:test\n"
+        )
+        commitmeta = {
+            "version": "9.6.20250925-0",
+            "coreos-assembler.basearch": "x86_64",
+            "ostree.linux": "5.14.0-570.49.1.el9_6.x86_64",
+        }
+
+        with patch.object(
+            driver_images.requests,
+            "get",
+            side_effect=[response(release), response(release_text), response(commitmeta)],
+        ):
+            info = driver_images.release_info("4.20.0", "amd64")
+
+        self.assertEqual(info["kernel_version"], "5.14.0-570.49.1.el9_6.x86_64")
+        self.assertEqual(info["source"], "rhcos-commitmeta")
+
+    def test_mismatched_machine_os_does_not_answer_rhel_coreos_nine(self):
+        release = {
+            "name": "4.22.24",
+            "nodeImageStreams": [
+                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}}
+            ],
+        }
+        release_text = (
+            b"  machine-os       10.2.20261118-0 Red Hat Enterprise Linux CoreOS 10.2\n"
+            b"  rhel-coreos                                    "
+            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:nine\n"
+            b"  rhel-coreos-10                                 "
+            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:ten\n"
+        )
+
+        with patch.object(
+            driver_images.requests,
+            "get",
+            side_effect=[response(release), response(release_text)],
+        ) as get:
+            with self.assertRaisesRegex(
+                ValueError,
+                "unable to retrieve a verified kernel.*machine-os build",
+            ):
+                driver_images.release_info("4.22.24", "amd64")
+
+        self.assertEqual(get.call_count, 2)
+
+    def test_conflicting_kernel_architecture_is_invalid(self):
+        with self.assertRaisesRegex(ValueError, "does not match requested architecture suffix"):
+            driver_images.normalize_kernel_version("5.14.0-1.el9_8.aarch64", "amd64")
 
     def test_release_info_rejects_mismatched_release_name(self):
         release = {"name": "4.22.23", "nodeImageStreams": []}
@@ -160,15 +283,23 @@ class DriverImageTests(unittest.TestCase):
     def test_no_matching_tags_is_unavailable_not_an_error(self):
         with patch.object(driver_images, "release_info", return_value={
             "version": "4.22.2",
+            "architecture": "amd64",
             "kernel_version": "5.14.0-1.el9_4.x86_64",
             "rhel_version": "9.4",
             "os_stream": "rhel-coreos",
+            "source": "release-controller-rpm-diff",
+            "source_url": "https://example.invalid/release",
         }), patch.object(driver_images, "find_gpu_drivers", return_value=[]):
             result = driver_images.check_driver_availability("4.22.2", "amd64")
 
         self.assertFalse(result["available"])
         self.assertEqual(result["gpu_repository"], "nvidia/gpu-driver-rhel9")
         self.assertEqual(result["os_stream"], "rhel-coreos")
+
+    def test_pyxis_response_must_have_data_list(self):
+        with patch.object(driver_images, "_get_json", return_value={}):
+            with self.assertRaisesRegex(ValueError, "invalid data"):
+                list(driver_images._iter_pyxis_images("nvidia/gpu-driver-rhel9"))
 
     def test_request_failure_propagates(self):
         with patch.object(
@@ -180,12 +311,8 @@ class DriverImageTests(unittest.TestCase):
                 driver_images.release_info("4.22.2", "amd64")
 
     def test_invalid_json_fails(self):
-        invalid_response = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: (_ for _ in ()).throw(ValueError("invalid JSON")),
-        )
-        with patch.object(driver_images.requests, "get", return_value=invalid_response):
-            with self.assertRaisesRegex(ValueError, "invalid JSON"):
+        with patch.object(driver_images.requests, "get", return_value=response(b"not json")):
+            with self.assertRaisesRegex(ValueError, "Expecting value"):
                 driver_images.release_info("4.22.2", "amd64")
 
 
