@@ -445,6 +445,13 @@
   ],
   "4.16": [
     {
+      "num": 2129280464999944192,
+      "timestamp": 1796497838,
+      "status": "SUCCESS",
+      "url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_microshift/7853/pull-ci-openshift-microshift-release-4.16-e2e-aws-nvidia-device-plugin/2129280464999944192/",
+      "microshift_version": "4.16.0_0.nightly_2026_11_25_195337_20261130075134_838b37f1a6"
+    },
+    {
       "num": 2127298101252198400,
       "timestamp": 1796024635,
       "status": "SUCCESS",
