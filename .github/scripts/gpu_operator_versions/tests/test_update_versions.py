@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 import unittest.mock
@@ -902,6 +903,62 @@ class TestMain(unittest.TestCase):
             warnings = warnings_file.read_text()
             self.assertIn("OCP 5.0", warnings)
             self.assertIn("matched no eligible releases", warnings)
+
+    def test_driver_filtering_skips_delayed_ocp_minor_commands(self):
+        """A delayed OpenShift minor must not receive signed test commands."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
+            effective_file = temp_path / "effective_ocp_versions.json"
+            old_versions = {
+                "gpu-main-latest": "A",
+                "gpu-operator": {"25.1": "25.1.0"},
+                "ocp": {"4.12": "4.12.1", "4.14": "4.14.1"},
+            }
+            version_file.write_text(json.dumps(old_versions))
+            tests_file.write_text("stale command\n")
+            warnings_file.write_text("")
+            effective_file.write_text(json.dumps({"4.12": "4.12.1"}))
+
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
+                support_matrix=default_support_matrix,
+                support_policies=build_explicit_support_policies(default_support_matrix),
+                check_catalog_availability=False,
+                test_command_suffix="-signed"
+            )
+
+            with patch.dict(os.environ, {
+                "ENABLE_DRIVER_FILTERING": "true",
+                "EFFECTIVE_OCP_VERSIONS_FILE": str(effective_file),
+            }), patch(
+                "gpu_operator_versions.update_versions.Settings",
+                return_value=settings,
+            ), patch(
+                "gpu_operator_versions.update_versions.get_sha",
+                return_value="A",
+            ), patch(
+                "gpu_operator_versions.update_versions.get_operator_versions",
+                return_value={"25.1": "25.1.1"},
+            ), patch(
+                "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
+            ):
+                main()
+
+            expected_versions = copy.deepcopy(old_versions)
+            expected_versions["gpu-operator"]["25.1"] = "25.1.1"
+            self.assertEqual(json.loads(version_file.read_text()), expected_versions)
+            self.assertEqual(
+                tests_file.read_text(),
+                "/test 4.12-stable-nvidia-gpu-operator-e2e-25-1-x-signed\n",
+            )
+            self.assertNotIn("4.14", tests_file.read_text())
 
     def test_changes_write_canonical_json_with_trailing_newline(self):
         """A real update should use stable JSON formatting."""
