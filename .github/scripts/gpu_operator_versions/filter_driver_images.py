@@ -9,30 +9,26 @@ from pathlib import Path
 from typing import Any
 
 from common.utils import logger
-from gpu_operator_versions.driver_images import (
-    check_driver_availability,
-    release_payload,
-)
+from gpu_operator_versions.driver_images import check_driver_availability
 from gpu_operator_versions.openshift import fetch_ocp_versions
 from gpu_operator_versions.settings import Settings, build_support_policies
 from gpu_operator_versions.update_versions import get_active_ocp_versions
 
-AvailabilityChecker = Callable[[str, str, Path], dict[str, Any]]
+AvailabilityChecker = Callable[[str, str], dict[str, Any]]
 
 
 def project_ocp_versions(
     raw_ocp_versions: dict[str, str],
     active_minors: list[str],
     architecture: str,
-    auth_file: Path,
     checker: AvailabilityChecker = check_driver_availability,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Return testable OCP versions and delayed raw patches.
 
-    A minor is testable only when its raw patch has a matching driver image. A
-    successful lookup with no matching tags makes the patch ineligible and omits
-    the minor from the effective map. Tool, registry, authentication, OCP
-    metadata, Driver Toolkit metadata, and parsing errors propagate so the
+    A minor is testable only when its raw patch has a matching driver image on
+    the default supported RHCOS stream. A successful lookup with no matching
+    images makes the patch ineligible and omits the minor from the effective
+    map. Public API, OpenShift metadata, and parsing errors propagate so the
     workflow fails.
     """
     effective: dict[str, str] = {}
@@ -40,9 +36,7 @@ def project_ocp_versions(
 
     for minor in sorted(active_minors):
         raw_patch = raw_ocp_versions[minor]
-        raw_result = checker(
-            release_payload(raw_patch, architecture), architecture, auth_file
-        )
+        raw_result = checker(raw_patch, architecture)
 
         if raw_result["available"]:
             effective[minor] = raw_patch
@@ -53,6 +47,7 @@ def project_ocp_versions(
             "raw_ocp_patch": raw_patch,
             "kernel_version": raw_result["kernel_version"],
             "rhel_version": raw_result["rhel_version"],
+            "os_stream": raw_result.get("os_stream"),
             "gpu_repository": raw_result["gpu_repository"],
             "driver_versions": raw_result["driver_versions"],
         })
@@ -77,7 +72,6 @@ def main() -> None:
         os.environ.get("DELAYED_DRIVER_IMAGES_FILE", "delayed_driver_images.json")
     )
     architecture = os.environ.get("GPU_DRIVER_ARCHITECTURE", "amd64")
-    auth_file = Path(os.environ["REGISTRY_AUTH_FILE"])
 
     settings = Settings()
     raw_ocp_versions = fetch_ocp_versions(settings)
@@ -89,7 +83,6 @@ def main() -> None:
         raw_ocp_versions,
         active_minors,
         architecture,
-        auth_file,
     )
 
     _write_json(effective_path, effective)
