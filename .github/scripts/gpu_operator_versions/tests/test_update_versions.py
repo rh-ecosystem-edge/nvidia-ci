@@ -596,6 +596,63 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
         # Catalog API should not be called
         mock_fetch.assert_not_called()
 
+    def test_catalog_filtering_uses_raw_minors_when_effective_map_is_empty(self):
+        """Catalog eligibility must still be checked when signed OCP selection is empty."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            version_file = temp_path / "versions.json"
+            tests_file = temp_path / "tests_to_trigger.txt"
+            warnings_file = temp_path / "config_warnings.txt"
+            effective_file = temp_path / "effective_ocp_versions.json"
+            old_versions = {
+                "gpu-main-latest": "A",
+                "gpu-operator": {"25.1": "25.1.0"},
+                "ocp": {"4.12": "4.12.1", "4.14": "4.14.1"},
+            }
+            version_file.write_text(json.dumps(old_versions))
+            tests_file.write_text("")
+            warnings_file.write_text("")
+            effective_file.write_text("{}")
+
+            settings = SimpleNamespace(
+                version_file_path=str(version_file),
+                tests_to_trigger_file_path=str(tests_file),
+                warnings_file_path=str(warnings_file),
+                allowed_ocp_versions="",
+                support_matrix=default_support_matrix,
+                support_policies=build_explicit_support_policies(default_support_matrix),
+                check_catalog_availability=True,
+                test_command_suffix="-signed"
+            )
+
+            with patch.dict(os.environ, {
+                "ENABLE_DRIVER_FILTERING": "true",
+                "EFFECTIVE_OCP_VERSIONS_FILE": str(effective_file),
+            }), patch(
+                "gpu_operator_versions.update_versions.Settings",
+                return_value=settings,
+            ), patch(
+                "gpu_operator_versions.update_versions.get_sha",
+                return_value="A",
+            ), patch(
+                "gpu_operator_versions.update_versions.get_operator_versions",
+                return_value={"25.1": "25.1.1"},
+            ), patch(
+                "gpu_operator_versions.update_versions.fetch_ocp_versions",
+                return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
+            ), patch(
+                "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries",
+                return_value=[]
+            ) as fetch_catalog:
+                main()
+
+            self.assertEqual(json.loads(version_file.read_text()), old_versions)
+            self.assertEqual(tests_file.read_text(), "")
+            self.assertEqual(
+                set(fetch_catalog.call_args.kwargs["ocp_versions"]),
+                {"4.12", "4.14"},
+            )
+
     def test_catalog_filtering_in_calculate_diffs(self):
         """Catalog filtering should remove unavailable GPU versions from diffs."""
         old_versions = {
@@ -624,7 +681,8 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
         with patch('gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries',
                   return_value=mock_entries):
             diffs, _ = calculate_diffs(
-                old_versions, new_versions, ocp_versions, support_matrix, check_catalog=True
+                old_versions, new_versions, catalog_ocp_versions=ocp_versions,
+                support_matrix=support_matrix, check_catalog=True
             )
 
         # Only 25.4 should be in diffs (25.3 filtered out due to catalog unavailability)
