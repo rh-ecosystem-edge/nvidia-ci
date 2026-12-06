@@ -14,6 +14,7 @@ from signed_images import nno_channel
 SCRIPT = Path(__file__).with_name("validate-signed-request.py")
 KERNEL = "5.14.0-687.48.1.el9_8.x86_64"
 IMAGE = f"registry.stage.redhat.io/nvidia/doca-driver-rhel9:26.07-0.7.7.0-{KERNEL}-rhel9.8-amd64"
+RELEASE_DIGEST = "sha256:" + "b" * 64
 REQUEST = {
     "schema_version": 1,
     "pairs": [{
@@ -48,6 +49,7 @@ class RequestTests(unittest.TestCase):
             result = self.invoke(root, request)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "shared/dpf-openshift-version").read_text(), "4.22.15\n")
+            self.assertFalse((root / "shared/dpf-release-payload").exists())
             self.assertEqual((root / "shared/ofed-pullspec").read_text(), IMAGE + "\n")
             normalized = (root / "shared/nno-doca2-signed-request.json").read_text()
             self.assertEqual(normalized, (root / "artifacts/nno-doca2-signed-request.json").read_text())
@@ -56,6 +58,40 @@ class RequestTests(unittest.TestCase):
                 "job_name": "manual-signed", "build_id": "123", "pull_number": "42",
                 "pull_sha": "abcdef", "pull_refs": "main:abc,42:def",
             })
+
+    def test_release_digest_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = copy.deepcopy(REQUEST)
+            request["pairs"][0]["openshift_release_digest"] = RELEASE_DIGEST
+            result = self.invoke(root, request)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = root / "shared/dpf-release-payload"
+            self.assertEqual(payload.read_text(), f"quay.io/openshift-release-dev/ocp-release@{RELEASE_DIGEST}\n")
+            for output in ("shared", "artifacts"):
+                normalized = json.loads((root / output / "nno-doca2-signed-request.json").read_text())
+                self.assertEqual(normalized["pairs"], request["pairs"])
+
+            result = self.invoke(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(payload.exists())
+
+    def test_release_digest_requires_amd64_and_canonical_version(self):
+        for version, architecture in [("4.22.15-multi", "amd64"), ("4.22.15", "arm64")]:
+            with self.subTest(version=version, architecture=architecture), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                request = copy.deepcopy(REQUEST)
+                pair = request["pairs"][0]
+                pair["openshift_release_digest"] = RELEASE_DIGEST
+                pair["openshift_version"] = version
+                if architecture == "arm64":
+                    kernel = KERNEL.replace("x86_64", "aarch64")
+                    pair["driver_requested"] = {"image": IMAGE.replace(KERNEL, kernel).replace("-amd64", "-arm64"),
+                                                "kernel": kernel, "architecture": architecture}
+                result = self.invoke(root, request)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires an amd64 driver", result.stderr)
+                self.assertFalse((root / "shared").exists())
 
     def test_suffix_and_digest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -109,6 +145,9 @@ class RequestTests(unittest.TestCase):
             ("minor-version", "openshift_version", "4.22"),
             ("version-type", "openshift_version", 4.22),
             ("bad-version", "openshift_version", "4.22.0; touch /tmp/no"),
+            ("release-digest-type", "openshift_release_digest", None),
+            ("release-digest-empty", "openshift_release_digest", ""),
+            ("release-digest-invalid", "openshift_release_digest", "sha256:short"),
             ("missing-driver", "driver_requested", None),
         ]:
             request = copy.deepcopy(REQUEST)
