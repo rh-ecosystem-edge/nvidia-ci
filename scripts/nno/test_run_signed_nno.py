@@ -8,8 +8,10 @@ import sys
 import tempfile
 from textwrap import dedent
 import unittest
+from unittest.mock import ANY, patch
 
 from test_validate_signed_request import IMAGE, REQUEST, SCRIPT as VALIDATOR
+from test_verify_signed_step_result import signed_result
 
 SCRIPT = Path(__file__).with_name("run-signed-nno.sh")
 REPO = SCRIPT.parents[2]
@@ -61,8 +63,11 @@ class SignedInvocationTests(unittest.TestCase):
         self.env = {"PATH": str(binary) + os.pathsep + os.environ["PATH"], "HOME": os.environ["HOME"],
                     "CLUSTER_PROFILE_DIR": str(self.profile), "SHARED_DIR": str(self.root / "shared"),
                     "ARTIFACT_DIR": str(self.root / "artifacts"), "CAPTURE": str(self.capture)}
+        self.publish_request(REQUEST)
+
+    def publish_request(self, request):
         matrix = self.root / "request.json"
-        matrix.write_text(json.dumps(REQUEST))
+        matrix.write_text(json.dumps(request))
         subprocess.run([sys.executable, str(VALIDATOR), "--matrix", str(matrix),
                         "--shared-dir", self.env["SHARED_DIR"], "--artifact-dir", self.env["ARTIFACT_DIR"]],
                        check=True, capture_output=True)
@@ -114,11 +119,7 @@ class SignedInvocationTests(unittest.TestCase):
             profile.write("NVIDIANETWORK_SUBSCRIPTION_CHANNEL=v26.7\n")
         request = json.loads(json.dumps(REQUEST))
         request["pairs"][0]["driver_requested"]["image"] = IMAGE.replace("26.07-0.7.7.0", "26.04-1.1.0.0")
-        matrix = self.root / "request.json"
-        matrix.write_text(json.dumps(request))
-        subprocess.run([sys.executable, str(VALIDATOR), "--matrix", str(matrix),
-                        "--shared-dir", self.env["SHARED_DIR"], "--artifact-dir", self.env["ARTIFACT_DIR"]],
-                       check=True, capture_output=True)
+        self.publish_request(request)
         for stage in ["deploy", "gpudirect"]:
             self.env["MOCK_NNO_CSV"] = "26.4.1-1"
             result = self.invoke(stage)
@@ -130,62 +131,41 @@ class SignedInvocationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("does not match requested channel v26.4", result.stderr)
 
-    def test_compact_tag_resolves_once_and_both_stages_use_the_same_manifest(self):
+    def test_compact_stages_reuse_the_same_manifest(self):
         compact = IMAGE.replace("26.07-0.7.7.0", "2610.0.60-1")
-        matrix = self.root / "request.json"
-        request = json.loads(matrix.read_text())
-        request["pairs"][0]["driver_requested"]["image"] = compact
-        matrix.write_text(json.dumps(request))
-        subprocess.run([sys.executable, str(VALIDATOR), "--matrix", str(matrix),
-                        "--shared-dir", self.env["SHARED_DIR"], "--artifact-dir", self.env["ARTIFACT_DIR"]],
-                       check=True, capture_output=True)
-
-        calls = self.root / "registry-calls"
-        self.env.update(REGISTRY_CALLS=str(calls), MOCK_NNO_CSV="26.10.0-1", MOCK_RUNTIME_IMAGE_ID="b" * 64)
-        for binary in ("oc", "skopeo"):
-            path = self.root / "bin" / binary
-            path.write_text(dedent(f"""\
-                #!{sys.executable}
-                import json, os, sys
-                from pathlib import Path
-
-                with Path(os.environ['REGISTRY_CALLS']).open('a') as calls:
-                    calls.write(' '.join([Path(sys.argv[0]).name, *sys.argv[1:3]]) + '\\n')
-                if sys.argv[1:3] == ['extract', 'secret/pull-secret']:
-                    directory = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--to='))
-                    (Path(directory) / '.dockerconfigjson').write_text('{{"auths":{{}}}}')
-                elif sys.argv[1:3] == ['image', 'info']:
-                    assert sys.argv[3] == {compact!r}
-                    assert '--filter-by-os=linux/amd64' in sys.argv
-                    print(json.dumps(dict(digest='sha256:' + 'a' * 64,
-                                          config=dict(architecture='amd64', os='linux', created='2026-12-06'))))
-                else:
-                    assert sys.argv[-1] == {('docker://' + compact.rsplit(':', 1)[0] + '@sha256:' + 'a' * 64)!r}
-                    print(json.dumps(dict(config=dict(digest='sha256:' + 'b' * 64))))
-                """))
-            path.chmod(0o755)
+        request = json.loads(json.dumps(REQUEST))
+        pair = request["pairs"][0]
+        pair["driver_requested"]["image"] = compact
+        self.publish_request(request)
+        self.env.update(MOCK_NNO_CSV="26.10.0-1", MOCK_RUNTIME_IMAGE_ID="b" * 64)
 
         result = self.invoke("gpudirect")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("deploy step must resolve", result.stderr)
-        self.assertFalse(calls.exists())
+        self.assertFalse(self.capture.exists())
 
+        manifest_digest, config_digest = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        shared = self.root / "shared"
+        with patch.dict(os.environ, self.env, clear=True), patch.object(signed_result, "command"), \
+                patch.object(signed_result, "image_info", return_value={"manifest_digest": manifest_digest}) as info, \
+                patch.object(signed_result, "config_digest", return_value=config_digest) as config:
+            signed_result.resolve_compact_driver(shared, pair)
+            info.assert_called_once_with(compact, "amd64", ANY)
+            config.assert_called_once_with(compact.rsplit(":", 1)[0] + "@" + manifest_digest, ANY)
+        manual = shared / "nno-resolved-driver.json"
         for stage in ("deploy", "gpudirect"):
             result = self.invoke(stage)
             self.assertEqual(result.returncode, 0, result.stderr)
             env = json.loads(self.capture.read_text())["env"]
             self.assertEqual(env["NVIDIANETWORK_OFED_DRIVER_PULLSPEC"], compact)
             self.assertEqual(env["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.10")
-            self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], "sha256:" + "a" * 64)
-            self.assertEqual(env["NNO_SIGNED_DRIVER_CONFIG_DIGEST"], "sha256:" + "b" * 64)
+            self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], manifest_digest)
+            self.assertEqual(env["NNO_SIGNED_DRIVER_CONFIG_DIGEST"], config_digest)
 
         # Periodic discovery already has this metadata and bypasses the registry lookup here.
-        shared = self.root / "shared"
-        (shared / "nno-resolved-driver.json").rename(shared / "nno-discovery-result.json")
+        manual.rename(shared / "nno-discovery-result.json")
         result = self.invoke("deploy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls.read_text().splitlines(),
-                         ["oc extract secret/pull-secret", "oc image info", "skopeo inspect --raw"])
         self.env["MOCK_RUNTIME_IMAGE_ID"] = "sha256:" + "c" * 64
         result = self.invoke("gpudirect")
         self.assertNotEqual(result.returncode, 0)

@@ -234,7 +234,7 @@ func SelectPrecompiledOFEDForNNO(ctx context.Context, client CatalogClient, work
 			continue
 		}
 		candidate := mapCatalogImage(CatalogImage{Repository: repository}, tag, workers[0].KernelVersion)
-		if candidate == nil || !driverVersionRegexp.MatchString(dottedOFEDVersion(candidate.Version)) {
+		if candidate == nil || !driverVersionRegexp.MatchString(candidate.Version) {
 			continue
 		}
 		candidateFamily, err := DriverReleaseFamily(candidate.Version)
@@ -259,17 +259,14 @@ func (w OFEDWorker) tag(version string) string {
 	return fmt.Sprintf("%s-%s-%s-%s", version, w.KernelVersion, strings.TrimSpace(w.OSTag), w.Architecture)
 }
 
-// dottedOFEDVersion maps a compact version to the same numeric fields used by
-// legacy validation and ranking. Callers keep the registry version for pulls.
+// dottedOFEDVersion normalizes a compact version for validation only.
 func dottedOFEDVersion(version string) string {
 	return compactOFEDRegexp.ReplaceAllString(version, "$1.$2-$3")
 }
 
 func newerOFED(candidate, current *OFEDImage) bool {
 	a, b := candidate.Version, current.Version
-	aVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(a, ""))
-	bVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(b, ""))
-	if order := compareDottedVersion(aVersion, bVersion); order != 0 {
+	if order := compareDottedVersion(docaPrefixRegexp.ReplaceAllString(a, ""), docaPrefixRegexp.ReplaceAllString(b, "")); order != 0 {
 		return order > 0
 	}
 	aDOCA, bDOCA := docaPrefixRegexp.FindString(a), docaPrefixRegexp.FindString(b)
