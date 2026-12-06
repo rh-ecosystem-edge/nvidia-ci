@@ -596,8 +596,8 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
         # Catalog API should not be called
         mock_fetch.assert_not_called()
 
-    def test_catalog_available_version_is_not_tracked_without_testable_ocp(self):
-        """A catalog-available version must remain untracked until a test can run."""
+    def test_empty_effective_versions_skips_catalog_check(self):
+        """No catalog lookup is needed when no signed OpenShift version is testable."""
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             version_file = temp_path / "versions.json"
@@ -641,17 +641,14 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
                 "gpu_operator_versions.update_versions.fetch_ocp_versions",
                 return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
             ), patch(
-                "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries",
-                return_value=[{"version": "25.1.1", "ocp_version": "4.12"}]
+                "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries"
             ) as fetch_catalog:
                 main()
 
             self.assertEqual(json.loads(version_file.read_text()), old_versions)
             self.assertEqual(tests_file.read_text(), "")
-            self.assertEqual(
-                set(fetch_catalog.call_args.kwargs["ocp_versions"]),
-                {"4.12", "4.14"},
-            )
+            self.assertEqual(warnings_file.read_text(), "")
+            fetch_catalog.assert_not_called()
 
     def test_catalog_filtering_in_calculate_diffs(self):
         """Catalog filtering should remove unavailable GPU versions from diffs."""
