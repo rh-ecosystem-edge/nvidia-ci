@@ -8,12 +8,39 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func signedOFEDTarget(selected *nvidianetwork.OFEDImage) (version, pullSpec string) {
+	if manifestDigest := os.Getenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST"); manifestDigest != "" {
+		return manifestDigest, selected.Repository + "/" + selected.Image + "@" + manifestDigest
+	}
+	return selected.Version, selected.PullSpec()
+}
+
+func TestSignedOFEDTarget(t *testing.T) {
+	selected := &nvidianetwork.OFEDImage{
+		Repository: "registry.stage.redhat.io/nvidia", Image: "doca-driver-rhel9",
+		Version: "26.07-0.7.7.0", Tag: "26.07-0.7.7.0-kernel-rhel9.8-amd64",
+	}
+	t.Setenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", "")
+	if version, pullSpec := signedOFEDTarget(selected); version != selected.Version || pullSpec != selected.PullSpec() {
+		t.Fatalf("tagged target got %s %s, want %s %s", version, pullSpec, selected.Version, selected.PullSpec())
+	}
+
+	selected.Version = "2610.0.60-1"
+	manifestDigest := "sha256:" + strings.Repeat("a", 64)
+	t.Setenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", manifestDigest)
+	want := selected.Repository + "/" + selected.Image + "@" + manifestDigest
+	if version, pullSpec := signedOFEDTarget(selected); version != manifestDigest || pullSpec != want {
+		t.Fatalf("digest target got %s %s, want %s %s", version, pullSpec, manifestDigest, want)
+	}
+}
 
 // verifyExplicitPrecompiledOFEDDriver proves that the requested NicClusterPolicy
 // configuration rendered to ready driver pods on both RDMA workers.
@@ -30,11 +57,12 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		return fmt.Errorf("NicClusterPolicy %s has no ofedDriver spec", nnoNicClusterPolicyName)
 	}
 	driver := policy.Definition.Spec.OFEDDriver
-	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != selected.Version {
+	expectedVersion, expectedImage := signedOFEDTarget(selected)
+	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != expectedVersion {
 		return fmt.Errorf(
 			"NicClusterPolicy ofedDriver rendered repository=%q image=%q version=%q, requested repository=%q image=%q version=%q",
 			driver.Repository, driver.Image, driver.Version,
-			selected.Repository, selected.Image, selected.Version,
+			selected.Repository, selected.Image, expectedVersion,
 		)
 	}
 	if !driver.ForcePrecompiled {
@@ -59,7 +87,7 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		pods, err := inittools.APIClient.Pods(nnoNamespace).List(ctx, metav1.ListOptions{})
 		lastErr = err
 		if err == nil {
-			imageIDs, lastErr = nvidianetwork.VerifyOFEDDriverPods(pods.Items, expectedPullSpec,
+			imageIDs, lastErr = nvidianetwork.VerifyOFEDDriverPods(pods.Items, expectedImage,
 				[]string{rdmaClientHostname, rdmaServerHostname})
 		}
 		if lastErr == nil {
@@ -67,8 +95,18 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("requested OFED driver image %q did not become running: %w", expectedPullSpec, lastErr)
+			return fmt.Errorf("requested OFED driver image %q did not become running: %w", expectedImage, lastErr)
 		case <-time.After(15 * time.Second):
+		}
+	}
+
+	// Some CRI versions report a bare config ID. Qualify it only after matching
+	// the config digest fetched from the selected manifest.
+	if configDigest := os.Getenv("NNO_SIGNED_DRIVER_CONFIG_DIGEST"); configDigest != "" {
+		for worker, imageID := range imageIDs {
+			if imageID == strings.TrimPrefix(configDigest, "sha256:") {
+				imageIDs[worker] = configDigest
+			}
 		}
 	}
 

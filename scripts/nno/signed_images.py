@@ -23,6 +23,7 @@ pair_id_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 architecture_re = re.compile(r"^(?:amd64|arm64|ppc64le|s390x)$")
 digest_re = re.compile(r"^sha256:[a-f0-9]{64}$")
 installer_suffix_re = re.compile(r"-(?:x86_64|aarch64|amd64|arm64|ppc64le|s390x|multi)$")
+compact_ofed_re = re.compile(r"([0-9]{2})(01|04|07|10)\.[0-9]+\.[0-9]+-[0-9]+")
 
 
 def strip_installer_suffix(version):
@@ -59,7 +60,7 @@ def nno_channel(image):
     release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+', version)
     if not release:
         # DOCA 3.6 uses YYMM for the release prefix (for example, 2610.0.60-1).
-        release = re.fullmatch(r'([0-9]{2})(01|04|07|10)\.[0-9]+\.[0-9]+-[0-9]+', version)
+        release = compact_ofed_re.fullmatch(version)
     if not release:
         raise ValueError(f'cannot derive an NNO release channel from staging driver image: {image}')
     return f'v{int(release[1])}.{int(release[2])}'

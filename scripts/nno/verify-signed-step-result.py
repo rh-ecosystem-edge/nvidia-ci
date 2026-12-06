@@ -5,15 +5,23 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 
-from signed_images import digest, error_message, metadata, nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix
+from signed_images import (command, compact_ofed_re, config_digest, digest, error_message, image_info, metadata,
+                           nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix, tag_re)
+
+
+RESOLVED_DRIVER = "nno-resolved-driver.json"
 
 
 def selected_image(shared, request):
     path = shared / "nno-discovery-result.json"
     if not path.exists():
-        return None
+        path = shared / RESOLVED_DRIVER
+        if not path.exists():
+            return None
     result = json.loads(path.read_text())
     pair = request["pairs"][0]
     selected = result["selected"]
@@ -21,9 +29,32 @@ def selected_image(shared, request):
         raise ValueError("discovery did not select an image")
     if (result["job_name"], str(result["build_id"])) != (os.environ.get("JOB_NAME", "local"), os.environ.get("BUILD_ID", "local")):
         raise ValueError("selection belongs to another invocation")
+    driver = pair["driver_requested"]
+    tagged = metadata(driver["image"])
     if pair["openshift_version"] != selected["release"]["installer_version"] or any(
-            pair["driver_requested"].get(field) != selected[field] for field in ("image", "kernel", "architecture")):
+            driver.get(field, tagged[field]) != selected[field] for field in ("image", "kernel", "architecture")):
         raise ValueError("selection does not match the normalized request")
+    return selected
+
+
+def resolve_compact_driver(shared, pair):
+    tagged = metadata(pair["driver_requested"]["image"])
+    with tempfile.TemporaryDirectory(prefix="nno-driver-auth-") as directory:
+        # The preceding CI step has already merged the staging credential into this secret.
+        command(["oc", "extract", "secret/pull-secret", "-n", "openshift-config",
+                 "--keys=.dockerconfigjson", "--to=" + directory])
+        auth = Path(directory) / ".dockerconfigjson"
+        info = image_info(tagged["image"], tagged["architecture"], auth)
+        pull_spec = tagged["repository"] + "@" + info["manifest_digest"]
+        selected = dict(tagged, **info, config_digest=config_digest(pull_spec, auth),
+                        release={"installer_version": pair["openshift_version"]})
+    result = dict(outcome="selected", job_name=os.environ.get("JOB_NAME", "local"),
+                  build_id=os.environ.get("BUILD_ID", "local"), selected=selected)
+    encoded_result = json.dumps(result, indent=2, sort_keys=True) + "\n"
+    artifacts = Path(os.environ["ARTIFACT_DIR"])
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / RESOLVED_DRIVER).write_text(encoded_result)
+    (shared / RESOLVED_DRIVER).write_text(encoded_result)
     return selected
 
 
@@ -31,12 +62,12 @@ def image_digest(image_id, selected=None):
     if not isinstance(image_id, str):
         raise ValueError("result is missing running driver digest evidence")
     if re.fullmatch(r"[a-f0-9]{64}", image_id):
-        # A bare runtime ID is config evidence only after checking trusted discovery
+        # A bare runtime ID is config evidence only after checking trusted registry
         # metadata. Never interpret manifest/index bytes as a bare config ID.
         config = (selected or {}).get("config_digest")
         if not config:
             raise ValueError("bare runtime imageID requires trusted selected-image SHA-256 config metadata; "
-                             "use the discovery handoff (manual requests without it cannot verify bare IDs)")
+                             "manual requests without it cannot verify bare IDs")
         if digest(config).removeprefix("sha256:") != image_id:
             raise ValueError("bare runtime imageID does not match the selected image config digest")
         return config
@@ -102,14 +133,25 @@ if __name__ == "__main__":
                 (shared / "ofed-pullspec").read_text().strip() != pair["driver_requested"]["image"]:
             raise ValueError("shared handoff does not match the normalized request")
         selected = selected_image(shared, request)
-        if sys.argv[1:] == ["--preflight"]:
-            print(channel)
+        args = sys.argv[1:]
+        if args[:1] == ["--preflight"]:
+            if args[1:] not in ([], ["deploy"], ["gpudirect"]):
+                raise ValueError("expected --preflight [deploy|gpudirect]")
+            version = tag_re.fullmatch(pair["driver_requested"]["image"].rsplit(":", 1)[-1])["version"]
+            if compact_ofed_re.fullmatch(version) and len(args) == 2:
+                if selected is None:
+                    if args[1] != "deploy":
+                        raise ValueError("the deploy step must resolve the compact driver tag before GPUDirect")
+                    selected = resolve_compact_driver(shared, pair)
+                print(channel, digest(selected["manifest_digest"]), digest(selected["config_digest"]))
+            else:
+                print(channel)
             sys.exit(0)
         if os.environ.get("NVIDIANETWORK_SUBSCRIPTION_CHANNEL") != channel:
             raise ValueError("NNO subscription channel does not match the staging driver release")
         verify(os.environ["ARTIFACT_DIR"], os.environ["NNO_STEP_NAME"], os.environ["NNO_STEP_ATTEMPT"], request,
                [os.environ["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"], os.environ["NVIDIANETWORK_RDMA_SERVER_HOSTNAME"]], selected)
-    except (KeyError, IndexError, TypeError, OSError, ValueError) as error:
+    except (KeyError, IndexError, TypeError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"signed DOCA2 result error: {error_message(error)}", file=sys.stderr)
         sys.exit(1)
     print("Signed DOCA2 step has passing driver evidence on both RDMA workers and test results")

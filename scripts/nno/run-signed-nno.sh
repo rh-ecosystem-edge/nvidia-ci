@@ -54,9 +54,11 @@ export NVIDIANETWORK_RDMA_GPUDIRECT="${gpudirect}"
 export NNO_STEP_NAME="network-operator-e2e-signed-${1}"
 NNO_STEP_ATTEMPT="${BUILD_ID:-local}-$(date +%s)-$$"
 export NNO_STEP_ATTEMPT
-# Preflight validates the existing handoff and returns the image-derived channel.
-NVIDIANETWORK_SUBSCRIPTION_CHANNEL="$(python3 scripts/nno/verify-signed-step-result.py --preflight)"
+# Preflight resolves compact tags by digest and reuses that resolution for GPUDirect.
+preflight="$(python3 scripts/nno/verify-signed-step-result.py --preflight "$1")"
+read -r NVIDIANETWORK_SUBSCRIPTION_CHANNEL NNO_SIGNED_DRIVER_MANIFEST_DIGEST NNO_SIGNED_DRIVER_CONFIG_DIGEST <<< "${preflight}"
 export NVIDIANETWORK_SUBSCRIPTION_CHANNEL
+export NNO_SIGNED_DRIVER_MANIFEST_DIGEST NNO_SIGNED_DRIVER_CONFIG_DIGEST
 echo "Signed NNO subscription channel: ${NVIDIANETWORK_SUBSCRIPTION_CHANNEL}"
 make run-tests
 python3 scripts/nno/verify-signed-step-result.py
