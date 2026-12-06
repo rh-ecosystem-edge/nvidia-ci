@@ -296,7 +296,7 @@ def create_tests_commands(diffs: dict, ocp_releases: list, gpu_releases: list,
     return tests_commands
 
 
-def calculate_diffs(old_versions: dict, new_versions: dict, ocp_versions: dict | None = None,
+def calculate_diffs(old_versions: dict, new_versions: dict, catalog_ocp_versions: dict | None = None,
                     support_matrix: dict | None = None, check_catalog: bool = False) -> tuple[dict, list[dict]]:
     """
     Calculate differences between old and new versions.
@@ -304,6 +304,9 @@ def calculate_diffs(old_versions: dict, new_versions: dict, ocp_versions: dict |
     Returns:
         Tuple of (diffs, gpu_catalog_entries) where gpu_catalog_entries are NVIDIA GPU
         operator catalog entries that can be used for warnings
+
+    Catalog eligibility uses ``catalog_ocp_versions`` independently of the OCP
+    versions selected for signed tests.
     """
     diffs = {}
     gpu_catalog_entries = []
@@ -320,12 +323,12 @@ def calculate_diffs(old_versions: dict, new_versions: dict, ocp_versions: dict |
                 diffs[key] = value
 
     # Filter GPU operator diffs by catalog availability
-    if check_catalog and VERSION_GPU_OPERATOR in diffs and ocp_versions and support_matrix:
+    if check_catalog and VERSION_GPU_OPERATOR in diffs and catalog_ocp_versions and support_matrix:
         gpu_diffs = diffs[VERSION_GPU_OPERATOR]
         if gpu_diffs:
             filtered, gpu_catalog_entries = filter_new_gpu_versions_by_catalog(
                 gpu_diffs,
-                ocp_versions,
+                catalog_ocp_versions,
                 support_matrix
             )
             if filtered:
@@ -342,11 +345,15 @@ def version2suffix(v: str):
 
 def filter_new_gpu_versions_by_catalog(
     gpu_diffs: dict,
-    ocp_versions: dict,
+    catalog_ocp_versions: dict,
     support_matrix: dict
 ) -> tuple[dict, list[dict]]:
     """
     Filter out new GPU versions that aren't in any active OCP catalog.
+
+    Catalog eligibility is evaluated against ``catalog_ocp_versions``, which callers
+    should populate with raw active OCP minors even when signed test selection is
+    filtered to an empty effective map.
 
     Returns:
         Tuple of (filtered_diffs, gpu_catalog_entries) where gpu_catalog_entries are
@@ -355,7 +362,7 @@ def filter_new_gpu_versions_by_catalog(
     if not gpu_diffs:
         return gpu_diffs, []
 
-    ocp_releases = list(ocp_versions.keys())
+    ocp_releases = list(catalog_ocp_versions.keys())
     active_ocp_versions = get_active_ocp_versions_from_support_matrix(
         ocp_releases, support_matrix
     )
@@ -461,11 +468,11 @@ def main():
     with open(settings.version_file_path, "r") as json_f:
         old_versions = json.load(json_f)
 
-        # Calculate diffs with catalog filtering
+        # Catalog eligibility uses raw active minors; test selection uses effective minors.
         diffs, gpu_catalog_entries = calculate_diffs(
             old_versions,
             new_versions,
-            ocp_versions=ocp_versions,
+            catalog_ocp_versions=raw_ocp_versions,
             support_matrix=settings.support_matrix,
             check_catalog=settings.check_catalog_availability
         )
