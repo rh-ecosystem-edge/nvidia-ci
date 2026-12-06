@@ -5,6 +5,7 @@
       "id": "ocp-4.22.24-doca-2610.0.60-1-amd64",
       "status": "planned",
       "openshift_version": "4.22.24",
+      "openshift_release_digest": "sha256:aff4ef1a7e4a7d2e95617a55f1b6206c058e83dbcdfc41df08e44459ee14e981",
       "driver_requested": {
         "image": "registry.stage.redhat.io/nvidia/doca-driver-rhel9:2610.0.60-1-5.14.0-687.69.1.el9_8.x86_64-rhel9.8-amd64",
         "kernel": "5.14.0-687.69.1.el9_8.x86_64",
