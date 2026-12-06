@@ -1967,9 +1967,12 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	ofedDriverRepository = selected.Repository
 	ofedDriverImage = selected.Image
 	ofedDriverVersion = selected.Version
+	if requestedPullSpec != "" {
+		ofedDriverVersion, _ = signedOFEDTarget(selected)
+	}
 	glog.V(networkparams.LogLevel).Infof(
 		"Selected precompiled DOCA/OFED image %s (NicClusterPolicy version=%s)",
-		selected.PullSpec(), selected.Version)
+		selected.PullSpec(), ofedDriverVersion)
 
 	return selected, nil
 }
