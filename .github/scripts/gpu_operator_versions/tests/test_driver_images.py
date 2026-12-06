@@ -241,27 +241,27 @@ class DriverImageTests(unittest.TestCase):
         kernel = "5.14.0-1.el9_4.x86_64"
         images = [
             pyxis_image(
-                "550.90.07", kernel, "x86_64",
+                "550.90.07", "5.14.0-1.el9_4", "x86_64",
                 "550.90.07-5.14.0-1.el9_4.x86_64-rhel9.4",
             ),
             pyxis_image(
-                "550", kernel, "x86_64",
+                "550", "5.14.0-1.el9_4", "x86_64",
                 "550-5.14.0-1.el9_4.x86_64-rhel9.4",
             ),
             pyxis_image(
-                "580.178.04", kernel, "x86_64",
+                "580.178.04", "5.14.0-1.el9_4", "x86_64",
                 "580.178.04-5.14.0-1.el9_4.x86_64-rhel9.4",
             ),
             pyxis_image(
-                "580.178.04", "5.14.0-999.el9_4.x86_64", "x86_64",
+                "580.178.04", "5.14.0-999.el9_4", "x86_64",
                 "580.178.04-5.14.0-999.el9_4.x86_64-rhel9.4",
             ),
             pyxis_image(
-                "580.178.04", kernel, "aarch64",
+                "580.178.04", "5.14.0-1.el9_4", "aarch64",
                 "580.178.04-5.14.0-1.el9_4.aarch64-rhel9.4",
             ),
             pyxis_image(
-                "580.178.04", kernel, "x86_64",
+                "580.178.04", "5.14.0-1.el9_4", "x86_64",
                 "580.178.04-5.14.0-1.el9_4.x86_64-rhcos4.20",
             ),
         ]
@@ -279,6 +279,7 @@ class DriverImageTests(unittest.TestCase):
             drivers[1]["tag"],
             "580.178.04-5.14.0-1.el9_4.x86_64-rhel9.4",
         )
+        self.assertEqual(drivers[1]["kernel"], "5.14.0-1.el9_4")
 
     def test_no_matching_tags_is_unavailable_not_an_error(self):
         with patch.object(driver_images, "release_info", return_value={

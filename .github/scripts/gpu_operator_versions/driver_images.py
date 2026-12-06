@@ -160,6 +160,10 @@ def _select_default_node_image_stream(
     return matches[0]
 
 
+def canonical_kernel_version(kernel_version: str) -> str:
+    return KERNEL_ARCHITECTURE_RE.sub("", kernel_version)
+
+
 def normalize_kernel_version(kernel_version: str, architecture: str) -> str:
     suffix = architecture_suffix(architecture)
     match = KERNEL_ARCHITECTURE_RE.search(kernel_version)
@@ -400,9 +404,10 @@ def find_gpu_drivers(
     architecture = normalize_architecture(architecture)
     matched: dict[str, dict[str, str]] = {}
     expected_arch = architecture_suffix(architecture)
+    canonical_kernel = canonical_kernel_version(kernel_version)
 
     for image in _iter_pyxis_images(repository):
-        if _label_value(image, "kernel_version") != kernel_version:
+        if _label_value(image, "kernel_version") != canonical_kernel:
             continue
         if _label_value(image, "arch") != expected_arch:
             continue
@@ -418,7 +423,7 @@ def find_gpu_drivers(
             matched[major] = {
                 "driver_version": driver_version,
                 "tag": tag,
-                "kernel": kernel_version,
+                "kernel": canonical_kernel,
                 "rhel": f"rhel{rhel_version}",
                 "arch": architecture,
             }
