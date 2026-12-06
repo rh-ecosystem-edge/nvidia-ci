@@ -264,6 +264,26 @@ def create_tests_matrix(diffs: dict, ocp_releases: list, gpu_releases: list,
     return tests
 
 
+def find_untested_gpu_channels(
+    diffs: dict,
+    tests_commands: set[str],
+    test_command_suffix: str = "",
+) -> set[str]:
+    """Return changed GPU channels that have no generated test command."""
+    untested = set()
+    for gpu_channel in diffs.get(VERSION_GPU_OPERATOR, {}):
+        expected_suffix = (
+            f"-nvidia-gpu-operator-e2e-{version2suffix(gpu_channel)}"
+            f"{test_command_suffix}"
+        )
+        if not any(
+            command.startswith("/test ") and command.endswith(expected_suffix)
+            for command in tests_commands
+        ):
+            untested.add(gpu_channel)
+    return untested
+
+
 def create_tests_commands(diffs: dict, ocp_releases: list, gpu_releases: list,
                          policies: dict[str, SupportPolicy],
                          gpu_catalog_entries: list[dict] | None = None,
@@ -443,7 +463,13 @@ def main():
 
         if not ocp_versions:
             logger.info("No effective OCP versions; skipping catalog check and version update")
-            save_config_warnings([], settings.warnings_file_path)
+            config_warnings = []
+            if settings.allowed_ocp_versions and not raw_ocp_versions:
+                config_warnings.append(
+                    f'No OpenShift versions match allowed_ocp_versions '
+                    f'"{settings.allowed_ocp_versions}"; update the allow-list'
+                )
+            save_config_warnings(config_warnings, settings.warnings_file_path)
             save_tests_commands(set(), settings.tests_to_trigger_file_path)
             return
     else:
@@ -518,6 +544,24 @@ def main():
         gpu_catalog_entries,
         test_command_suffix=settings.test_command_suffix
     )
+
+    untested_gpu_channels = find_untested_gpu_channels(
+        diffs, tests_commands, settings.test_command_suffix
+    )
+    if untested_gpu_channels:
+        logger.info(
+            "No test command generated for GPU channel(s) %s; keeping previous value(s)",
+            ", ".join(sorted(untested_gpu_channels)),
+        )
+        writable_diffs = dict(diffs)
+        writable_diffs[VERSION_GPU_OPERATOR] = {
+            channel: version
+            for channel, version in diffs[VERSION_GPU_OPERATOR].items()
+            if channel not in untested_gpu_channels
+        }
+        if not writable_diffs[VERSION_GPU_OPERATOR]:
+            del writable_diffs[VERSION_GPU_OPERATOR]
+        final_versions = apply_diffs(old_versions, writable_diffs)
 
     if not any(command.startswith("/test ") for command in tests_commands):
         logger.info("No test commands generated; leaving version file unchanged")
