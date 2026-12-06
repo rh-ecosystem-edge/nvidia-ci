@@ -440,6 +440,12 @@ def main():
             "Using %d effective OCP version(s) after signed-driver filtering",
             len(ocp_versions),
         )
+
+        if not ocp_versions:
+            logger.info("No effective OCP versions; skipping catalog check and version update")
+            save_config_warnings([], settings.warnings_file_path)
+            save_tests_commands(set(), settings.tests_to_trigger_file_path)
+            return
     else:
         ocp_versions = raw_ocp_versions
 

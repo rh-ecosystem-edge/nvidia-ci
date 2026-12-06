@@ -89,7 +89,7 @@ Regular updates are scheduled Monday through Thursday. Signed updates are schedu
 
 Before updating the signed matrix, the signed workflow checks each active OpenShift minor for a matching precompiled GPU driver image. A successful lookup with no matching tags means the patch is not available. If the newest patch is unavailable, the workflow omits that OpenShift minor from signed test selection and records the newest patch as delayed.
 
-Catalog eligibility is evaluated against the raw active OpenShift minors, but the version matrix is advanced only when at least one signed test command can be generated.
+Catalog eligibility is evaluated against the raw active OpenShift minors when at least one signed test can run; if the effective map is empty, the catalog check is skipped and the version matrix is left unchanged.
 
 A week-scoped aggregate GitHub issue tracks the current delayed set. All open delayed-driver issues are closed when no newest patch is delayed. Expected delay notifications remain separate from workflow-failure notifications.
 
