@@ -45,11 +45,6 @@ on:
         default: 'amd64'
         type: string
 
-    secrets:
-      MAINTAINER_PERSONAL_ACCESS_TOKEN:
-        description: 'Token used to comment test commands on generated PRs'
-        required: false
-
 permissions:
   contents: write
   issues: write
