@@ -732,6 +732,18 @@
         "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-openshift-dpf-main-daily-e2e-doca4/2128648288868503552",
         "job_timestamp": "1796376458",
         "build_id": "2128648288868503552"
+      },
+      {
+        "ocp_version": "4.22.12-multi",
+        "branch": "main",
+        "dpf_version": "v26.11.0-main.d83dfab.jsonfix.3",
+        "ovn_chart_version": "v26.4.1-ocp-release-v4.22",
+        "bluefield_ocp_image": "quay.io/edge-infrastructure/bluefield-ocp:4.22.19-4k-doca3.4.2",
+        "hcp_provisioner_image": "quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/dpf-hcp-provisioner-rhel10-operator:latest",
+        "networking_status": "SUCCESS",
+        "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-openshift-dpf-main-daily-e2e-doca4/2129010496374837248",
+        "job_timestamp": "1796460679",
+        "build_id": "2129010496374837248"
       }
     ]
   }
