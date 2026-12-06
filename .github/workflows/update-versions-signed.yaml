@@ -33,6 +33,4 @@ jobs:
       verification-label: 'gpu-operator-verification:signed'
       enable-driver-filtering: true
     secrets:
-      registry_username: ${{ secrets.REGISTRY_REDHAT_USERNAME }}
-      registry_password: ${{ secrets.REGISTRY_REDHAT_PASSWORD }}
       MAINTAINER_PERSONAL_ACCESS_TOKEN: ${{ secrets.MAINTAINER_PERSONAL_ACCESS_TOKEN }}
