@@ -135,10 +135,10 @@ if __name__ == "__main__":
         selected = selected_image(shared, request)
         args = sys.argv[1:]
         if args[:1] == ["--preflight"]:
-            if args[1:] not in ([], ["deploy"], ["gpudirect"]):
-                raise ValueError("expected --preflight [deploy|gpudirect]")
+            if args[1:] not in (["deploy"], ["gpudirect"]):
+                raise ValueError("expected --preflight deploy|gpudirect")
             version = tag_re.fullmatch(pair["driver_requested"]["image"].rsplit(":", 1)[-1])["version"]
-            if compact_ofed_re.fullmatch(version) and len(args) == 2:
+            if compact_ofed_re.fullmatch(version):
                 if selected is None:
                     if args[1] != "deploy":
                         raise ValueError("the deploy step must resolve the compact driver tag before GPUDirect")
