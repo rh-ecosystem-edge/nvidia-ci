@@ -180,7 +180,7 @@ jobs:
           fi
           gh pr comment "${PR_NUMBER}" --body "${TEST_TRIGGERS}"
       - name: Maintain delayed driver-image issue
-        if: inputs.enable-driver-filtering
+        if: inputs.enable-driver-filtering && github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main' && inputs.branch == 'main'
         uses: ./.github/actions/sync-delayed-driver-images
         with:
           delayed-images-file: ${{ runner.temp }}/delayed_driver_images.json
