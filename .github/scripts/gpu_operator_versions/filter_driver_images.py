@@ -11,15 +11,13 @@ from typing import Any
 from common.utils import logger
 from gpu_operator_versions.driver_images import check_driver_availability
 from gpu_operator_versions.openshift import fetch_ocp_versions
-from gpu_operator_versions.settings import Settings, build_support_policies
-from gpu_operator_versions.update_versions import get_active_ocp_versions
+from gpu_operator_versions.settings import Settings
 
 AvailabilityChecker = Callable[[str, str], dict[str, Any]]
 
 
 def project_ocp_versions(
     raw_ocp_versions: dict[str, str],
-    active_minors: list[str],
     architecture: str,
     checker: AvailabilityChecker = check_driver_availability,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
@@ -34,7 +32,7 @@ def project_ocp_versions(
     effective: dict[str, str] = {}
     delayed: list[dict[str, Any]] = []
 
-    for minor in sorted(active_minors):
+    for minor in sorted(raw_ocp_versions):
         raw_patch = raw_ocp_versions[minor]
         raw_result = checker(raw_patch, architecture)
 
@@ -75,13 +73,8 @@ def main() -> None:
 
     settings = Settings()
     raw_ocp_versions = fetch_ocp_versions(settings)
-    policies = build_support_policies(
-        list(raw_ocp_versions), settings.support_matrix, settings.support_policies
-    )
-    active_minors = get_active_ocp_versions(list(raw_ocp_versions), policies)
     effective, delayed = project_ocp_versions(
         raw_ocp_versions,
-        active_minors,
         architecture,
     )
 
@@ -91,9 +84,9 @@ def main() -> None:
         "delayed": delayed,
     })
     logger.info(
-        "Signed OCP projection: %d active minor(s), %d effective minor(s), "
+        "Signed OCP projection: %d raw minor(s), %d effective minor(s), "
         "%d delayed raw patch(es)",
-        len(active_minors),
+        len(raw_ocp_versions),
         len(effective),
         len(delayed),
     )
