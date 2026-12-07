@@ -1,6 +1,13 @@
 {
   "4.22": [
     {
+      "num": 2129742886697177088,
+      "timestamp": 1796610039,
+      "status": "SUCCESS",
+      "url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-openshift-microshift-release-4.22-periodics-e2e-aws-ai-model-serving-nightly/2129742886697177088/",
+      "microshift_version": "4.22.0_0.nightly_2026_11_29_200116_20261130075133_e84984c700"
+    },
+    {
       "num": 2128655871280943104,
       "timestamp": 1796351139,
       "status": "SUCCESS",
