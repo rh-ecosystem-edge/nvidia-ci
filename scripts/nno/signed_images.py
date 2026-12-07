@@ -10,7 +10,7 @@ import tempfile
 version_re = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?$")
 image_re = re.compile(
     r"^registry\.stage\.redhat\.io/nvidia/"
-    r"(?P<image>doca-driver-rhel9|doca-driver-rhel10):(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*)$"
+    r"doca-driver-rhel(?P<rhel_major>9|10):(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*)$"
 )
 tag_re = re.compile(
     r"^(?P<version>[A-Za-z0-9][A-Za-z0-9._-]*)-"
@@ -23,6 +23,7 @@ pair_id_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 architecture_re = re.compile(r"^(?:amd64|arm64|ppc64le|s390x)$")
 digest_re = re.compile(r"^sha256:[a-f0-9]{64}$")
 installer_suffix_re = re.compile(r"-(?:x86_64|aarch64|amd64|arm64|ppc64le|s390x|multi)$")
+compact_ofed_re = re.compile(r"([0-9]{2})(01|04|07|10)\.[0-9]+\.[0-9]+-[0-9]+")
 
 
 def strip_installer_suffix(version):
@@ -44,21 +45,23 @@ def command(arguments, cwd=None, env=None):
 
 def metadata(image):
     match = image_re.fullmatch(image)
-    tag = tag_re.fullmatch(match['tag']) if match else None
+    if not match:
+        raise ValueError("driver_requested.image must be a tagged registry.stage.redhat.io/nvidia/doca-driver-rhel9 or doca-driver-rhel10 pull specification")
+    tag = tag_re.fullmatch(match['tag'])
     if not tag:
-        raise ValueError(f"unsupported staging driver tag: {image}")
-    return dict(image=image, repository=image.rsplit(':', 1)[0], kernel=tag['kernel'],
-                os_tag=tag['os_tag'], architecture=tag['architecture'], rhel_major=match['image'].removeprefix('doca-driver-rhel'))
+        raise ValueError("driver_requested.image tag is incomplete; it must include the OFED version, kernel, NFD os_release-based OS tag and architecture")
+    return dict(image=image, repository=image.rsplit(':', 1)[0], rhel_major=match['rhel_major'], **tag.groupdict())
 
 
-def nno_channel(image):
+def nno_channel(tagged):
     """CI policy: test a signed driver with its matching quarterly NNO channel."""
-    match = image_re.fullmatch(image)
-    tag = tag_re.fullmatch(match['tag']) if match else None
-    release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+',
-                           tag['version']) if tag else None
+    version = tagged['version']
+    release = re.fullmatch(r'(?:doca[0-9]+\.[0-9]+\.[0-9]+-)?([0-9]{2})\.(01|04|07|10)-.+', version)
     if not release:
-        raise ValueError(f'cannot derive an NNO release channel from staging driver image: {image}')
+        # DOCA 3.6 uses YYMM for the release prefix (for example, 2610.0.60-1).
+        release = compact_ofed_re.fullmatch(version)
+    if not release:
+        raise ValueError(f'cannot derive an NNO release channel from staging driver image: {tagged["image"]}')
     return f'v{int(release[1])}.{int(release[2])}'
 
 
@@ -118,8 +121,8 @@ def image_info(image, architecture, auth_file):
                                '--filter-by-os=linux/' + architecture, '--registry-config=' + str(auth_file)]))
     if info['config']['architecture'] != architecture or info['config']['os'] != 'linux':
         raise ValueError(f"registry platform disagrees with requested architecture: {image}")
-    return dict(manifest_digest=digest(info['digest']), index_digest=digest(info['listDigest']) if info.get('listDigest') else None,
-                created_at=info['config']['created'])
+    return dict(manifest_digest=digest(info['digest']),
+                index_digest=digest(info['listDigest']) if info.get('listDigest') else None)
 
 
 def config_digest(image, auth_file):
@@ -183,3 +186,14 @@ def identity(image):
 
 def runtime_digests(image):
     return {digest(image[field]) for field in ('manifest_digest', 'config_digest', 'index_digest') if image.get(field)}
+
+
+def read_worker_image_ids(directory, step, attempt, image, workers):
+    evidence = json.loads((directory / "nno-signed-driver-images.json").read_text())
+    if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
+        raise ValueError("worker image evidence does not match this invocation and image")
+    observed = evidence.get("workers") or {}
+    expected = set(workers)
+    if len(expected) != 2 or not all(workers) or set(observed) != expected:
+        raise ValueError("driver evidence must cover both configured RDMA workers")
+    return list(observed.values())

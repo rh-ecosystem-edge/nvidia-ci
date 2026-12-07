@@ -47,34 +47,37 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
   "openshift_support": {
     "4.12": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     },
     "4.13": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     }
   },
-  "defaults": {
-    "unlisted_versions": {
-      "status": "active"
-    }
-  },
-  "ignored_versions_regex": "^4.[0-9]$|^4.1[0-1]$"
+  "allowed_ocp_versions": ">=4.12"
 }
 ```
 
+**`gpu_operator_versions`** is a list of PEP 440 specifier strings with OR semantics:
+- Use exact specifiers such as `["==25.3"]` for maintenance versions that are frozen to specific GPU Operator channels.
+- Use constraints such as `[">=26.7"]` for active versions that cannot test older GPU Operator channels.
+
 **Key behavior:**
-- **Active versions** (unlisted or `status: "active"`):
-  - Test with new GPU operator releases
+- Configuration warnings are written to `<tests-file>.warnings` and surfaced in generated PRs and issues
+- **Active versions** (unlisted or with `status` omitted):
+  - Test with new GPU operator releases that match `gpu_operator_versions`, or all eligible releases when no constraint is configured
   - Test with GPU operator patch updates (if in latest 2)
   - Test with master bundle changes
 - **Maintenance versions** (`status: "maintenance"`):
-  - Only test when OpenShift gets a new patch (with their pinned GPU operators)
+  - Only test when OpenShift gets a new patch, using GPU operator releases that match `gpu_operator_versions`
   - Do NOT test when GPU operators change (frozen configuration)
   - Do NOT test with master bundle changes
-- New OpenShift versions automatically default to "active"
+- Unlisted OpenShift versions are active by default; no fallback configuration is required
+- Invalid statuses or specifiers fail the update before `versions.json` is changed
 
-To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify which GPU operator versions to pin.
+To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify exact GPU Operator specifiers.
+
+`allowed_ocp_versions` is also a PEP 440 specifier. It is evaluated against the full OpenShift release version before the result is reduced to a minor-version key. Use ranges such as `>=4.20`, exact patches such as `==4.12.5`, or whole-minor specifiers such as `==4.12.*`.
 
 ## Signed/Precompiled Driver Testing
 
@@ -83,6 +86,12 @@ Regular and precompiled/signed driver updates run independently but follow the s
 Both variants test the latest two GPU Operator channels. Historical channels are not retained and do not trigger new tests. Signed test commands use the `-signed` job suffix and only include OpenShift versions for which signed CI jobs exist.
 
 Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
+
+Before updating the signed matrix, the signed workflow checks each allowed OpenShift minor, including maintenance minors, for a matching precompiled GPU driver image. A successful lookup with no matching tags means the patch is not available. If the newest patch is unavailable, the workflow omits that OpenShift minor from signed test selection and records the newest patch as delayed.
+
+Catalog eligibility is evaluated against the raw active OpenShift minors when at least one signed test can run; if the effective map is empty, the catalog check is skipped and the version matrix is left unchanged.
+
+A week-scoped aggregate GitHub issue tracks the current delayed set on main. All open delayed-driver issues are closed when no newest patch is delayed. Expected delay notifications remain separate from workflow-failure notifications.
 
 Automatic update PRs carry a GPU Operator verification label:
 
@@ -125,7 +134,6 @@ The workflow supports several environment variables:
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
 - `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
-- `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
 
 ### Running Tests
 

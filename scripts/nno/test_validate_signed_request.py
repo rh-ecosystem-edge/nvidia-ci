@@ -9,11 +9,10 @@ import sys
 import tempfile
 import unittest
 
-from signed_images import nno_channel
-
 SCRIPT = Path(__file__).with_name("validate-signed-request.py")
 KERNEL = "5.14.0-687.48.1.el9_8.x86_64"
 IMAGE = f"registry.stage.redhat.io/nvidia/doca-driver-rhel9:26.07-0.7.7.0-{KERNEL}-rhel9.8-amd64"
+RELEASE_DIGEST = "sha256:" + "b" * 64
 REQUEST = {
     "schema_version": 1,
     "pairs": [{
@@ -45,17 +44,24 @@ class RequestTests(unittest.TestCase):
             request = copy.deepcopy(REQUEST)
             request["pairs"].append({"id": "old", "status": "passed"})
             request["pairs"][0]["openshift_version"] = " 4.22.15 "
+            request["pairs"][0]["openshift_release_digest"] = RELEASE_DIGEST
             result = self.invoke(root, request)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "shared/dpf-openshift-version").read_text(), "4.22.15\n")
+            payload = root / "shared/dpf-release-payload"
+            self.assertEqual(payload.read_text(), f"quay.io/openshift-release-dev/ocp-release@{RELEASE_DIGEST}\n")
             self.assertEqual((root / "shared/ofed-pullspec").read_text(), IMAGE + "\n")
             normalized = (root / "shared/nno-doca2-signed-request.json").read_text()
             self.assertEqual(normalized, (root / "artifacts/nno-doca2-signed-request.json").read_text())
-            self.assertEqual(json.loads(normalized)["pairs"], REQUEST["pairs"])
+            self.assertEqual(json.loads(normalized)["pairs"], [dict(REQUEST["pairs"][0], openshift_release_digest=RELEASE_DIGEST)])
             self.assertEqual(json.loads(normalized)["provenance"], {
                 "job_name": "manual-signed", "build_id": "123", "pull_number": "42",
                 "pull_sha": "abcdef", "pull_refs": "main:abc,42:def",
             })
+
+            result = self.invoke(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(payload.exists())
 
     def test_suffix_and_digest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,6 +86,7 @@ class RequestTests(unittest.TestCase):
     def test_driver_release_selects_the_nno_channel_without_an_input_field(self):
         for version, channel in [("26.04-1.1.0.0", "v26.4"), ("26.01-1.1.0.0", "v26.1"),
                                  ("25.10-0.7.0.0", "v25.10"), ("26.07-0.7.7.0", "v26.7"),
+                                 ("2610.0.60-1", "v26.10"),
                                  ("doca3.4.0-26.04-0.8.5.0-1", "v26.4"),
                                  ("26.04-OFED.26.04.1.1.0.0", "v26.4")]:
             with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
@@ -89,8 +96,8 @@ class RequestTests(unittest.TestCase):
                 request["pairs"][0]["driver_requested"]["image"] = image
                 result = self.invoke(root, request)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(nno_channel(image), channel)
                 self.assertIn("nno_channel=" + channel, result.stdout)
+                self.assertEqual((root / "shared/ofed-pullspec").read_text(), image + "\n")
 
     def test_invalid_inputs_write_nothing(self):
         cases = {"missing": None, "not-object": [], "no-schema": {"pairs": REQUEST["pairs"]}}
@@ -107,6 +114,7 @@ class RequestTests(unittest.TestCase):
             ("minor-version", "openshift_version", "4.22"),
             ("version-type", "openshift_version", 4.22),
             ("bad-version", "openshift_version", "4.22.0; touch /tmp/no"),
+            ("release-digest-invalid", "openshift_release_digest", "sha256:short"),
             ("missing-driver", "driver_requested", None),
         ]:
             request = copy.deepcopy(REQUEST)
@@ -119,6 +127,7 @@ class RequestTests(unittest.TestCase):
             ("bad-os-tag", "image", IMAGE.replace("rhel9.8", "bad/os")),
             ("unknown-release", "image", IMAGE.replace("26.07-0.7.7.0", "unknown-1.1.0.0")),
             ("not-quarterly", "image", IMAGE.replace("26.07-0.7.7.0", "26.08-1.1.0.0")),
+            ("compact-no-build", "image", IMAGE.replace("26.07-0.7.7.0", "2610.0.60")),
             ("kernel-mismatch", "kernel", "wrong"), ("kernel-type", "kernel", 123),
             ("arch-mismatch", "architecture", "arm64"), ("arch-invalid", "architecture", "x86_64"),
             ("digest-invalid", "digest", "sha256:short"),
@@ -126,6 +135,11 @@ class RequestTests(unittest.TestCase):
             request = copy.deepcopy(REQUEST)
             request["pairs"][0]["driver_requested"][key] = value
             cases[name] = request
+        for key, value in [("openshift_version", "4.22.15-multi"),
+                           ("driver_requested", {"image": IMAGE.replace("x86_64", "aarch64").replace("-amd64", "-arm64")})]:
+            request = copy.deepcopy(REQUEST)
+            request["pairs"][0].update({"openshift_release_digest": RELEASE_DIGEST, key: value})
+            cases["release-digest-with-" + key] = request
         for name, request in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

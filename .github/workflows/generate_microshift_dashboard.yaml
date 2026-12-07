@@ -61,6 +61,7 @@ jobs:
         run: |
           PYTHONPATH=.github/scripts python -m microshift_dashboard.microshift \
             fetch-data \
+              --input-data "${{ env.DASHBOARD_OUTPUT_DIR }}/microshift_results.json" \
               --output-data "${{ env.DASHBOARD_OUTPUT_DIR }}/microshift_results.json"
 
       - name: Generate MicroShift dashboard

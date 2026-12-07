@@ -1,0 +1,31 @@
+[tool.ruff]
+extend-exclude = [
+  ".venv",
+  "_worktrees",
+  "mcp/prow-analyzer/venv",
+  "vendor",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+ignore = ["F401", "F541"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+pythonpath = [
+  ".github/scripts",
+  "mcp/prow-analyzer",
+  "scripts/nno",
+]
+testpaths = [
+  ".github/scripts",
+  "mcp/prow-analyzer",
+  "scripts/nno",
+]
+norecursedirs = [
+  ".git",
+  ".venv",
+  "__pycache__",
+  "vendor",
+  "venv",
+]

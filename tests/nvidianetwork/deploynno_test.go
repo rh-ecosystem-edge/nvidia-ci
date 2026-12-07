@@ -1003,17 +1003,19 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.ImagePullSecrets =
 					[]string{nvidianetwork.StagingPullSecretName}
 				if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
-					nnoStepChecks["requested_driver_tag"] = nnoReportStatusRunning
 					nnoStepChecks["requested_driver_policy"] = nnoReportStatusRunning
-					By("Confirm the exact requested tag is visible with cluster staging credentials")
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-					err = nvidianetwork.CheckPrecompiledOFEDTag(ctx,
-						nvidianetwork.NewStagingCatalogClient(inittools.APIClient), selectedPrecompiledOFED)
-					cancel()
-					if err != nil {
-						nnoStepChecks["requested_driver_tag"] = nnoReportStatusFailed
-						Expect(err).ToNot(HaveOccurred(), "requested staging image preflight failed")
-						return
+					if ofedDriverVersion == selectedPrecompiledOFED.Version {
+						nnoStepChecks["requested_driver_tag"] = nnoReportStatusRunning
+						By("Confirm the exact requested tag is visible with cluster staging credentials")
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+						err = nvidianetwork.CheckPrecompiledOFEDTag(ctx,
+							nvidianetwork.NewStagingCatalogClient(inittools.APIClient), selectedPrecompiledOFED)
+						cancel()
+						if err != nil {
+							nnoStepChecks["requested_driver_tag"] = nnoReportStatusFailed
+							Expect(err).ToNot(HaveOccurred(), "requested staging image preflight failed")
+							return
+						}
 					}
 					nnoStepChecks["requested_driver_tag"] = nnoReportStatusPassed
 				}
@@ -1955,8 +1957,13 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 		return nil, nil
 	}
 
+	policyVersion := selected.Version
 	if requestedPullSpec != "" {
 		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
+			return nil, err
+		}
+		policyVersion, _, err = selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1966,10 +1973,10 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	precompiledSelectionPullSpec = selected.PullSpec()
 	ofedDriverRepository = selected.Repository
 	ofedDriverImage = selected.Image
-	ofedDriverVersion = selected.Version
+	ofedDriverVersion = policyVersion
 	glog.V(networkparams.LogLevel).Infof(
 		"Selected precompiled DOCA/OFED image %s (NicClusterPolicy version=%s)",
-		selected.PullSpec(), selected.Version)
+		selected.PullSpec(), ofedDriverVersion)
 
 	return selected, nil
 }

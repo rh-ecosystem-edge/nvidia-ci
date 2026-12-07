@@ -62,8 +62,12 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 	var useMigIndex int      // will be set to random value after migCapabilities is populated
 	var migCapabilities []MIGProfileInfo
 
+	By("Load supported mig.config profiles from mig-parted ConfigMap")
+	_, err := ReadSupportedMigProfiles(workerNodeSelector)
+	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
+
 	By("Check mig.capability on GPU nodes")
-	err := wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -232,8 +236,12 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	var useMigIndex int // will be set to random value after migCapabilities is populated
 	var migCapabilities []MIGProfileInfo
 
+	By("Load supported mig.config profiles from mig-parted ConfigMap")
+	_, err := ReadSupportedMigProfiles(workerNodeSelector)
+	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
+
 	By("Check mig.capability on GPU nodes")
-	err := wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -254,7 +262,11 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	var SumOfMixedCnt int
 	if migInstanceCounts != nil {
 		migDefaults = MigDefaultsFromCounts(migInstanceCounts, migCapabilities)
-		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
+		countByName := make(map[string]int, len(migDefaults))
+		for _, d := range migDefaults {
+			countByName[d.MigName] = d.Count
+		}
+		SumOfMixedCnt = applyMIGCapabilityCounts(migCapabilities, countByName, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Updated MigCapabilities: %v", migCapabilities)
 		if SumOfMixedCnt == 0 {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("%s strategy=%s instances=%s count=%d", colorLog(colorGreen+colorBold,
@@ -333,11 +345,8 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 
 	if migDefaults == nil {
 		By("Read MIG defaults from node labels (CLI parameter was not provided)")
-		var migErr error
-		migDefaults, migErr = ReadMIGDefaultsFromNode(workerNodeSelector)
-		Expect(migErr).ToNot(HaveOccurred(), "error reading MIG defaults from node labels")
-		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, migDefaults, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
-		glog.V(gpuparams.Gpu10LogLevel).Infof("Updated MigCapabilities from node defaults: %v", migCapabilities)
+		SumOfMixedCnt = UpdateMIGCapabilities(migCapabilities, workerNodeSelector, migStrategy, nvidiagpu.EffectiveGPUCount(workerNodeSelector))
+		glog.V(gpuparams.Gpu10LogLevel).Infof("Updated MigCapabilities from node labels: %v", migCapabilities)
 		if SumOfMixedCnt == 0 {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("%s strategy=%s count=%d", colorLog(colorGreen+colorBold,
 				"Dry run, no pod creation because of node defaults:"),
@@ -1494,18 +1503,37 @@ func CheckMigConfigState(workerNodeSelector map[string]string) error {
 	return err
 }
 
-// UpdateMIGCapabilities updates the MixedCnt field of each MIGProfileInfo
-// in migCapabilities with the corresponding values from migDefaults, matched
-// by profile name (MigName). Profiles in migCapabilities that have no matching
-// entry in migDefaults keep MixedCnt=0.
-func UpdateMIGCapabilities(migCapabilities []MIGProfileInfo, migDefaults []MigDefaultInfo, migStrategy string, gpuCount int) int {
-	glog.V(gpuparams.Gpu10LogLevel).Infof("Updating MIG capabilities MixedCnt with defaults: %v (gpuCount=%d)", migDefaults, gpuCount)
+// UpdateMIGCapabilities updates MixedCnt on each MIGProfileInfo from the GPU
+// node's GFD labels nvidia.com/mig-<MigName>.count (e.g. nvidia.com/mig-1g.5gb.count=2).
+// Profiles with no matching label keep MixedCnt=0.
+func UpdateMIGCapabilities(migCapabilities []MIGProfileInfo, workerNodeSelector map[string]string, migStrategy string, gpuCount int) int {
+	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "UpdateMIGCapabilities from node labels"))
 
-	countByName := make(map[string]int, len(migDefaults))
-	for _, d := range migDefaults {
-		countByName[d.MigName] = d.Count
+	countByName, err := migCountLabelsByName(workerNodeSelector)
+	Expect(err).ToNot(HaveOccurred(), "error reading MIG count labels from node: %v", err)
+	glog.V(gpuparams.Gpu10LogLevel).Infof("Node MIG count labels: %v (gpuCount=%d)", countByName, gpuCount)
+
+	return applyMIGCapabilityCounts(migCapabilities, countByName, migStrategy, gpuCount)
+}
+
+// migCountLabelsByName returns a map of MIG profile name -> count from the first
+// matching GPU node's labels of the form nvidia.com/mig-<profile>.count=<N>.
+func migCountLabelsByName(workerNodeSelector map[string]string) (map[string]int, error) {
+	defaults, err := GetDefaultsForMixedStrategy(inittools.APIClient, workerNodeSelector)
+	if err != nil {
+		return nil, err
 	}
+	countByName := make(map[string]int, len(defaults))
+	for _, d := range defaults {
+		countByName[d.MigName] = d.Count
+		glog.V(gpuparams.GpuLogLevel).Infof("Node label nvidia.com/mig-%s.count=%d", d.MigName, d.Count)
+	}
+	return countByName, nil
+}
 
+// applyMIGCapabilityCounts sets MixedCnt from countByName (keyed by MigName) and
+// returns the sum of MixedCnt values. Missing names get MixedCnt=0.
+func applyMIGCapabilityCounts(migCapabilities []MIGProfileInfo, countByName map[string]int, migStrategy string, gpuCount int) int {
 	UsedSlices := 0
 	UsedMemory := 0
 	MaxSlices := 0
@@ -1541,18 +1569,17 @@ func UpdateMIGCapabilities(migCapabilities []MIGProfileInfo, migDefaults []MigDe
 		glog.V(gpuparams.Gpu10LogLevel).Infof(colorRed + "Warning: UsedMemory is greater than MaxMemory*gpuCount, case may fail" + colorReset)
 	}
 
-	// Log unmatched defaults (profile in defaults but not in capabilities)
-	for _, d := range migDefaults {
+	for name, count := range countByName {
 		found := false
 		for _, cap := range migCapabilities {
-			if cap.MigName == d.MigName {
+			if cap.MigName == name {
 				found = true
 				break
 			}
 		}
 		if !found {
-			glog.V(gpuparams.Gpu10LogLevel).Infof("Warning: default profile '%s' (count=%d) not found in MIG capabilities",
-				d.MigName, d.Count)
+			glog.V(gpuparams.Gpu10LogLevel).Infof("Warning: node label nvidia.com/mig-%s.count=%d has no matching MIG capability",
+				name, count)
 		}
 	}
 	return SumOfMixedCnt
@@ -1581,6 +1608,13 @@ func SetMIGLabelsOnNodes(migCapabilities []MIGProfileInfo, useMigIndex int, work
 		MigProfile = migStrategy
 		migStrategy = MIGStrategyMixed
 		useMigProfile = MIGStrategyMixed
+	}
+
+	// Skip when the chosen nvidia.com/mig.config value is absent from the mig-parted ConfigMap
+	// (e.g. all-balanced for mixed-mig, or all-<profile> for single-mig).
+	if !IsMigProfileSupported(MigProfile) {
+		Skip(fmt.Sprintf("mig.config profile %q is not supported by the active mig-parted ConfigMap (supported: %v)",
+			MigProfile, SupportedMigProfiles))
 	}
 
 	// use first mig profile from the list, unless specified otherwise
@@ -2282,89 +2316,94 @@ func ExecCmdInPod(apiClient *clients.Settings, podName, namespace string, comman
 // parseMIGProfiles parses MIG profile names from nvidia-smi mig -lgip output
 // Handles formats like "MIG 1g.5gb", "MIG 1g.5gb+me", "1g.5gb", etc.
 // Currently it relies on the output of nvidia-smi mig -lgip from first worker node only.
+// Issue 876: include special profiles (+me/+gfx) with normalized names, keep profiles that
+// appear only on non-zero GPU IDs, and return one capability entry per MigName so the
+// mixed-workload burn-pod loop and applyMIGCapabilityCounts (node-label counts) stay 1:1.
 func parseMIGProfiles(output string) []MIGProfileInfo {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "parseMIGProfiles"))
 
 	var profiles []MIGProfileInfo
+	seenByName := make(map[string]bool)
+	expectLine2 := false
 	// Regex to match MIG profile patterns from first line, e.g.:
 	// |   0  MIG 1g.5gb          19     7/7        4.75       No     14     0     0   |
 	// Captures: GPU, MIG, name, ID, available/total, memory, P2P, SM, DEC, ENC
 	// NOTE: Available is zero when mig.strategy is single or mixed
-	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:\+[a-z]+)?)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
+	line1Regex := regexp.MustCompile(`\|\s+(\d+)\s+(MIG)\s+(\d+g\.\d+gb(?:[\+,\-,\w?,\.])*)\s+(\d+)\s+(\d+)\/(\d+)\s+(\d+\.\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
 	// Regex to match second line with CE, JPEG, OFA, e.g:
 	// |                                                               1     0     0   |
 	line2Regex := regexp.MustCompile(`\|\s+(\d+)\s+(\d+)\s+(\d+)\s+\|`)
-	excludeRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb\+me`)
+	specialProfileRegex := regexp.MustCompile(`\|\s+\d+\s+MIG\s+\d+g\.\d+gb[\+,\-,\w+].+\s`)
 	flavor := "gpu"
-	exclude := true
+	nameRegex := regexp.MustCompile(`(\d+)g\.(\d+)gb`)
 
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		matches := line1Regex.FindStringSubmatch(line)
 		if len(matches) > 0 {
 			gpuID, _ := strconv.Atoi(matches[1])
-			exclude = excludeRegex.MatchString(line) || gpuID != 0
-			// exclude if the +me is present
-			if exclude {
-				// no entry in the profile
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: Ignoring profile: %s with gpu_id: %d",
-					matches[3], matches[1])
-				continue
-			} else {
-				// Parse the fields, most of them are integers
-				migID, _ := strconv.Atoi(matches[4])
-				available, _ := strconv.Atoi(matches[5])
-				total, _ := strconv.Atoi(matches[6])
-				sm, _ := strconv.Atoi(matches[9])
-				dec, _ := strconv.Atoi(matches[10])
-				enc, _ := strconv.Atoi(matches[11])
-				profile := MIGProfileInfo{
-					GpuID:     gpuID,
-					MigType:   matches[2],
-					MigName:   matches[3],
-					MigID:     migID,
-					Available: available,
-					Total:     total,
-					Memory:    matches[7],
-					P2P:       matches[8],
-					SM:        sm,
-					DEC:       dec,
-					ENC:       enc,
-					Flavor:    flavor,
-				}
-				profiles = append(profiles, profile)
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: found profile: %s with gpu_id: %d, slices: %d/%d, p2p: %s, sm:%d, dec: %d, enc: %d",
-					profile.MigName, profile.GpuID, profile.Available, profile.Total, profile.P2P, profile.SM, profile.DEC, profile.ENC)
+			normalizedName := matches[3]
+			if specialProfileRegex.MatchString(line) {
+				normalizedName = strings.NewReplacer("+", ".").Replace(matches[3])
+				glog.V(gpuparams.Gpu10LogLevel).Infof("%s %s with gpu_id: %s with normalized name: %s",
+					colorLog(colorRed+colorBold, "Line 1: Including special profile: "),
+					matches[3], matches[1], normalizedName)
 			}
-			// Get the slice and memory usage to calculate resource usage later.
-			nameRegex := regexp.MustCompile(`(\d+)g\.(\d+)gb`)
-			nameMatches := nameRegex.FindStringSubmatch(line)
-			if len(nameMatches) > 0 {
+
+			if seenByName[normalizedName] {
+				expectLine2 = false
+				glog.V(gpuparams.Gpu10LogLevel).Infof(
+					"Line 1: skipping duplicate MigName %s from gpu_id %d (already recorded)",
+					normalizedName, gpuID)
+				continue
+			}
+			seenByName[normalizedName] = true
+
+			migID, _ := strconv.Atoi(matches[4])
+			available, _ := strconv.Atoi(matches[5])
+			total, _ := strconv.Atoi(matches[6])
+			sm, _ := strconv.Atoi(matches[9])
+			dec, _ := strconv.Atoi(matches[10])
+			enc, _ := strconv.Atoi(matches[11])
+			profile := MIGProfileInfo{
+				GpuID:     gpuID,
+				MigType:   matches[2],
+				MigName:   normalizedName,
+				MigID:     migID,
+				Available: available,
+				Total:     total,
+				Memory:    matches[7],
+				P2P:       matches[8],
+				SM:        sm,
+				DEC:       dec,
+				ENC:       enc,
+				Flavor:    flavor,
+			}
+			if nameMatches := nameRegex.FindStringSubmatch(line); len(nameMatches) > 0 {
 				sliceUsage, _ := strconv.Atoi(nameMatches[1])
 				memUsage, _ := strconv.Atoi(nameMatches[2])
-				profiles[len(profiles)-1].SliceUsage = sliceUsage
-				profiles[len(profiles)-1].MemUsage = memUsage
+				profile.SliceUsage = sliceUsage
+				profile.MemUsage = memUsage
 			}
+			profiles = append(profiles, profile)
+			expectLine2 = true
+			glog.V(gpuparams.Gpu100LogLevel).Infof("Line 1: found profile: %s with gpu_id: %d, slices: %d/%d, p2p: %s, sm:%d, dec: %d, enc: %d",
+				profile.MigName, profile.GpuID, profile.Available, profile.Total, profile.P2P, profile.SM, profile.DEC, profile.ENC)
+			continue
 		}
 
-		// Check for second line (CE, JPEG, OFA) - should immediately follow first line
+		// Check for second line (CE, JPEG, OFA) - should immediately follow an accepted first line
 		matches2 := line2Regex.FindStringSubmatch(line)
-		if len(matches2) > 0 && len(profiles) > 0 {
-			if exclude {
-				// no entry in the profile
-				exclude = false
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: Ignoring")
-				continue
-			} else {
-				// Update the last profile with CE, JPEG, OFA values
-				ce, _ := strconv.Atoi(matches2[1])
-				jpeg, _ := strconv.Atoi(matches2[2])
-				ofa, _ := strconv.Atoi(matches2[3])
-				profiles[len(profiles)-1].CE = ce
-				profiles[len(profiles)-1].JPEG = jpeg
-				profiles[len(profiles)-1].OFA = ofa
-				glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: updated profile %s with CE=%d, JPEG=%d, OFA=%d", profiles[len(profiles)-1].MigName, ce, jpeg, ofa)
-			}
+		if len(matches2) > 0 && expectLine2 && len(profiles) > 0 {
+			ce, _ := strconv.Atoi(matches2[1])
+			jpeg, _ := strconv.Atoi(matches2[2])
+			ofa, _ := strconv.Atoi(matches2[3])
+			profiles[len(profiles)-1].CE = ce
+			profiles[len(profiles)-1].JPEG = jpeg
+			profiles[len(profiles)-1].OFA = ofa
+			expectLine2 = false
+			glog.V(gpuparams.Gpu100LogLevel).Infof("Line 2: updated profile %s with CE=%d, JPEG=%d, OFA=%d",
+				profiles[len(profiles)-1].MigName, ce, jpeg, ofa)
 		}
 	}
 	Expect(len(profiles)).ToNot(BeZero(), "no profiles found")

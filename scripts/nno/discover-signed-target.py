@@ -198,7 +198,7 @@ def recent_images(architecture, auth_file, scan_started, cluster_profile_dir=Non
                 pull_spec = STAGE_REGISTRY + '/' + entry['repository'] + ':' + tag['name']
                 try:
                     image = metadata(pull_spec)
-                    nno_channel(pull_spec)
+                    nno_channel(image)
                 except ValueError:
                     continue
                 if image['architecture'] != architecture:

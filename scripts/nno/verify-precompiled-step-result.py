@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from signed_images import nno_channel, nno_version_matches
+from signed_images import metadata, nno_channel, nno_version_matches, read_worker_image_ids
 
 
 def verify(directory, image, attempt, workers):
@@ -26,14 +26,10 @@ def verify(directory, image, attempt, workers):
                 raise ValueError(f"{name} did not pass all required checks")
             if (report.get("precompiled_selection") or {}).get("pull_spec") != image:
                 raise ValueError(f"{name} did not use the prepared image")
-            if not nno_version_matches(nno_channel(image), report.get("nno_csv_version")):
+            if not nno_version_matches(nno_channel(metadata(image)), report.get("nno_csv_version")):
                 raise ValueError(f"{name} did not retain the selected NNO release family")
-    evidence = json.loads((directory / "nno-signed-driver-images.json").read_text())
-    if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
-        raise ValueError("driver evidence does not belong to this image and invocation")
-    observed = evidence.get("workers") or {}
-    if len(set(workers)) != 2 or not all(workers) or set(observed) != set(workers) or not all(observed.values()):
-        raise ValueError("driver evidence must cover both configured RDMA workers")
+    if not all(read_worker_image_ids(directory, step, attempt, image, workers)):
+        raise ValueError("driver evidence is missing a worker image ID")
 
 
 if __name__ == "__main__":

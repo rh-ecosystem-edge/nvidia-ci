@@ -1,0 +1,89 @@
+name: Sync delayed driver-image issue
+description: Maintain a weekly aggregate issue for delayed precompiled GPU driver images.
+
+inputs:
+  delayed-images-file:
+    description: JSON report describing the current delayed image set
+    required: true
+  github-token:
+    description: Token used to maintain the weekly issue
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Maintain delayed-driver issue
+      uses: actions/github-script@v8
+      env:
+        DELAYED_IMAGES_FILE: ${{ inputs.delayed-images-file }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const report = JSON.parse(
+            fs.readFileSync(process.env.DELAYED_IMAGES_FILE, 'utf8')
+          );
+
+          const date = new Date();
+          const thursday = new Date(
+            Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+          );
+          thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
+          const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1);
+          const week = Math.ceil(
+            ((thursday.getTime() - yearStart) / 86400000 + 1) / 7
+          );
+          const title = `Delayed precompiled GPU driver images — ${thursday.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+          const label = 'delayed-precompiled-driver';
+          const marker = '<!-- delayed-precompiled-driver-aggregate -->';
+          const issues = await github.paginate(github.rest.issues.listForRepo, {
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            state: 'all',
+            labels: label,
+            per_page: 100,
+          });
+          const aggregateIssues = issues.filter(
+            issue => !issue.pull_request && issue.body?.includes(marker)
+          );
+
+          if (report.delayed.length === 0) {
+            for (const issue of aggregateIssues.filter(issue => issue.state === 'open')) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                state: 'closed',
+              });
+            }
+            return;
+          }
+
+          const body = report.delayed
+            .map(item => [
+              `- OCP ${item.raw_ocp_patch} / ${report.architecture}`,
+              `kernel ${item.kernel_version},`,
+              `RHEL ${item.rhel_version}`,
+            ].join(' '))
+            .join('\n');
+          const fullBody = `${marker}\n${body}`;
+          const issue = aggregateIssues.find(issue => issue.title === title);
+
+          if (issue) {
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: fullBody,
+              state: 'open',
+            });
+            return;
+          }
+
+          await github.rest.issues.create({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            title,
+            body: fullBody,
+            labels: [label],
+          });

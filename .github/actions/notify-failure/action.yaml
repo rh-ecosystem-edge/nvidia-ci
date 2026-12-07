@@ -12,7 +12,7 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Create issue on failure
+    - name: Create or update issue on failure
       if: github.event_name != 'workflow_dispatch'
       uses: actions/github-script@v8
       env:
@@ -24,6 +24,16 @@ runs:
 
           const workflow_name = context.workflow;
           const run_url = `${process.env.GITHUB_SERVER_URL}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          const event_name = context.eventName;
+          const ref = context.ref;
+          const run_attempt = process.env.GITHUB_RUN_ATTEMPT || '1';
+
+          // Build branch/PR context
+          let refInfo = `**Branch:** \`${ref}\``;
+          if (context.payload.pull_request) {
+            const pr = context.payload.pull_request;
+            refInfo = `**PR:** #${pr.number} — ${pr.title}`;
+          }
 
           let help = '';
           let helpError = '';
@@ -38,17 +48,45 @@ runs:
           }
 
           const title = `Workflow failed: ${workflow_name}`;
-          let body = `**Run:** ${run_url}`;
+
+          let details = `**Run:** ${run_url}\n`;
+          details += `**Event:** \`${event_name}\`\n`;
+          details += `${refInfo}\n`;
+          details += `**Run attempt:** ${run_attempt}`;
+
           if (help) {
-            body += `\n\n---\n\n${help}`;
+            details += `\n\n---\n\n${help}`;
           } else if (helpError) {
-            body += `\n\n---\n\n:warning: ${helpError}`;
+            details += `\n\n---\n\n:warning: ${helpError}`;
           }
 
-          await github.rest.issues.create({
+          // Check for an existing open issue with the same title
+          const { data: existingIssues } = await github.rest.issues.listForRepo({
             owner: context.repo.owner,
             repo: context.repo.repo,
-            title: title,
-            body: body,
-            labels: ['workflow-failure', 'automated']
+            state: 'open',
+            labels: 'workflow-failure,automated',
+            per_page: 100
           });
+
+          const existing = existingIssues.find(issue => issue.title === title);
+
+          if (existing) {
+            // Add a comment to the existing issue instead of creating a duplicate
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: existing.number,
+              body: `### New failure occurrence\n\n${details}`
+            });
+            core.info(`Added comment to existing issue #${existing.number}`);
+          } else {
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: title,
+              body: details,
+              labels: ['workflow-failure', 'automated']
+            });
+            core.info(`Created new issue: ${title}`);
+          }

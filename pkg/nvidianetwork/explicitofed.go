@@ -8,10 +8,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// ParseExplicitPrecompiledOFEDPullSpec maps a complete staging image reference
-// to NicClusterPolicy fields and confirms that its constructed tag matches the
-// running worker kernel, NFD os_release-based OS tag, and architecture. The
-// operator builds its final image tag from ImageSpec.Version plus these runtime suffixes.
+// ParseExplicitPrecompiledOFEDPullSpec identifies a staging image and confirms
+// its tag matches the worker kernel, NFD OS tag, and architecture.
 func ParseExplicitPrecompiledOFEDPullSpec(
 	pullSpec, kernelVersion, osTag, architecture string,
 ) (*OFEDImage, error) {
@@ -35,10 +33,21 @@ func ParseExplicitPrecompiledOFEDPullSpec(
 	if selected != nil {
 		selected.Version = strings.TrimSuffix(tag, suffix)
 	}
-	if selected == nil || !driverVersionRegexp.MatchString(selected.Version) {
+	if selected == nil || !driverVersionRegexp.MatchString(dottedOFEDVersion(selected.Version)) {
 		return nil, fmt.Errorf("requested image tag %q has no valid OFED base version", tag)
 	}
 	return selected, nil
+}
+
+// ExplicitPolicyTarget returns the policy version and expected driver pod image.
+func (o *OFEDImage) ExplicitPolicyTarget(manifestDigest string) (version, pullSpec string, err error) {
+	if manifestDigest != "" {
+		return manifestDigest, o.Repository + "/" + o.Image + "@" + manifestDigest, nil
+	}
+	if compactOFEDRegexp.MatchString(o.Version) {
+		return "", "", fmt.Errorf("compact OFED version %q requires a resolved manifest digest", o.Version)
+	}
+	return o.Version, o.PullSpec(), nil
 }
 
 // CheckPrecompiledOFEDTag confirms the requested tag with the existing registry

@@ -15,13 +15,46 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const signedDriverManifestDigestEnv = "NNO_SIGNED_DRIVER_MANIFEST_DIGEST"
+
 // verifyExplicitPrecompiledOFEDDriver proves that the requested NicClusterPolicy
 // configuration rendered to ready driver pods on both RDMA workers.
 func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) error {
 	if selected == nil {
 		return fmt.Errorf("no explicit precompiled OFED image was resolved")
 	}
+	expectedVersion, expectedImage, err := selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+	if err != nil {
+		return err
+	}
+	if err := verifyOFEDDriverPolicy(selected, expectedVersion); err != nil {
+		return err
+	}
 
+	expectedPullSpec := strings.TrimSpace(nvidiaNetworkConfig.OfedDriverPullSpec)
+	if selected.PullSpec() != expectedPullSpec {
+		return fmt.Errorf("NicClusterPolicy image fields render %q, not the requested pull specification %q",
+			selected.PullSpec(), expectedPullSpec)
+	}
+	imageIDs, err := waitForOFEDDriverPods(expectedImage)
+	if err != nil {
+		return err
+	}
+	if err := writeOFEDDriverEvidence(expectedPullSpec, imageIDs); err != nil {
+		return err
+	}
+
+	nnoStepOFEDVersion = expectedVersion
+	nnoStepOFEDRepo = selected.Repository
+	nnoStepOFEDImage = selected.Image
+	nnoStepOFEDImageID = imageIDs[rdmaClientHostname]
+	nnoStepChecks["requested_driver_policy"] = nnoReportStatusPassed
+	nnoStepChecks["requested_driver_running"] = nnoReportStatusPassed
+
+	return nil
+}
+
+func verifyOFEDDriverPolicy(selected *nvidianetwork.OFEDImage, expectedVersion string) error {
 	policy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient, nnoNicClusterPolicyName)
 	if err != nil {
 		return fmt.Errorf("failed to read NicClusterPolicy %s: %w", nnoNicClusterPolicyName, err)
@@ -30,11 +63,11 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		return fmt.Errorf("NicClusterPolicy %s has no ofedDriver spec", nnoNicClusterPolicyName)
 	}
 	driver := policy.Definition.Spec.OFEDDriver
-	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != selected.Version {
+	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != expectedVersion {
 		return fmt.Errorf(
 			"NicClusterPolicy ofedDriver rendered repository=%q image=%q version=%q, requested repository=%q image=%q version=%q",
 			driver.Repository, driver.Image, driver.Version,
-			selected.Repository, selected.Image, selected.Version,
+			selected.Repository, selected.Image, expectedVersion,
 		)
 	}
 	if !driver.ForcePrecompiled {
@@ -44,57 +77,56 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		return fmt.Errorf("NicClusterPolicy ofedDriver.imagePullSecrets does not include %q",
 			nvidianetwork.StagingPullSecretName)
 	}
+	return nil
+}
 
-	expectedPullSpec := strings.TrimSpace(nvidiaNetworkConfig.OfedDriverPullSpec)
-	if selected.PullSpec() != expectedPullSpec {
-		return fmt.Errorf("NicClusterPolicy image fields render %q, not the requested pull specification %q",
-			selected.PullSpec(), expectedPullSpec)
-	}
-
+func waitForOFEDDriverPods(expectedImage string) (map[string]string, error) {
 	var imageIDs map[string]string
-	var lastErr error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	for {
 		pods, err := inittools.APIClient.Pods(nnoNamespace).List(ctx, metav1.ListOptions{})
-		lastErr = err
 		if err == nil {
-			imageIDs, lastErr = nvidianetwork.VerifyOFEDDriverPods(pods.Items, expectedPullSpec,
+			imageIDs, err = nvidianetwork.VerifyOFEDDriverPods(pods.Items, expectedImage,
 				[]string{rdmaClientHostname, rdmaServerHostname})
 		}
-		if lastErr == nil {
+		if err == nil {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("requested OFED driver image %q did not become running: %w", expectedPullSpec, lastErr)
+			return nil, fmt.Errorf("requested OFED driver image %q did not become running: %w", expectedImage, err)
 		case <-time.After(15 * time.Second):
 		}
 	}
 
-	if artifactDir := os.Getenv("ARTIFACT_DIR"); artifactDir != "" {
-		// Keep both workers' evidence separate from the unchanged report schema.
-		evidence, err := json.MarshalIndent(map[string]interface{}{
-			"step": os.Getenv("NNO_STEP_NAME"), "attempt": os.Getenv("NNO_STEP_ATTEMPT"),
-			"pull_spec": expectedPullSpec, "workers": imageIDs,
-		}, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(artifactDir, 0755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(artifactDir, "nno-signed-driver-images.json"), append(evidence, '\n'), 0644); err != nil {
-			return err
+	// Some CRI versions report a bare config ID. Qualify it only after matching
+	// the config digest fetched from the selected manifest.
+	if configDigest := os.Getenv("NNO_SIGNED_DRIVER_CONFIG_DIGEST"); configDigest != "" {
+		bareConfigID := strings.TrimPrefix(configDigest, "sha256:")
+		for worker, imageID := range imageIDs {
+			if imageID == bareConfigID {
+				imageIDs[worker] = configDigest
+			}
 		}
 	}
+	return imageIDs, nil
+}
 
-	nnoStepOFEDVersion = driver.Version
-	nnoStepOFEDRepo = driver.Repository
-	nnoStepOFEDImage = driver.Image
-	nnoStepOFEDImageID = imageIDs[rdmaClientHostname]
-	nnoStepChecks["requested_driver_policy"] = nnoReportStatusPassed
-	nnoStepChecks["requested_driver_running"] = nnoReportStatusPassed
-
-	return nil
+func writeOFEDDriverEvidence(pullSpec string, imageIDs map[string]string) error {
+	artifactDir := os.Getenv("ARTIFACT_DIR")
+	if artifactDir == "" {
+		return nil
+	}
+	evidence, err := json.MarshalIndent(map[string]interface{}{
+		"step": os.Getenv("NNO_STEP_NAME"), "attempt": os.Getenv("NNO_STEP_ATTEMPT"),
+		"pull_spec": pullSpec, "workers": imageIDs,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(artifactDir, 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(artifactDir, "nno-signed-driver-images.json"), append(evidence, '\n'), 0644)
 }

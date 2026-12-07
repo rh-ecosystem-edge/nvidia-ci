@@ -8,8 +8,10 @@ import sys
 import tempfile
 from textwrap import dedent
 import unittest
+from unittest.mock import ANY, patch
 
 from test_validate_signed_request import IMAGE, REQUEST, SCRIPT as VALIDATOR
+from test_verify_signed_step_result import signed_result
 
 SCRIPT = Path(__file__).with_name("run-signed-nno.sh")
 REPO = SCRIPT.parents[2]
@@ -61,8 +63,11 @@ class SignedInvocationTests(unittest.TestCase):
         self.env = {"PATH": str(binary) + os.pathsep + os.environ["PATH"], "HOME": os.environ["HOME"],
                     "CLUSTER_PROFILE_DIR": str(self.profile), "SHARED_DIR": str(self.root / "shared"),
                     "ARTIFACT_DIR": str(self.root / "artifacts"), "CAPTURE": str(self.capture)}
+        self.publish_request(REQUEST)
+
+    def publish_request(self, request):
         matrix = self.root / "request.json"
-        matrix.write_text(json.dumps(REQUEST))
+        matrix.write_text(json.dumps(request))
         subprocess.run([sys.executable, str(VALIDATOR), "--matrix", str(matrix),
                         "--shared-dir", self.env["SHARED_DIR"], "--artifact-dir", self.env["ARTIFACT_DIR"]],
                        check=True, capture_output=True)
@@ -81,6 +86,7 @@ class SignedInvocationTests(unittest.TestCase):
             self.assertEqual(env["NVIDIANETWORK_OFED_DRIVER_PULLSPEC"], IMAGE)
             self.assertNotIn("NVIDIANETWORK_OFED_DRIVER_VERSION", env)
             self.assertNotIn("NVIDIANETWORK_OFED_REPOSITORY", env)
+            self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], "")
             self.assertEqual(env["NVIDIANETWORK_USE_PRECOMPILED_OFED"], "true")
             self.assertEqual(env["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.7")
             self.assertEqual(env["NVIDIANETWORK_DEPLOY_FROM_BUNDLE"], "false")
@@ -112,11 +118,7 @@ class SignedInvocationTests(unittest.TestCase):
             profile.write("NVIDIANETWORK_SUBSCRIPTION_CHANNEL=v26.7\n")
         request = json.loads(json.dumps(REQUEST))
         request["pairs"][0]["driver_requested"]["image"] = IMAGE.replace("26.07-0.7.7.0", "26.04-1.1.0.0")
-        matrix = self.root / "request.json"
-        matrix.write_text(json.dumps(request))
-        subprocess.run([sys.executable, str(VALIDATOR), "--matrix", str(matrix),
-                        "--shared-dir", self.env["SHARED_DIR"], "--artifact-dir", self.env["ARTIFACT_DIR"]],
-                       check=True, capture_output=True)
+        self.publish_request(request)
         for stage in ["deploy", "gpudirect"]:
             self.env["MOCK_NNO_CSV"] = "26.4.1-1"
             result = self.invoke(stage)
@@ -127,6 +129,29 @@ class SignedInvocationTests(unittest.TestCase):
             result = self.invoke(stage)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("does not match requested channel v26.4", result.stderr)
+
+    def test_compact_stages_reuse_the_same_manifest(self):
+        compact = IMAGE.replace("26.07-0.7.7.0", "2610.0.60-1")
+        request = json.loads(json.dumps(REQUEST))
+        pair = request["pairs"][0]
+        pair["driver_requested"]["image"] = compact
+        self.publish_request(request)
+        self.env.update(MOCK_NNO_CSV="26.10.0-1", MOCK_RUNTIME_IMAGE_ID="b" * 64)
+
+        manifest_digest, config_digest = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        shared = self.root / "shared"
+        with patch.dict(os.environ, self.env, clear=True), patch.object(signed_result, "command"), \
+                patch.object(signed_result, "image_info", return_value={"manifest_digest": manifest_digest}) as info, \
+                patch.object(signed_result, "config_digest", return_value=config_digest) as config:
+            signed_result.resolve_compact_driver(shared, pair)
+            info.assert_called_once_with(compact, "amd64", ANY)
+            config.assert_called_once_with(compact.rsplit(":", 1)[0] + "@" + manifest_digest, ANY)
+        for stage in ("deploy", "gpudirect"):
+            result = self.invoke(stage)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            env = json.loads(self.capture.read_text())["env"]
+            self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], manifest_digest)
+            self.assertEqual(env["NNO_SIGNED_DRIVER_CONFIG_DIGEST"], config_digest)
 
     def test_successful_make_without_test_evidence_fails(self):
         self.env["MOCK_NO_REPORT"] = "true"

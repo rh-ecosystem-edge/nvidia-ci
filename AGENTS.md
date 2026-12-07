@@ -28,6 +28,15 @@ make unit-test
 # Unit tests (specific package)
 make unit-test TEST=pkg/nodes
 
+# Python lint
+make python-lint
+
+# Python unit tests
+make python-unit-test
+
+# All Python validation
+make python-validation
+
 # Run integration/e2e tests (requires OCP cluster + env vars)
 make run-tests              # uses scripts/test-runner.sh
 make run-mig-tests          # MIG-specific tests

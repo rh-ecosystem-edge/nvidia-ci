@@ -246,7 +246,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_catalog_different_tags_keep_distinct_rebuilds_oldest_first(self):
         tag = IMAGE.rsplit(':', 1)[1]
-        new = self.catalog_record(manifest=C, tags=[tag.replace('-' + KERNEL, '-rebuild-1-' + KERNEL)])
+        new = self.catalog_record(manifest=C, tags=[tag.replace('26.07-0.7.7.0', '2610.0.60-1')])
         old = self.catalog_record(age=1)
         images, _, configs = self.catalog_images([new, old])
         self.assertEqual([image['manifest_digest'] for image in images], [A, C])
