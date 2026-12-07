@@ -19,8 +19,12 @@ Path(os.environ['CAPTURE']).write_text(json.dumps({'args': sys.argv[1:], 'env': 
 if os.environ.get('MOCK_NO_REPORT'):
     sys.exit(0)
 step, attempt = os.environ['NNO_STEP_NAME'], os.environ['NNO_STEP_ATTEMPT']
-pair = json.loads((Path(os.environ['SHARED_DIR']) / 'nno-doca2-signed-request.json').read_text())['pairs'][0]
+request = Path(os.environ['SHARED_DIR']) / 'nno-doca2-signed-request.json'
+pair = json.loads(request.read_text())['pairs'][0] if request.exists() else {
+    'openshift_version': '4.22.15', 'driver_requested': {'kernel': 'daily-kernel'}}
 check = 'rdma_gpudirect' if step.endswith('gpudirect') else 'nic_cluster_policy_ready'
+if os.environ.get('MOCK_HOST_RDMA'):
+    check = 'rdma_shared_device'
 result = {'step': step, 'attempt': attempt, 'status': 'passed', 'ocp_version': pair['openshift_version'],
           'nno_csv_version': os.environ.get('MOCK_NNO_CSV', '26.7.0-1'),
           'checks': dict.fromkeys(['requested_driver_policy', 'requested_driver_running', check], 'passed'),
@@ -105,6 +109,51 @@ class SignedInvocationTests(unittest.TestCase):
             self.assertFalse(self.capture.exists())
         (self.profile / "nno-e2e-env").unlink()
         self.assertNotEqual(self.invoke("deploy").returncode, 0)
+        self.assertFalse(self.capture.exists())
+
+    def test_prepared_stages_reuse_nno_and_require_gpudirect(self):
+        shared = Path(self.env["SHARED_DIR"])
+        for name in ("dpf-openshift-version", "ofed-pullspec", "nno-doca2-signed-request.json"):
+            (shared / name).unlink()
+        (shared / "nno-precompiled-pullspec").write_text(IMAGE + "\n")
+        self.env["NNO_USE_PREPARED_OFED"] = "true"
+        self.env["NNO_SUBSCRIPTION_CHANNEL"] = "v26.07"
+        self.env["NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE"] = "fallback"
+
+        self.assertNotEqual(self.invoke("deploy").returncode, 0)
+        self.assertFalse(self.capture.exists())
+        (shared / "nno-precompiled-attempt").write_text("daily-attempt\n")
+
+        for stage in ("deploy", "gpudirect"):
+            with self.subTest(stage=stage):
+                result = self.invoke(stage)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                env = json.loads(self.capture.read_text())["env"]
+                self.assertEqual(env["NNO_STEP_NAME"], "network-operator-e2e-precompiled-" + stage)
+                self.assertEqual(env["NNO_STEP_ATTEMPT"], "daily-attempt")
+                self.assertEqual(env["NVIDIANETWORK_OFED_DRIVER_PULLSPEC"], IMAGE)
+                self.assertEqual(env["NVIDIANETWORK_REUSE_NNO"], "true")
+                self.assertEqual(env["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.07")
+                self.assertEqual(env["NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE"], "fallback")
+
+        self.env["MOCK_RUNTIME_IMAGE_ID"] = "sha256:" + "b" * 64
+        result = self.invoke("gpudirect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not use the OFED image ID verified at deployment", result.stderr)
+        del self.env["MOCK_RUNTIME_IMAGE_ID"]
+
+        (shared / "nno-precompiled-attempt").write_text("other-attempt\n")
+        result = self.invoke("gpudirect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not use the OFED image ID verified at deployment", result.stderr)
+        (shared / "nno-precompiled-attempt").write_text("daily-attempt\n")
+
+        self.env["MOCK_HOST_RDMA"] = "true"
+        self.assertNotEqual(self.invoke("gpudirect").returncode, 0)
+        (shared / "skip-nno-precompiled").touch()
+        self.capture.unlink()
+        for stage in ("deploy", "gpudirect"):
+            self.assertEqual(self.invoke(stage).returncode, 0)
         self.assertFalse(self.capture.exists())
 
     def test_real_26_04_request_overrides_a_newer_profile_release(self):
