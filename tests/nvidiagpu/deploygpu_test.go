@@ -2133,22 +2133,37 @@ func runGPUBurnOnNode(podName, nodeName, clusterArch string) {
 		"gpu", 1, nvidiagpu.BurnPodCreationTimeout)
 	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod %s: %v", podName, err)
 
-	burnPod.Spec.NodeName = nodeName
 	burnPod.Spec.NodeSelector = nil
+	burnPod.Spec.Affinity = &corev1.Affinity{
+		NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{
+					{
+						MatchFields: []corev1.NodeSelectorRequirement{
+							{
+								Key:      "metadata.name",
+								Operator: corev1.NodeSelectorOpIn,
+								Values:   []string{nodeName},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
 
 	_, err = inittools.APIClient.Pods(burn.Namespace).Create(context.TODO(),
 		burnPod, metav1.CreateOptions{})
 	Expect(err).ToNot(HaveOccurred(), "error deploying gpu-burn pod %s: %v", podName, err)
 
+	defer func() {
+		delCtx, delCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer delCancel()
+		_ = inittools.APIClient.Pods(burn.Namespace).Delete(delCtx, podName, metav1.DeleteOptions{})
+	}()
+
 	burnPodPulled, err := pod.Pull(inittools.APIClient, podName, burn.Namespace)
 	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod %s: %v", podName, err)
-
-	defer func() {
-		defer GinkgoRecover()
-		if p, e := pod.Pull(inittools.APIClient, podName, burn.Namespace); e == nil {
-			_, _ = p.Delete()
-		}
-	}()
 
 	err = burnPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
 	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s was not scheduled: %v", podName, err)
