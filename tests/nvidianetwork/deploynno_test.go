@@ -1957,8 +1957,13 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 		return nil, nil
 	}
 
+	policyVersion := selected.Version
 	if requestedPullSpec != "" {
 		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
+			return nil, err
+		}
+		policyVersion, _, err = selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1968,10 +1973,7 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	precompiledSelectionPullSpec = selected.PullSpec()
 	ofedDriverRepository = selected.Repository
 	ofedDriverImage = selected.Image
-	ofedDriverVersion = selected.Version
-	if requestedPullSpec != "" {
-		ofedDriverVersion, _ = signedOFEDTarget(selected)
-	}
+	ofedDriverVersion = policyVersion
 	glog.V(networkparams.LogLevel).Infof(
 		"Selected precompiled DOCA/OFED image %s (NicClusterPolicy version=%s)",
 		selected.PullSpec(), ofedDriverVersion)
