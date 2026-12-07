@@ -15,12 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func signedOFEDTarget(selected *nvidianetwork.OFEDImage) (version, pullSpec string) {
-	if manifestDigest := os.Getenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST"); manifestDigest != "" {
-		return manifestDigest, selected.Repository + "/" + selected.Image + "@" + manifestDigest
-	}
-	return selected.Version, selected.PullSpec()
-}
+const signedDriverManifestDigestEnv = "NNO_SIGNED_DRIVER_MANIFEST_DIGEST"
 
 // verifyExplicitPrecompiledOFEDDriver proves that the requested NicClusterPolicy
 // configuration rendered to ready driver pods on both RDMA workers.
@@ -37,7 +32,10 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 		return fmt.Errorf("NicClusterPolicy %s has no ofedDriver spec", nnoNicClusterPolicyName)
 	}
 	driver := policy.Definition.Spec.OFEDDriver
-	expectedVersion, expectedImage := signedOFEDTarget(selected)
+	expectedVersion, expectedImage, err := selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+	if err != nil {
+		return err
+	}
 	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != expectedVersion {
 		return fmt.Errorf(
 			"NicClusterPolicy ofedDriver rendered repository=%q image=%q version=%q, requested repository=%q image=%q version=%q",

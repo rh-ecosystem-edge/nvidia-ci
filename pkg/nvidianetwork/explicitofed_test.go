@@ -19,9 +19,9 @@ func TestParseExplicitPrecompiledOFEDPullSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
 	}
-	for _, test := range []struct{ version, kernel string }{
-		{testOfed2607, "5.14.0-570.76.1.el9_6.x86_64"},
-		{"2610.0.60-1", "5.14.0-687.69.1.el9_8.x86_64"},
+	for _, test := range []struct{ version, kernel, manifestDigest string }{
+		{testOfed2607, "5.14.0-570.76.1.el9_6.x86_64", ""},
+		{"2610.0.60-1", "5.14.0-687.69.1.el9_8.x86_64", "sha256:" + strings.Repeat("a", 64)},
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			const repository, image = "registry.stage.redhat.io/nvidia", "doca-driver-rhel9"
@@ -32,6 +32,17 @@ func TestParseExplicitPrecompiledOFEDPullSpec(t *testing.T) {
 			}
 			if got.Repository != repository || got.Image != image || got.Version != test.version || got.PullSpec() != pullSpec {
 				t.Fatalf("got %+v (pull spec %q), want version %q and pull spec %q", got, got.PullSpec(), test.version, pullSpec)
+			}
+			wantVersion, wantImage := test.version, pullSpec
+			if test.manifestDigest != "" {
+				if _, _, err := got.ExplicitPolicyTarget(""); err == nil {
+					t.Fatal("compact version without a manifest digest reached policy selection")
+				}
+				wantVersion, wantImage = test.manifestDigest, repository+"/"+image+"@"+test.manifestDigest
+			}
+			version, expectedImage, err := got.ExplicitPolicyTarget(test.manifestDigest)
+			if err != nil || version != wantVersion || expectedImage != wantImage {
+				t.Fatalf("policy target = %q, %q, %v; want %q, %q, nil", version, expectedImage, err, wantVersion, wantImage)
 			}
 		})
 	}
