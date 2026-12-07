@@ -15,5 +15,9 @@
   "5.0": [
     "On Red Hat OpenShift 5.0, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
     "On Red Hat OpenShift 5.0, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
+  ],
+  "5.1": [
+    "On Red Hat OpenShift 5.1, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
+    "On Red Hat OpenShift 5.1, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
   ]
 }
