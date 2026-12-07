@@ -186,3 +186,14 @@ def identity(image):
 
 def runtime_digests(image):
     return {digest(image[field]) for field in ('manifest_digest', 'config_digest', 'index_digest') if image.get(field)}
+
+
+def read_worker_image_ids(directory, step, attempt, image, workers):
+    evidence = json.loads((directory / "nno-signed-driver-images.json").read_text())
+    if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
+        raise ValueError("worker image evidence does not match this invocation and image")
+    observed = evidence.get("workers") or {}
+    expected = set(workers)
+    if len(expected) != 2 or not all(workers) or set(observed) != expected:
+        raise ValueError("driver evidence must cover both configured RDMA workers")
+    return list(observed.values())
