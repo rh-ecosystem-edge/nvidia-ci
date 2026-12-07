@@ -77,14 +77,13 @@ def image_digest(image_id, selected=None):
     return qualified
 
 
-def verify(artifact_dir, step, attempt, request, workers, selected=None):
-    pair = request["pairs"][0]
+def verify_reports(artifact_dir, step, attempt, pair, selected):
     driver = pair["driver_requested"]
     tagged = metadata(driver["image"])
     channel = nno_channel(tagged)
     # Installer packaging is absent from ClusterVersion; retain release prereleases.
     requested_version = strip_installer_suffix(pair["openshift_version"])
-    reports = [json.loads(path.read_text()) for path in Path(artifact_dir).glob("nno-step-result-*.json")]
+    reports = [json.loads(path.read_text()) for path in artifact_dir.glob("nno-step-result-*.json")]
     reports = [report for report in reports if report.get("step") == step and report.get("attempt") == attempt]
     if not reports:
         raise ValueError(f"no result for signed step {step}, attempt {attempt}")
@@ -103,14 +102,25 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
             if selection.get(observed) != tagged[requested] or driver.get(requested, selection[observed]) != selection[observed]:
                 raise ValueError(f"result is missing or mismatches requested {requested}")
         report_digests.add(image_digest((report.get("configured_ofed_driver") or {}).get("image_id", ""), selected))
+    return report_digests
 
-    evidence = json.loads((Path(artifact_dir) / "nno-signed-driver-images.json").read_text())
-    if evidence.get("step") != step or evidence.get("attempt") != attempt or evidence.get("pull_spec") != driver["image"]:
+
+def verify_worker_evidence(artifact_dir, step, attempt, image, workers, selected):
+    evidence = json.loads((artifact_dir / "nno-signed-driver-images.json").read_text())
+    if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
         raise ValueError("worker image evidence does not belong to this signed invocation")
     observed_workers = evidence.get("workers") or {}
     if len(set(workers)) != 2 or not all(workers) or set(observed_workers) != set(workers):
         raise ValueError("driver evidence must cover both configured RDMA workers")
-    worker_digests = {image_digest(value, selected) for value in observed_workers.values()}
+    return {image_digest(value, selected) for value in observed_workers.values()}
+
+
+def verify(artifact_dir, step, attempt, request, workers, selected=None):
+    artifact_dir = Path(artifact_dir)
+    pair = request["pairs"][0]
+    driver = pair["driver_requested"]
+    report_digests = verify_reports(artifact_dir, step, attempt, pair, selected)
+    worker_digests = verify_worker_evidence(artifact_dir, step, attempt, driver["image"], workers, selected)
     if "digest" in driver and worker_digests != {driver["digest"]}:
         raise ValueError("running driver digest does not match the requested runtime digest")
     if len(worker_digests) != 1 or report_digests != worker_digests:
