@@ -124,9 +124,14 @@ func EnsureIOMMUIsEnabled(apiClient *clients.Settings, nodeNames []string, logLe
 	return nil
 }
 
-// nodeRoles returns the distinct machine config pool roles (e.g. master,
-// worker) carried by the given nodes, so one MachineConfig can be created per
-// affected pool.
+// nodeRoles returns the distinct machine config pool roles (master, worker)
+// needed to cover the given nodes - one role per node: a node carrying the
+// master or control-plane role is configured through the master pool (the
+// SNO case, where the node is master+worker labeled and belongs to the master
+// pool), any other node through the worker pool. The control-plane label is
+// the modern alias of master and maps to it, so exactly one MachineConfig is
+// created per node instead of one per role label (which caused one reboot per
+// redundant pool).
 func nodeRoles(apiClient *clients.Settings, nodeNames []string) ([]string, error) {
 	roleSet := map[string]struct{}{}
 
@@ -140,12 +145,14 @@ func nodeRoles(apiClient *clients.Settings, nodeNames []string) ([]string, error
 			return nil, fmt.Errorf("expected exactly one node named %s, got %d", nodeName, len(nodeList))
 		}
 
-		for label := range nodeList[0].Object.Labels {
-			const rolePrefix = "node-role.kubernetes.io/"
+		labels := nodeList[0].Object.Labels
 
-			if len(label) > len(rolePrefix) && label[:len(rolePrefix)] == rolePrefix {
-				roleSet[label[len(rolePrefix):]] = struct{}{}
-			}
+		if _, ok := labels["node-role.kubernetes.io/master"]; ok {
+			roleSet["master"] = struct{}{}
+		} else if _, ok := labels["node-role.kubernetes.io/control-plane"]; ok {
+			roleSet["master"] = struct{}{}
+		} else {
+			roleSet["worker"] = struct{}{}
 		}
 	}
 
@@ -255,7 +262,16 @@ func waitForNodeIOMMU(apiClient *clients.Settings, nodeName string, logLevel glo
 
 			hostInfo, err := CheckHostPassthroughSupport(apiClient, nodeName, CNVTestNamespace, HostCheckTimeout)
 			if err != nil {
-				// Scheduling/registration may still be settling after the reboot.
+				// Scheduling/registration may still be settling after the
+				// reboot - but surface the reason (rate-limited) so a
+				// persistent failure is diagnosable instead of silently
+				// burning the whole timeout window.
+				if time.Since(lastLog) > time.Minute {
+					glog.V(logLevel).Infof("Host check on %s not ready yet: %v", nodeName, err)
+
+					lastLog = time.Now()
+				}
+
 				return false, nil
 			}
 

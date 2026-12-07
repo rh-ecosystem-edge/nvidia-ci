@@ -10,7 +10,9 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apiwait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -77,7 +79,35 @@ func CheckHostPassthroughSupport(apiClient *clients.Settings, nodeName, namespac
 
 	created, err := apiClient.Pods(namespace).Create(context.TODO(), checkPod, metav1.CreateOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create host-check pod on node %s: %w", nodeName, err)
+		if !k8serrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("failed to create host-check pod on node %s: %w", nodeName, err)
+		}
+
+		// A pod with this deterministic name may be left over from an
+		// interrupted previous call (e.g. the API became unreachable before
+		// the deferred cleanup could run - observed during node reboots):
+		// every subsequent create would then fail with AlreadyExists. Remove
+		// the stale instance and retry once.
+		stale := apiClient.Pods(namespace).Delete(context.TODO(), checkPod.Name, metav1.DeleteOptions{})
+		if stale != nil && !k8serrors.IsNotFound(stale) {
+			return nil, fmt.Errorf("failed to remove stale host-check pod on node %s: %w", nodeName, stale)
+		}
+
+		err = apiwait.PollUntilContextTimeout(
+			context.TODO(), 2*time.Second, 30*time.Second, true,
+			func(ctx context.Context) (bool, error) {
+				_, err := apiClient.Pods(namespace).Get(context.TODO(), checkPod.Name, metav1.GetOptions{})
+
+				return k8serrors.IsNotFound(err), nil
+			})
+		if err != nil {
+			return nil, fmt.Errorf("stale host-check pod on node %s did not disappear: %w", nodeName, err)
+		}
+
+		created, err = apiClient.Pods(namespace).Create(context.TODO(), checkPod, metav1.CreateOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create host-check pod on node %s: %w", nodeName, err)
+		}
 	}
 
 	pulled, err := pod.Pull(apiClient, created.Name, namespace)
