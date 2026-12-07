@@ -12,13 +12,6 @@ import (
 func TestParseExplicitPrecompiledOFEDPullSpec(t *testing.T) {
 	t.Parallel()
 
-	const (
-		kernel       = "5.14.0-570.76.1.el9_6.x86_64"
-		architecture = "amd64"
-		pullSpec     = "registry.stage.redhat.io/nvidia/doca-driver-rhel9:26.07-0.7.7.0-" +
-			"5.14.0-570.76.1.el9_6.x86_64-rhel9.8-amd64"
-	)
-
 	osTag, err := NodeOSTag(map[string]string{
 		nodeOSReleaseIDLabel:        "rhel",
 		nodeOSReleaseVersionIDLabel: "9.8",
@@ -26,21 +19,21 @@ func TestParseExplicitPrecompiledOFEDPullSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
 	}
-	got, err := ParseExplicitPrecompiledOFEDPullSpec(pullSpec, kernel, osTag, architecture)
-	if err != nil {
-		t.Fatalf("ParseExplicitPrecompiledOFEDPullSpec() error = %v", err)
-	}
-	if got.Repository != "registry.stage.redhat.io/nvidia" {
-		t.Errorf("Repository = %q, want registry.stage.redhat.io/nvidia", got.Repository)
-	}
-	if got.Image != "doca-driver-rhel9" {
-		t.Errorf("Image = %q, want doca-driver-rhel9", got.Image)
-	}
-	if got.Version != testOfed2607 {
-		t.Errorf("Version = %q, want %q", got.Version, testOfed2607)
-	}
-	if got.PullSpec() != pullSpec {
-		t.Errorf("PullSpec() = %q, want %q", got.PullSpec(), pullSpec)
+	for _, test := range []struct{ version, kernel string }{
+		{testOfed2607, "5.14.0-570.76.1.el9_6.x86_64"},
+		{"2610.0.60-1", "5.14.0-687.69.1.el9_8.x86_64"},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			const repository, image = "registry.stage.redhat.io/nvidia", "doca-driver-rhel9"
+			pullSpec := repository + "/" + image + ":" + test.version + "-" + test.kernel + "-rhel9.8-amd64"
+			got, err := ParseExplicitPrecompiledOFEDPullSpec(pullSpec, test.kernel, osTag, "amd64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Repository != repository || got.Image != image || got.Version != test.version || got.PullSpec() != pullSpec {
+				t.Fatalf("got %+v (pull spec %q), want version %q and pull spec %q", got, got.PullSpec(), test.version, pullSpec)
+			}
+		})
 	}
 }
 
@@ -83,23 +76,6 @@ func TestParseExplicitPrecompiledOFEDPullSpecRejectsMismatch(t *testing.T) {
 				t.Errorf("error = %q, want expected worker kernel/OS/architecture suffix", err)
 			}
 		})
-	}
-}
-
-func TestParseExplicitPrecompiledOFEDPullSpecPreservesCompactVersion(t *testing.T) {
-	t.Parallel()
-
-	const (
-		version  = "2610.0.60-1"
-		kernel   = "5.14.0-687.69.1.el9_8.x86_64"
-		pullSpec = "registry.stage.redhat.io/nvidia/doca-driver-rhel9:" + version + "-" + kernel + "-rhel9.8-amd64"
-	)
-	got, err := ParseExplicitPrecompiledOFEDPullSpec(pullSpec, kernel, "rhel9.8", "amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Version != version || got.PullSpec() != pullSpec {
-		t.Fatalf("got version %q and pullspec %q, want %q and %q", got.Version, got.PullSpec(), version, pullSpec)
 	}
 }
 

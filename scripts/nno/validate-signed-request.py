@@ -2,6 +2,7 @@
 """Validate the manual request before any lab action; no discovery or defaults."""
 
 import argparse
+from contextlib import suppress
 import json
 import os
 import sys
@@ -98,21 +99,21 @@ def main():
     if expected_digest and digest_re.fullmatch(expected_digest) is None:
         fail("driver_requested.digest must be a sha256 digest")
 
-    release_digest = pair.get("openshift_release_digest", "")
-    if "openshift_release_digest" in pair:
-        if not isinstance(release_digest, str) or digest_re.fullmatch(release_digest) is None:
-            fail("openshift_release_digest must be a sha256 digest")
-        if tag_match.group("architecture") != "amd64" or strip_installer_suffix(version) != version:
-            fail("openshift_release_digest requires an amd64 driver and an OpenShift version without an installer suffix")
-
     normalized_pair = {
         "id": pair_id,
         "status": "planned",
         "openshift_version": version,
         "driver_requested": {"image": image},
     }
-    if release_digest:
+    handoff = {"dpf-openshift-version": version, "ofed-pullspec": image}
+    if "openshift_release_digest" in pair:
+        release_digest = pair["openshift_release_digest"]
+        if not isinstance(release_digest, str) or digest_re.fullmatch(release_digest) is None:
+            fail("openshift_release_digest must be a sha256 digest")
+        if tag_match.group("architecture") != "amd64" or strip_installer_suffix(version) != version:
+            fail("openshift_release_digest requires an amd64 driver and an OpenShift version without an installer suffix")
         normalized_pair["openshift_release_digest"] = release_digest
+        handoff["dpf-release-payload"] = f"quay.io/openshift-release-dev/ocp-release@{release_digest}"
     if expected_kernel:
         normalized_pair["driver_requested"]["kernel"] = expected_kernel
     if expected_architecture:
@@ -148,18 +149,10 @@ def main():
     artifacts = Path(artifact_dir)
     shared.mkdir(parents=True, exist_ok=True)
     artifacts.mkdir(parents=True, exist_ok=True)
-    payload_file = shared / "dpf-release-payload"
-    if release_digest:
-        payload_file.write_text(f"quay.io/openshift-release-dev/ocp-release@{release_digest}\n", encoding="utf-8")
-    else:
-        try:
-            payload_file.unlink()
-        except FileNotFoundError:
-            pass
-    for name, value in (
-        ("dpf-openshift-version", version),
-        ("ofed-pullspec", image),
-    ):
+    if "dpf-release-payload" not in handoff:
+        with suppress(FileNotFoundError):
+            (shared / "dpf-release-payload").unlink()
+    for name, value in handoff.items():
         (shared / name).write_text(value + "\n", encoding="utf-8")
 
     request_json = json.dumps(normalized, indent=2, sort_keys=True) + "\n"
