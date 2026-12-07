@@ -61,6 +61,28 @@ func EnsureTestNamespace(apiClient *clients.Settings) (*namespace.Builder, error
 		return nil, fmt.Errorf("failed to label test namespace %s: %w", CNVTestNamespace, err)
 	}
 
+	// Wait for the namespace controller to populate the SCC UID-range
+	// annotation: creating pods before that fails admission with
+	// "unable to find annotation openshift.io/sa.scc.uid-range". This was
+	// observed right after node reboots, when the controller lags behind the
+	// API server coming back up.
+	err = apiwait.PollUntilContextTimeout(
+		context.TODO(), 2*time.Second, testNamespaceDeleteTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			fresh := namespace.NewBuilder(apiClient, CNVTestNamespace)
+
+			if !fresh.Exists() {
+				return false, nil
+			}
+
+			return fresh.Object.Annotations != nil &&
+				fresh.Object.Annotations["openshift.io/sa.scc.uid-range"] != "", nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("test namespace %s did not receive its SCC uid-range "+
+			"annotation within %s (namespace controller lag?)", CNVTestNamespace, testNamespaceDeleteTimeout)
+	}
+
 	glog.V(LogLevel).Infof("Created test namespace %s", CNVTestNamespace)
 
 	return labeled, nil
