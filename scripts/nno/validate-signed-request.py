@@ -7,7 +7,8 @@ import os
 import sys
 from pathlib import Path
 
-from signed_images import architecture_re, digest_re, image_re, nno_channel, pair_id_re, tag_re, version_re
+from _repo_python import container_images, openshift, test_artifacts
+from signed_images import architecture_re, image_re, nno_channel, pair_id_re
 
 
 def fail(message):
@@ -50,7 +51,7 @@ def main():
     if not isinstance(version, str):
         fail("the planned pair must have openshift_version as a string")
     version = version.strip()
-    if version_re.fullmatch(version) is None:
+    if openshift.OPENSHIFT_VERSION.fullmatch(version) is None:
         fail("openshift_version %r is not an exact z-stream version (expected major.minor.patch with an optional installer suffix)" % version)
     driver = pair.get("driver_requested")
     if not isinstance(driver, dict):
@@ -62,7 +63,7 @@ def main():
     image_match = image_re.fullmatch(image)
     if image_match is None:
         fail("driver_requested.image must be a tagged registry.stage.redhat.io/nvidia/doca-driver-rhel9 or doca-driver-rhel10 pull specification")
-    tag_match = tag_re.fullmatch(image_match.group("tag"))
+    tag_match = container_images.STAGING_DRIVER_TAG.fullmatch(image_match.group("tag"))
     if tag_match is None:
         fail("driver_requested.image tag is incomplete; it must include the OFED version, kernel, NFD os_release-based OS tag and architecture")
     try:
@@ -94,7 +95,7 @@ def main():
     if expected_digest is not None and not isinstance(expected_digest, str):
         fail("driver_requested.digest must be a string when provided")
     expected_digest = (expected_digest or "").strip()
-    if expected_digest and digest_re.fullmatch(expected_digest) is None:
+    if expected_digest and not container_images.is_sha256_digest(expected_digest):
         fail("driver_requested.digest must be a sha256 digest")
 
     normalized_pair = {
@@ -135,9 +136,9 @@ def main():
     }
 
     shared = Path(shared_dir)
-    artifacts = Path(artifact_dir)
+    output = Path(artifact_dir)
     shared.mkdir(parents=True, exist_ok=True)
-    artifacts.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     for name, value in (
         ("dpf-openshift-version", version),
         ("ofed-pullspec", image),
@@ -145,8 +146,8 @@ def main():
         (shared / name).write_text(value + "\n", encoding="utf-8")
 
     request_json = json.dumps(normalized, indent=2, sort_keys=True) + "\n"
-    (shared / "nno-doca2-signed-request.json").write_text(request_json, encoding="utf-8")
-    (artifacts / "nno-doca2-signed-request.json").write_text(request_json, encoding="utf-8")
+    (shared / test_artifacts.SIGNED_REQUEST).write_text(request_json, encoding="utf-8")
+    (output / test_artifacts.SIGNED_REQUEST).write_text(request_json, encoding="utf-8")
     print("signed target pair=%s openshift_version=%s nno_channel=%s image=%s" % (pair_id, version, channel, image))
 
 

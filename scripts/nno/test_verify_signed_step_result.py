@@ -166,6 +166,7 @@ class ResultTests(unittest.TestCase):
             ("4.22.0-aarch64", "4.22.0", True),
             ("4.22.0-ec.1", "4.22.0-ec.1", True),
             ("4.22.0-ec.1-multi", "4.22.0-ec.1", True),
+            ("4.22.0-rc.1-aarch64", "4.22.0-rc.1", True),
             ("4.22.1-x86_64", "4.22.0", False),
             ("4.22.0-ec.1-multi", "4.22.0", False),
             ("4.22.0-ec.1-multi", "4.22.0-ec.2", False),
@@ -188,7 +189,8 @@ class ResultTests(unittest.TestCase):
             report["precompiled_selection"][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.invoke(report=report)
-        for image_id in ["", IMAGE, "sha256:short", "sha256:" + "z" * 64]:
+        for image_id in ["", IMAGE, "sha256:short", "sha256:" + "z" * 64,
+                         "sha256:" + "A" * 64, DIGEST + "\n"]:
             evidence = copy.deepcopy(EVIDENCE)
             evidence["workers"][WORKERS[1]] = image_id
             with self.subTest(image_id=image_id), self.assertRaises(ValueError):
