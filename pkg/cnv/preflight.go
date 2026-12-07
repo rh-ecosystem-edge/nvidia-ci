@@ -25,6 +25,11 @@ type HostPassthroughInfo struct {
 	// HasKVM reports whether /dev/kvm exists on the host, which running
 	// virtual machines requires.
 	HasKVM bool
+	// HasDMAR reports whether the platform exposes an ACPI DMAR table. Its
+	// presence means VT-d is enabled in the BIOS, i.e. IOMMU can be activated
+	// from the OS via kernel arguments. An absent DMAR table means the BIOS
+	// setting must be changed first - no kernel argument can fix that.
+	HasDMAR bool
 	// KernelCmdline is the host kernel command line, reported for diagnostics.
 	KernelCmdline string
 }
@@ -60,6 +65,7 @@ func CheckHostPassthroughSupport(apiClient *clients.Settings, nodeName, namespac
 					Command: []string{"nsenter", "-t", "1", "-m", "--", "/bin/sh", "-c",
 						"ls /sys/kernel/iommu_groups 2>/dev/null | grep -c .; " +
 							"if [ -e /dev/kvm ]; then echo KVM=present; else echo KVM=absent; fi; " +
+							"if [ -e /sys/firmware/acpi/tables/DMAR ]; then echo DMAR=present; else echo DMAR=absent; fi; " +
 							"cat /proc/cmdline"},
 					SecurityContext: &corev1.SecurityContext{
 						Privileged: func() *bool { b := true; return &b }(),
@@ -98,12 +104,13 @@ func CheckHostPassthroughSupport(apiClient *clients.Settings, nodeName, namespac
 }
 
 // parseHostCheckOutput extracts the host findings from the host-check command
-// output: first line is the IOMMU group count, then the KVM=present/absent marker,
-// then the kernel command line.
+// output: first line is the IOMMU group count, then the KVM=present/absent and
+// DMAR=present/absent markers, then the kernel command line.
 func parseHostCheckOutput(nodeName, output string) *HostPassthroughInfo {
 	info := &HostPassthroughInfo{
 		NodeName: nodeName,
 		HasKVM:   strings.Contains(output, "KVM=present"),
+		HasDMAR:  strings.Contains(output, "DMAR=present"),
 	}
 
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -113,8 +120,8 @@ func parseHostCheckOutput(nodeName, output string) *HostPassthroughInfo {
 		}
 	}
 
-	if len(lines) > 2 {
-		info.KernelCmdline = strings.TrimSpace(lines[2])
+	if len(lines) > 3 {
+		info.KernelCmdline = strings.TrimSpace(lines[3])
 	}
 
 	return info

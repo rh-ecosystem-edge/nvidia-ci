@@ -133,6 +133,43 @@ var _ = Describe("EnvPrep", Label(tsparams.EnvPrepLabelSuite), func() {
 				"ClusterPolicy is created by the nvidiagpu suite once a GPU node is labeled)")
 		})
 
+		// This It enables host IOMMU (Intel VT-d / AMD-Vi) on the GPU nodes, which
+		// GPU passthrough to virtual machines requires. RHCOS does not enable it by
+		// default, so the step applies the intel_iommu=on iommu=pt kernel arguments
+		// via a MachineConfig - which reboots the nodes of the affected machine
+		// config pools. The step is safe to include in every envprep run: it is a
+		// no-op when the IOMMU is already active, fails fast when a node needs it
+		// but the platform exposes no ACPI DMAR table (VT-d disabled in the BIOS -
+		// a kernel argument cannot fix that, and the message says so), and is
+		// skipped when no GPU-labeled node exists (e.g. a cluster without GPUs,
+		// where passthrough is not a concern). It relies on the NFD labels, so it
+		// runs after the NFD installation step in the default chain.
+		It("Enable host IOMMU for GPU passthrough", Label("iommu-enable"), func() {
+
+			By("List GPU-enabled nodes")
+			gpuNodes, err := nodes.List(inittools.APIClient, metav1.ListOptions{
+				LabelSelector: nvidiagpu.NvidiaGPULabel,
+			})
+			Expect(err).ToNot(HaveOccurred(), "cannot list GPU-enabled nodes: %v", err)
+
+			if len(gpuNodes) == 0 {
+				Skip("no GPU-labeled nodes found - nothing to enable IOMMU on " +
+					"(run the NFD installation step first; clusters without GPUs skip this)")
+			}
+
+			nodeNames := make([]string, 0, len(gpuNodes))
+			for _, gpuNode := range gpuNodes {
+				nodeNames = append(nodeNames, gpuNode.Object.Name)
+			}
+
+			glog.V(cnv.LogLevel).Infof("Enabling host IOMMU on GPU nodes: %v", nodeNames)
+
+			By("Ensure the IOMMU is active on the GPU nodes (reboots them if needed)")
+			err = cnv.EnsureIOMMUIsEnabled(inittools.APIClient, nodeNames, glog.Level(cnv.LogLevel))
+			Expect(err).ToNot(HaveOccurred(), "failed to ensure IOMMU is active on GPU nodes %v: %v",
+				nodeNames, err)
+		})
+
 		// This It configures node-local VM disk storage via the HostPath
 		// Provisioner (cloud-backed PVCs cannot be mounted by VMs running on
 		// bare-metal workers), and validates the full provisioning path with a

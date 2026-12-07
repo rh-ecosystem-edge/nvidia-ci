@@ -125,8 +125,8 @@ adopts resources that already exist and leaves them installed):
 KUBECONFIG=<path> TEST_FEATURES=envprep TEST_LABELS='nvidia-ci,envprep' make run-tests
 ```
 
-It covers three steps, each also runnable individually via its label
-(`nfd-install`, `gpu-operator-install`, `vm-storage`):
+It covers four steps, each also runnable individually via its label
+(`nfd-install`, `gpu-operator-install`, `vm-storage`, `iommu-enable`):
 
 1. **NFD** (`nfd-install`): deploys the NFD operator and CR instance (from the
    CSV alm-examples), and verifies nodes are labeled in the vendor-only PCI
@@ -138,6 +138,15 @@ It covers three steps, each also runnable individually via its label
    `hostpath-cnv` StorageClass for VM disks (cloud-backed PVCs cannot be
    mounted by VMs on bare-metal workers), and validates the full provisioning
    path with a test PVC
+4. **Host IOMMU** (`iommu-enable`): enables the IOMMU (Intel VT-d / AMD-Vi)
+   that GPU passthrough to virtual machines requires, by applying the
+   `intel_iommu=on iommu=pt` kernel arguments via a MachineConfig on the
+   machine config pools of the GPU nodes. Safe in every run: a no-op when the
+   IOMMU is already active, a skip when no GPU-labeled node exists, and a
+   clear failure - without touching the node - when the platform exposes no
+   ACPI DMAR table (VT-d disabled in the BIOS). Note that applying it reboots
+   every node of the affected pools, and on a single-node cluster the API is
+   briefly unavailable while it restarts
 
 The `preflight` feature/suite complements it by *verifying* the environment
 assumptions before any of this runs:

@@ -1,8 +1,10 @@
 package cnv
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/golang/glog"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
@@ -10,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
+	apiwait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
 )
 
@@ -121,49 +124,134 @@ func IsCNVAPIServed(apiClient *clients.Settings) (bool, error) {
 	return false, nil
 }
 
+// cleanupStepTimeout bounds the retries of a single cleanup step whose API
+// calls fail with transient errors (e.g. a short-lived network outage between
+// the test runner and the API server). A cleanup interrupted by such an error
+// used to abort the whole teardown, leaving a half-removed installation that
+// needed a manual CNV_CLEANUP=false re-run to recover; retrying makes the
+// cleanup resilient and its steps individually restartable.
+const (
+	cleanupStepTimeout  = 3 * time.Minute
+	cleanupStepInterval = 10 * time.Second
+)
+
+// retryCleanupStep runs a cleanup step, retrying it on any error for up to
+// cleanupStepTimeout. Resource-not-found outcomes are expressed by the step
+// itself returning nil, so only genuinely transient conditions are retried.
+func retryCleanupStep(what string, step func() error) error {
+	var lastErr error
+
+	err := apiwait.PollUntilContextTimeout(
+		context.TODO(), cleanupStepInterval, cleanupStepTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			if err := step(); err != nil {
+				lastErr = err
+
+				glog.V(LogLevel).Infof("cleanup step %q failed, will retry: %v", what, err)
+
+				return false, nil
+			}
+
+			return true, nil
+		})
+	if err != nil {
+		return fmt.Errorf("cleanup step %q still failing after %s: %w", what, cleanupStepTimeout, lastErr)
+	}
+
+	return nil
+}
+
 // CleanupCNVResources removes the resources created by EnsureCNVIsInstalled. The
 // HyperConverged resource is deleted first and its removal is awaited: its finalizer
 // tears down the CNV operands, and it must be processed by the still-running operator
 // before the Subscription, ClusterServiceVersion, OperatorGroup and namespace are
 // removed. A cluster where CNV was installed by something else than this suite is
-// handled gracefully: missing resources are skipped.
+// handled gracefully: missing resources are skipped. Each step retries transient
+// errors, making an interrupted cleanup resumable by simply re-running it.
 func CleanupCNVResources(apiClient *clients.Settings) error {
-	if hco, err := PullHyperConverged(apiClient); err == nil {
-		if err := hco.DeleteAndWait(HCODeleteTimeout); err != nil {
-			return fmt.Errorf("error deleting HyperConverged: %w", err)
+	// The HyperConverged deletion must complete before the operator is removed
+	// (its finalizer is processed by the operator), so a persistent failure
+	// here aborts the cleanup instead of risking a stuck namespace.
+	err := retryCleanupStep("HyperConverged", func() error {
+		hco, err := PullHyperConverged(apiClient)
+		if err != nil {
+			// PullHyperConverged fails when the object is absent: that is the
+			// desired end state, nothing to do.
+			return nil
 		}
+
+		return hco.DeleteAndWait(HCODeleteTimeout)
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting HyperConverged: %w", err)
 	}
 
-	sub, err := olm.PullSubscription(apiClient, SubscriptionName, OperatorNamespace)
-	if err == nil && sub.Exists() {
-		if err := sub.Delete(); err != nil {
-			return fmt.Errorf("error deleting Subscription: %w", err)
+	err = retryCleanupStep("Subscription", func() error {
+		sub, err := olm.PullSubscription(apiClient, SubscriptionName, OperatorNamespace)
+		if err != nil {
+			return nil
 		}
+
+		if !sub.Exists() {
+			return nil
+		}
+
+		return sub.Delete()
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting Subscription: %w", err)
 	}
 
-	csvList, err := olm.ListClusterServiceVersion(apiClient, OperatorNamespace)
-	if err == nil {
+	err = retryCleanupStep("ClusterServiceVersions", func() error {
+		csvList, err := olm.ListClusterServiceVersion(apiClient, OperatorNamespace)
+		if err != nil {
+			return nil
+		}
+
 		for _, csv := range csvList {
 			if strings.Contains(csv.Definition.Name, Package) {
 				if err := csv.Delete(); err != nil {
-					return fmt.Errorf("error deleting CSV %s: %w", csv.Definition.Name, err)
+					return err
 				}
 			}
 		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting ClusterServiceVersions: %w", err)
 	}
 
-	og, err := olm.PullOperatorGroup(apiClient, OperatorGroupName, OperatorNamespace)
-	if err == nil && og.Exists() {
-		if err := og.Delete(); err != nil {
-			return fmt.Errorf("error deleting OperatorGroup: %w", err)
+	err = retryCleanupStep("OperatorGroup", func() error {
+		og, err := olm.PullOperatorGroup(apiClient, OperatorGroupName, OperatorNamespace)
+		if err != nil {
+			return nil
 		}
+
+		if !og.Exists() {
+			return nil
+		}
+
+		return og.Delete()
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting OperatorGroup: %w", err)
 	}
 
-	ns, err := namespace.Pull(apiClient, OperatorNamespace)
-	if err == nil && ns.Exists() {
-		if err := ns.Delete(); err != nil {
-			return fmt.Errorf("error deleting namespace %s: %w", OperatorNamespace, err)
+	err = retryCleanupStep("namespace", func() error {
+		ns, err := namespace.Pull(apiClient, OperatorNamespace)
+		if err != nil {
+			return nil
 		}
+
+		if !ns.Exists() {
+			return nil
+		}
+
+		return ns.Delete()
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting namespace %s: %w", OperatorNamespace, err)
 	}
 
 	return nil
