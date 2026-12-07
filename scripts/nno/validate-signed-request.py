@@ -8,8 +8,8 @@ import os
 import sys
 from pathlib import Path
 
-from signed_images import (architecture_re, digest_re, image_re, nno_channel, pair_id_re,
-                           strip_installer_suffix, tag_re, version_re)
+from signed_images import (architecture_re, digest_re, metadata, nno_channel, pair_id_re,
+                           strip_installer_suffix, version_re)
 
 
 def fail(message):
@@ -61,14 +61,9 @@ def main():
     if not isinstance(image, str):
         fail("driver_requested.image must be a complete staging pull specification")
     image = image.strip()
-    image_match = image_re.fullmatch(image)
-    if image_match is None:
-        fail("driver_requested.image must be a tagged registry.stage.redhat.io/nvidia/doca-driver-rhel9 or doca-driver-rhel10 pull specification")
-    tag_match = tag_re.fullmatch(image_match.group("tag"))
-    if tag_match is None:
-        fail("driver_requested.image tag is incomplete; it must include the OFED version, kernel, NFD os_release-based OS tag and architecture")
     try:
-        channel = nno_channel(image)
+        tagged = metadata(image)
+        channel = nno_channel(tagged)
     except ValueError as error:
         fail(str(error))
 
@@ -76,9 +71,9 @@ def main():
     if expected_kernel is not None and not isinstance(expected_kernel, str):
         fail("driver_requested.kernel must be a string when provided")
     expected_kernel = (expected_kernel or "").strip()
-    if expected_kernel and expected_kernel != tag_match.group("kernel"):
+    if expected_kernel and expected_kernel != tagged["kernel"]:
         fail("driver_requested.kernel %r does not match image tag kernel %r" % (
-            expected_kernel, tag_match.group("kernel")
+            expected_kernel, tagged["kernel"]
         ))
 
     expected_architecture = driver.get("architecture", "")
@@ -87,9 +82,9 @@ def main():
     expected_architecture = (expected_architecture or "").strip()
     if expected_architecture and architecture_re.fullmatch(expected_architecture) is None:
         fail("driver_requested.architecture must be one of amd64, arm64, ppc64le or s390x")
-    if expected_architecture and expected_architecture != tag_match.group("architecture"):
+    if expected_architecture and expected_architecture != tagged["architecture"]:
         fail("driver_requested.architecture %r does not match image tag architecture %r" % (
-            expected_architecture, tag_match.group("architecture")
+            expected_architecture, tagged["architecture"]
         ))
 
     expected_digest = driver.get("digest", "")
@@ -110,7 +105,7 @@ def main():
         release_digest = pair["openshift_release_digest"]
         if not isinstance(release_digest, str) or digest_re.fullmatch(release_digest) is None:
             fail("openshift_release_digest must be a sha256 digest")
-        if tag_match.group("architecture") != "amd64" or strip_installer_suffix(version) != version:
+        if tagged["architecture"] != "amd64" or strip_installer_suffix(version) != version:
             fail("openshift_release_digest requires an amd64 driver and an OpenShift version without an installer suffix")
         normalized_pair["openshift_release_digest"] = release_digest
         handoff["dpf-release-payload"] = f"quay.io/openshift-release-dev/ocp-release@{release_digest}"

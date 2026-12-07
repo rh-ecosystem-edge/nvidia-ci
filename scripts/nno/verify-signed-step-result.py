@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from signed_images import (command, compact_ofed_re, config_digest, digest, digest_re, error_message, image_info, metadata,
-                           nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix, tag_re)
+                           nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix)
 
 
 RESOLVED_DRIVER = "nno-resolved-driver.json"
@@ -80,8 +80,8 @@ def image_digest(image_id, selected=None):
 def verify(artifact_dir, step, attempt, request, workers, selected=None):
     pair = request["pairs"][0]
     driver = pair["driver_requested"]
-    channel = nno_channel(driver["image"])
     tagged = metadata(driver["image"])
+    channel = nno_channel(tagged)
     # Installer packaging is absent from ClusterVersion; retain release prereleases.
     requested_version = strip_installer_suffix(pair["openshift_version"])
     reports = [json.loads(path.read_text()) for path in Path(artifact_dir).glob("nno-step-result-*.json")]
@@ -125,7 +125,8 @@ if __name__ == "__main__":
         shared = Path(os.environ["SHARED_DIR"])
         request = json.loads((shared / "nno-doca2-signed-request.json").read_text())
         pair = request["pairs"][0]
-        channel = nno_channel(pair["driver_requested"]["image"])
+        tagged = metadata(pair["driver_requested"]["image"])
+        channel = nno_channel(tagged)
         if (shared / "dpf-openshift-version").read_text().strip() != pair["openshift_version"] or \
                 (shared / "ofed-pullspec").read_text().strip() != pair["driver_requested"]["image"]:
             raise ValueError("shared handoff does not match the normalized request")
@@ -134,8 +135,7 @@ if __name__ == "__main__":
         if args[:1] == ["--preflight"]:
             if args[1:] not in (["deploy"], ["gpudirect"]):
                 raise ValueError("expected --preflight deploy|gpudirect")
-            version = tag_re.fullmatch(pair["driver_requested"]["image"].rsplit(":", 1)[-1])["version"]
-            if compact_ofed_re.fullmatch(version):
+            if compact_ofed_re.fullmatch(tagged["version"]):
                 if selected is None:
                     if args[1] != "deploy":
                         raise ValueError("the deploy step must resolve the compact driver tag before GPUDirect")

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from signed_images import nno_channel, nno_version_matches
+from signed_images import metadata, nno_channel, nno_version_matches
 
 
 def verify(directory, image, attempt, workers):
@@ -26,7 +26,7 @@ def verify(directory, image, attempt, workers):
                 raise ValueError(f"{name} did not pass all required checks")
             if (report.get("precompiled_selection") or {}).get("pull_spec") != image:
                 raise ValueError(f"{name} did not use the prepared image")
-            if not nno_version_matches(nno_channel(image), report.get("nno_csv_version")):
+            if not nno_version_matches(nno_channel(metadata(image)), report.get("nno_csv_version")):
                 raise ValueError(f"{name} did not retain the selected NNO release family")
     evidence = json.loads((directory / "nno-signed-driver-images.json").read_text())
     if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
