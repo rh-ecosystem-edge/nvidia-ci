@@ -46,6 +46,18 @@ class FilterDriverImagesTests(unittest.TestCase):
         self.assertEqual(effective, {"4.22": "4.22.23"})
         self.assertEqual(delayed, [])
 
+    def test_rc_patch_uses_availability_result(self):
+        effective, delayed = project_ocp_versions(
+            {"4.23": "4.23.0-rc.0", "5.1": "5.1.0-rc.0"},
+            ["4.23", "5.1"],
+            "amd64",
+            self.checker({"4.23.0-rc.0": False, "5.1.0-rc.0": True}),
+        )
+
+        self.assertEqual(effective, {"5.1": "5.1.0-rc.0"})
+        self.assertEqual(len(delayed), 1)
+        self.assertEqual(delayed[0]["raw_ocp_patch"], "4.23.0-rc.0")
+
     def test_lookup_error_fails_projection(self):
         def failing_checker(ocp_patch, architecture):
             raise RuntimeError("public release metadata lookup failed")
