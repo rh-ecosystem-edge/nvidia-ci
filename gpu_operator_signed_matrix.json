@@ -1492,7 +1492,8 @@
     },
     "5.0": {
         "notes": [
-            "On Red Hat OpenShift 5, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy."
+            "On Red Hat OpenShift 5.0, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
+            "On Red Hat OpenShift 5.0, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
         ],
         "bundle_tests": [
             {
@@ -1594,5 +1595,14 @@
             "https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/pr-logs/directory/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-stable-nvidia-gpu-operator-e2e-26-7-x-signed",
             "https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/pr-logs/directory/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-stable-nvidia-gpu-operator-e2e-master-signed"
         ]
+    },
+    "5.1": {
+        "notes": [
+            "On Red Hat OpenShift 5.1, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
+            "On Red Hat OpenShift 5.1, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
+        ],
+        "bundle_tests": [],
+        "release_tests": [],
+        "job_history_links": []
     }
 }
