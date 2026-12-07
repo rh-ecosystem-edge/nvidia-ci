@@ -35,6 +35,32 @@ def pyxis_image(driver_version, kernel, arch, tag, repository="nvidia/gpu-driver
     }
 
 
+def release_tag_payload(stream_builds):
+    return {
+        "references": {
+            "spec": {
+                "tags": [
+                    {
+                        "name": name,
+                        "annotations": {
+                            "io.openshift.build.versions": f"machine-os={build}"
+                        },
+                    }
+                    for name, build in stream_builds
+                ]
+            }
+        }
+    }
+
+
+def commitmeta_payload(build, architecture, kernel):
+    return {
+        "version": build,
+        "coreos-assembler.basearch": architecture,
+        "ostree.linux": kernel,
+    }
+
+
 class DriverImageTests(unittest.TestCase):
     def test_release_controller_url_maps_architecture_and_stream(self):
         self.assertEqual(
@@ -47,6 +73,22 @@ class DriverImageTests(unittest.TestCase):
             "https://amd64.ocp.releases.ci.openshift.org/api/v1/"
             "releasestream/5-stable/release/5.0.3",
         )
+
+    def test_release_controller_url_accepts_rc_versions(self):
+        self.assertEqual(
+            driver_images.release_controller_url("4.23.0-rc.0", "amd64"),
+            "https://amd64.ocp.releases.ci.openshift.org/api/v1/"
+            "releasestream/4-stable/release/4.23.0-rc.0",
+        )
+        self.assertEqual(
+            driver_images.release_controller_url("5.1.0-rc.0", "amd64"),
+            "https://amd64.ocp.releases.ci.openshift.org/api/v1/"
+            "releasestream/5-stable/release/5.1.0-rc.0",
+        )
+
+    def test_release_controller_url_rejects_incomplete_version(self):
+        with self.assertRaisesRegex(ValueError, "major, minor, and patch"):
+            driver_images.release_controller_url("4.23", "amd64")
 
     def test_release_controller_url_normalizes_architecture_aliases(self):
         self.assertEqual(
@@ -134,43 +176,95 @@ class DriverImageTests(unittest.TestCase):
         self.assertEqual(info["rhel_version"], "10.2")
         self.assertEqual(info["os_stream"], "rhel-coreos-10")
 
-    def test_missing_rpm_diff_kernel_uses_verified_commitmeta(self):
+    def test_release_info_accepts_rc_versions(self):
+        releases = {
+            "4.23.0-rc.0": {
+                "name": "4.23.0-rc.0",
+                "nodeImageStreams": [
+                    {
+                        "tag": "rhel-coreos",
+                        "rpmDiff": {"changed": {"kernel": {"new": "5.14.0-1.el9_8"}}},
+                    },
+                    {
+                        "tag": "rhel-coreos-10",
+                        "rpmDiff": {"changed": {"kernel": {"new": "6.12.0-1.el10_2"}}},
+                    },
+                ],
+            },
+            "5.1.0-rc.0": {
+                "name": "5.1.0-rc.0",
+                "nodeImageStreams": [
+                    {
+                        "tag": "rhel-coreos",
+                        "rpmDiff": {"changed": {"kernel": {"new": "5.14.0-1.el9_8"}}},
+                    },
+                    {
+                        "tag": "rhel-coreos-10",
+                        "rpmDiff": {"changed": {"kernel": {"new": "6.12.0-1.el10_2"}}},
+                    },
+                ],
+            },
+        }
+        expected = {
+            "4.23.0-rc.0": ("5.14.0-1.el9_8.x86_64", "rhel-coreos"),
+            "5.1.0-rc.0": ("6.12.0-1.el10_2.x86_64", "rhel-coreos-10"),
+        }
+
+        for version, (kernel, stream) in expected.items():
+            with self.subTest(version=version):
+                with patch.object(
+                    driver_images.requests,
+                    "get",
+                    return_value=response(releases[version]),
+                ):
+                    info = driver_images.release_info(version, "amd64")
+
+                self.assertEqual(info["version"], version)
+                self.assertEqual(info["kernel_version"], kernel)
+                self.assertEqual(info["os_stream"], stream)
+
+    def test_missing_rpm_diff_kernel_uses_release_tag_commitmeta(self):
         release = {
-            "name": "4.20.0",
+            "name": "4.21.44",
             "nodeImageStreams": [
-                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}}
+                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}},
+                {"tag": "rhel-coreos-10", "rpmDiff": {"changed": {}}},
             ],
         }
-        release_text = (
-            b"  machine-os       9.6.20250925-0 Red Hat Enterprise Linux CoreOS\n"
-            b"  rhel-coreos                                    "
-            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:test\n"
+        release_tag = release_tag_payload([
+            ("rhel-coreos", "9.6.20261120-0"),
+            ("rhel-coreos-10", "10.2.20260521-0"),
+        ])
+        commitmeta = commitmeta_payload(
+            "9.6.20261120-0",
+            "x86_64",
+            "5.14.0-570.159.1.el9_6.x86_64",
         )
-        commitmeta = {
-            "version": "9.6.20250925-0",
-            "coreos-assembler.basearch": "x86_64",
-            "ostree.linux": "5.14.0-570.49.1.el9_6.x86_64",
-        }
 
         with patch.object(
             driver_images.requests,
             "get",
-            side_effect=[response(release), response(release_text), response(commitmeta)],
+            side_effect=[
+                response(release),
+                response(release_tag),
+                response(commitmeta),
+            ],
         ) as get:
-            info = driver_images.release_info("4.20.0", "amd64")
+            info = driver_images.release_info("4.21.44", "amd64")
 
-        self.assertEqual(info["kernel_version"], "5.14.0-570.49.1.el9_6.x86_64")
+        self.assertEqual(info["kernel_version"], "5.14.0-570.159.1.el9_6.x86_64")
         self.assertEqual(info["rhel_version"], "9.6")
+        self.assertEqual(info["os_stream"], "rhel-coreos")
         self.assertEqual(info["source"], "rhcos-commitmeta")
-        self.assertIn("mirror.openshift.com/pub/openshift-v4/x86_64", get.call_args_list[1].args[0])
+        self.assertIn("/releasetag/4.21.44/json", get.call_args_list[1].args[0])
         self.assertIn(
-            "streams/rhel-9.6/builds/9.6.20250925-0/x86_64/commitmeta.json",
+            "streams/rhel-9.6/builds/9.6.20261120-0/x86_64/commitmeta.json",
             get.call_args_list[2].args[0],
         )
 
-    def test_invalid_api_kernel_uses_verified_commitmeta(self):
+    def test_invalid_api_kernel_uses_release_tag_commitmeta(self):
         release = {
-            "name": "4.20.0",
+            "name": "4.22.24",
             "nodeImageStreams": [
                 {
                     "tag": "rhel-coreos",
@@ -178,54 +272,94 @@ class DriverImageTests(unittest.TestCase):
                 }
             ],
         }
-        release_text = (
-            b"  machine-os       9.6.20250925-0 Red Hat Enterprise Linux CoreOS\n"
-            b"  rhel-coreos                                    "
-            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:test\n"
+        release_tag = release_tag_payload([
+            ("rhel-coreos", "9.8.20261123-0"),
+        ])
+        commitmeta = commitmeta_payload(
+            "9.8.20261123-0",
+            "x86_64",
+            "5.14.0-687.69.1.el9_8.x86_64",
         )
-        commitmeta = {
-            "version": "9.6.20250925-0",
-            "coreos-assembler.basearch": "x86_64",
-            "ostree.linux": "5.14.0-570.49.1.el9_6.x86_64",
-        }
 
         with patch.object(
             driver_images.requests,
             "get",
-            side_effect=[response(release), response(release_text), response(commitmeta)],
+            side_effect=[
+                response(release),
+                response(release_tag),
+                response(commitmeta),
+            ],
         ):
-            info = driver_images.release_info("4.20.0", "amd64")
+            info = driver_images.release_info("4.22.24", "amd64")
 
-        self.assertEqual(info["kernel_version"], "5.14.0-570.49.1.el9_6.x86_64")
+        self.assertEqual(info["kernel_version"], "5.14.0-687.69.1.el9_8.x86_64")
         self.assertEqual(info["source"], "rhcos-commitmeta")
 
-    def test_mismatched_machine_os_does_not_answer_rhel_coreos_nine(self):
+    def test_release_tag_commitmeta_supports_rc_and_ocp_five(self):
         release = {
-            "name": "4.22.24",
+            "name": "5.1.0-rc.0",
             "nodeImageStreams": [
-                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}}
+                {"tag": "rhel-coreos", "rpmDiff": {"changed": {}}},
+                {"tag": "rhel-coreos-10", "rpmDiff": {"changed": {}}},
             ],
         }
-        release_text = (
-            b"  machine-os       10.2.20261118-0 Red Hat Enterprise Linux CoreOS 10.2\n"
-            b"  rhel-coreos                                    "
-            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:nine\n"
-            b"  rhel-coreos-10                                 "
-            b"quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:ten\n"
+        release_tag = release_tag_payload([
+            ("rhel-coreos", "9.8.20261130-0"),
+            ("rhel-coreos-10", "10.2.20261108-0"),
+        ])
+        commitmeta = commitmeta_payload(
+            "10.2.20261108-0",
+            "x86_64",
+            "6.12.0-211.74.1.el10_2.x86_64",
         )
 
         with patch.object(
             driver_images.requests,
             "get",
-            side_effect=[response(release), response(release_text)],
-        ) as get:
+            side_effect=[
+                response(release),
+                response(release_tag),
+                response(commitmeta),
+            ],
+        ):
+            info = driver_images.release_info("5.1.0-rc.0", "amd64")
+
+        self.assertEqual(info["version"], "5.1.0-rc.0")
+        self.assertEqual(info["kernel_version"], "6.12.0-211.74.1.el10_2.x86_64")
+        self.assertEqual(info["rhel_version"], "10.2")
+        self.assertEqual(info["os_stream"], "rhel-coreos-10")
+        self.assertEqual(info["source"], "rhcos-commitmeta")
+
+    def test_release_tag_commitmeta_rejects_kernel_rhel_mismatch(self):
+        release = {
+            "name": "5.0.3",
+            "nodeImageStreams": [
+                {"tag": "rhel-coreos-10", "rpmDiff": {"changed": {}}}
+            ],
+        }
+        release_tag = release_tag_payload([
+            ("rhel-coreos-10", "10.2.20261124-1"),
+        ])
+        commitmeta = commitmeta_payload(
+            "10.2.20261124-1",
+            "x86_64",
+            "6.12.0-211.77.1.el9_8.x86_64",
+        )
+
+        with patch.object(
+            driver_images.requests,
+            "get",
+            side_effect=[
+                response(release),
+                response(release_tag),
+                response(commitmeta),
+            ],
+        ):
             with self.assertRaisesRegex(
                 ValueError,
-                "unable to retrieve a verified kernel.*machine-os build",
+                "commitmeta kernel RHEL 9.8 does not match machine-os build",
             ):
-                driver_images.release_info("4.22.24", "amd64")
-
-        self.assertEqual(get.call_count, 2)
+                driver_images.release_info("5.0.3", "amd64")
 
     def test_conflicting_kernel_architecture_is_invalid(self):
         with self.assertRaisesRegex(ValueError, "does not match requested architecture suffix"):

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import requests
+from packaging.version import InvalidVersion, Version
 
 from common.utils import logger
 
@@ -23,9 +24,9 @@ RELEASE_CONTROLLER_URL = (
     "https://{architecture}.ocp.releases.ci.openshift.org/api/v1/"
     "releasestream/{stream}/release/{version}"
 )
-OPENSHIFT_MIRROR_RELEASE_URL = (
-    "https://mirror.openshift.com/pub/openshift-v4/{rpm_architecture}/"
-    "clients/ocp/{version}/release.txt"
+RELEASE_TAG_URL = (
+    "https://{architecture}.ocp.releases.ci.openshift.org/releasetag/"
+    "{version}/json"
 )
 RHCOS_COMMITMETA_URL = (
     "https://rhcos.mirror.openshift.com/art/storage/prod/streams/{stream}/"
@@ -44,18 +45,8 @@ PAGE_SIZE = 100
 REQUEST_TIMEOUT_SEC = 30
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
-OCP_VERSION_RE = re.compile(r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 RHCOS_BUILD_RE = re.compile(
     r"(?P<major>\d+)\.(?P<minor>\d+)\.\d{8}-\d+"
-)
-MACHINE_OS_RE = re.compile(
-    r"^\s*machine-os\s+(?P<build>\d+\.\d+\.\d{8}-\d+)\s+"
-    r"(?P<label>Red Hat Enterprise Linux CoreOS(?: \d+\.\d+)?)$",
-    re.MULTILINE,
-)
-RHCOS_COMPONENT_RE = re.compile(
-    r"^\s*(?P<component>rhel-coreos(?:-\d+)?)\s+\S+$",
-    re.MULTILINE,
 )
 KERNEL_ARCHITECTURE_RE = re.compile(
     r"\.(?P<architecture>x86_64|aarch64|ppc64le|s390x)$"
@@ -95,10 +86,6 @@ def _get_json(url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     return payload
 
 
-def _get_text(url: str) -> str:
-    return _request(url).decode("utf-8")
-
-
 def normalize_architecture(architecture: str) -> str:
     architecture = ARCHITECTURE_ALIASES.get(architecture, architecture)
     if architecture not in RELEASE_CONTROLLER_ARCHITECTURES:
@@ -116,18 +103,25 @@ def architecture_suffix(architecture: str) -> str:
     }[architecture]
 
 
-def _ocp_version(ocp_patch: str) -> re.Match[str]:
-    match = OCP_VERSION_RE.fullmatch(ocp_patch)
-    if not match:
+def _ocp_version(ocp_patch: str) -> Version:
+    try:
+        version = Version(ocp_patch)
+    except InvalidVersion as error:
         raise ValueError(
-            f"OpenShift version must be an exact GA version (major.minor.patch): {ocp_patch!r}"
+            f"OpenShift version must be a valid PEP 440 "
+            f"major.minor.patch version: {ocp_patch!r}"
+        ) from error
+    if len(version.release) != 3:
+        raise ValueError(
+            f"OpenShift version must have major, minor, and patch "
+            f"components: {ocp_patch!r}"
         )
-    return match
+    return version
 
 
 def release_controller_url(ocp_patch: str, architecture: str) -> str:
     architecture = normalize_architecture(architecture)
-    major = _ocp_version(ocp_patch).group("major")
+    major = str(_ocp_version(ocp_patch).major)
     return RELEASE_CONTROLLER_URL.format(
         architecture=architecture,
         stream=RELEASE_CONTROLLER_STREAMS[architecture].format(major=major),
@@ -136,7 +130,7 @@ def release_controller_url(ocp_patch: str, architecture: str) -> str:
 
 
 def default_os_stream(ocp_patch: str) -> str:
-    major = _ocp_version(ocp_patch).group("major")
+    major = str(_ocp_version(ocp_patch).major)
     try:
         return DEFAULT_OS_STREAMS[major]
     except KeyError as error:
@@ -153,7 +147,7 @@ def _select_default_node_image_stream(
     # OCP 4 defaults to RHCOS 9; OCP 5 defaults new installations to RHCOS 10.
     matches = [stream for stream in streams if stream.get("tag") == os_stream]
     if len(matches) != 1:
-        raise KernelMetadataUnavailable(
+        raise ValueError(
             f"release has {len(matches)} {os_stream} node image streams"
         )
 
@@ -261,44 +255,78 @@ def _rhcos_major(os_stream: str) -> str:
     raise ValueError(f"unsupported RHCOS component: {os_stream}")
 
 
-def _mirror_release_info(
+def _selected_release_tag_component(
+    release_tag: dict[str, Any], os_stream: str
+) -> dict[str, Any]:
+    tags = (
+        release_tag.get("references", {})
+        .get("spec", {})
+        .get("tags", [])
+    )
+    if not isinstance(tags, list):
+        raise KernelMetadataUnavailable("release-tag references.spec.tags is not a list")
+
+    matches = [
+        tag
+        for tag in tags
+        if isinstance(tag, dict) and tag.get("name") == os_stream
+    ]
+    if len(matches) != 1:
+        raise KernelMetadataUnavailable(
+            f"release tag has {len(matches)} {os_stream} components"
+        )
+
+    return matches[0]
+
+
+def _machine_os_build(component: dict[str, Any], os_stream: str) -> str:
+    annotations = component.get("annotations")
+    if not isinstance(annotations, dict):
+        raise KernelMetadataUnavailable(
+            f"{os_stream} release-tag component has no annotations"
+        )
+
+    versions = annotations.get("io.openshift.build.versions")
+    if not isinstance(versions, str):
+        raise KernelMetadataUnavailable(
+            f"{os_stream} release-tag component has no build versions"
+        )
+
+    for entry in versions.split(","):
+        key, separator, value = entry.partition("=")
+        if separator and key.strip() == "machine-os":
+            return value.strip()
+
+    raise KernelMetadataUnavailable(
+        f"{os_stream} release-tag component has no machine-os build"
+    )
+
+
+def _release_tag_release_info(
     ocp_patch: str, architecture: str, os_stream: str
 ) -> dict[str, Any]:
     rpm_architecture = architecture_suffix(architecture)
-    release_url = OPENSHIFT_MIRROR_RELEASE_URL.format(
-        rpm_architecture=rpm_architecture, version=ocp_patch
+    release_tag_url = RELEASE_TAG_URL.format(
+        architecture=architecture, version=ocp_patch
     )
-    release_text = _get_text(release_url)
-
-    machine_os = MACHINE_OS_RE.search(release_text)
-    if machine_os is None:
-        raise KernelMetadataUnavailable("release.txt has no usable machine-os build")
-    build = machine_os.group("build")
+    release_tag = _get_json(release_tag_url)
+    component = _selected_release_tag_component(release_tag, os_stream)
+    build = _machine_os_build(component, os_stream)
     build_match = RHCOS_BUILD_RE.fullmatch(build)
     if build_match is None:
         raise KernelMetadataUnavailable(f"invalid machine-os build {build!r}")
 
-    components = RHCOS_COMPONENT_RE.findall(release_text)
-    matching_components = [
-        component
-        for component in components
-        if _rhcos_major(component) == build_match.group("major")
-    ]
-    if os_stream not in matching_components or len(matching_components) != 1:
+    stream_major = _rhcos_major(os_stream)
+    if build_match.group("major") != stream_major:
         raise KernelMetadataUnavailable(
-            f"machine-os build {build} cannot be verified for {os_stream}"
+            f"machine-os build {build} does not match {os_stream}"
         )
 
-    label_version = re.search(r"(?P<version>\d+\.\d+)$", machine_os.group("label"))
-    expected_version = f"{build_match.group('major')}.{build_match.group('minor')}"
-    if label_version is not None and label_version.group("version") != expected_version:
-        raise KernelMetadataUnavailable(
-            f"machine-os label does not match build {build}"
-        )
-
-    stream = f"rhel-{expected_version}"
+    expected_rhel_version = (
+        f"{build_match.group('major')}.{build_match.group('minor')}"
+    )
     source_url = RHCOS_COMMITMETA_URL.format(
-        stream=stream,
+        stream=f"rhel-{expected_rhel_version}",
         build=build,
         rpm_architecture=rpm_architecture,
     )
@@ -322,6 +350,11 @@ def _mirror_release_info(
         raise KernelMetadataUnavailable(
             f"commitmeta has invalid kernel metadata: {error}"
         ) from error
+    if rhel_version != expected_rhel_version:
+        raise KernelMetadataUnavailable(
+            f"commitmeta kernel RHEL {rhel_version} does not match "
+            f"machine-os build {build}"
+        )
 
     return {
         "version": ocp_patch,
@@ -342,12 +375,12 @@ def release_info(ocp_patch: str, architecture: str) -> dict[str, Any]:
         return _api_release_info(ocp_patch, architecture, os_stream)
     except KernelMetadataUnavailable as api_error:
         try:
-            return _mirror_release_info(ocp_patch, architecture, os_stream)
-        except KernelMetadataUnavailable as mirror_error:
+            return _release_tag_release_info(ocp_patch, architecture, os_stream)
+        except KernelMetadataUnavailable as release_tag_error:
             raise ValueError(
                 f"unable to retrieve a verified kernel for OpenShift {ocp_patch} "
-                f"{architecture}/{os_stream}: {api_error}; {mirror_error}"
-            ) from mirror_error
+                f"{architecture}/{os_stream}: {api_error}; {release_tag_error}"
+            ) from release_tag_error
 
 
 def _label_value(image: dict[str, Any], name: str) -> str | None:
