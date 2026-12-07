@@ -9,8 +9,6 @@ import sys
 import tempfile
 import unittest
 
-from signed_images import nno_channel
-
 SCRIPT = Path(__file__).with_name("validate-signed-request.py")
 KERNEL = "5.14.0-687.48.1.el9_8.x86_64"
 IMAGE = f"registry.stage.redhat.io/nvidia/doca-driver-rhel9:26.07-0.7.7.0-{KERNEL}-rhel9.8-amd64"
@@ -76,23 +74,6 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(payload.exists())
 
-    def test_release_digest_requires_amd64_and_canonical_version(self):
-        for version, architecture in [("4.22.15-multi", "amd64"), ("4.22.15", "arm64")]:
-            with self.subTest(version=version, architecture=architecture), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                request = copy.deepcopy(REQUEST)
-                pair = request["pairs"][0]
-                pair["openshift_release_digest"] = RELEASE_DIGEST
-                pair["openshift_version"] = version
-                if architecture == "arm64":
-                    kernel = KERNEL.replace("x86_64", "aarch64")
-                    pair["driver_requested"] = {"image": IMAGE.replace(KERNEL, kernel).replace("-amd64", "-arm64"),
-                                                "kernel": kernel, "architecture": architecture}
-                result = self.invoke(root, request)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires an amd64 driver", result.stderr)
-                self.assertFalse((root / "shared").exists())
-
     def test_suffix_and_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -126,7 +107,6 @@ class RequestTests(unittest.TestCase):
                 request["pairs"][0]["driver_requested"]["image"] = image
                 result = self.invoke(root, request)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(nno_channel(image), channel)
                 self.assertIn("nno_channel=" + channel, result.stdout)
                 self.assertEqual((root / "shared/ofed-pullspec").read_text(), image + "\n")
 
@@ -169,6 +149,11 @@ class RequestTests(unittest.TestCase):
             request = copy.deepcopy(REQUEST)
             request["pairs"][0]["driver_requested"][key] = value
             cases[name] = request
+        for key, value in [("openshift_version", "4.22.15-multi"),
+                           ("driver_requested", {"image": IMAGE.replace("x86_64", "aarch64").replace("-amd64", "-arm64")})]:
+            request = copy.deepcopy(REQUEST)
+            request["pairs"][0].update({"openshift_release_digest": RELEASE_DIGEST, key: value})
+            cases["release-digest-with-" + key] = request
         for name, request in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

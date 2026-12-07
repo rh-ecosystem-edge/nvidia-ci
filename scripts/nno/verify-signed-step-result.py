@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from signed_images import (command, compact_ofed_re, config_digest, digest, error_message, image_info, metadata,
+from signed_images import (command, compact_ofed_re, config_digest, digest, digest_re, error_message, image_info, metadata,
                            nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix, tag_re)
 
 
@@ -72,7 +72,7 @@ def image_digest(image_id, selected=None):
             raise ValueError("bare runtime imageID does not match the selected image config digest")
         return config
     qualified = image_id.rsplit("@", 1)[-1]
-    if re.fullmatch(r"sha256:[a-f0-9]{64}", qualified) is None:
+    if digest_re.fullmatch(qualified) is None:
         raise ValueError("result is missing running driver digest evidence")
     return qualified
 
@@ -90,6 +90,7 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
         raise ValueError(f"no result for signed step {step}, attempt {attempt}")
     required = ["requested_driver_policy", "requested_driver_running",
                 "rdma_gpudirect" if step.endswith("gpudirect") else "nic_cluster_policy_ready"]
+    report_digests = set()
     for report in reports:
         if report.get("status") != "passed" or any(report.get("checks", {}).get(check) != "passed" for check in required):
             raise ValueError(f"signed step {step} did not pass all required driver/test checks")
@@ -101,7 +102,7 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
         for requested, observed in [("kernel", "kernel_version"), ("architecture", "architecture")]:
             if selection.get(observed) != tagged[requested] or driver.get(requested, selection[observed]) != selection[observed]:
                 raise ValueError(f"result is missing or mismatches requested {requested}")
-        image_digest((report.get("configured_ofed_driver") or {}).get("image_id", ""), selected)
+        report_digests.add(image_digest((report.get("configured_ofed_driver") or {}).get("image_id", ""), selected))
 
     evidence = json.loads((Path(artifact_dir) / "nno-signed-driver-images.json").read_text())
     if evidence.get("step") != step or evidence.get("attempt") != attempt or evidence.get("pull_spec") != driver["image"]:
@@ -109,14 +110,10 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
     observed_workers = evidence.get("workers") or {}
     if len(set(workers)) != 2 or not all(workers) or set(observed_workers) != set(workers):
         raise ValueError("driver evidence must cover both configured RDMA workers")
-    for image_id in observed_workers.values():
-        digest = image_digest(image_id, selected)
-        # This assertion refers to the worker's runtime digest, not an OCI index digest.
-        if driver.get("digest", digest) != digest:
-            raise ValueError("running driver digest does not match the requested runtime digest")
     worker_digests = {image_digest(value, selected) for value in observed_workers.values()}
-    if len(worker_digests) != 1 or any(
-            image_digest(report["configured_ofed_driver"]["image_id"], selected) not in worker_digests for report in reports):
+    if "digest" in driver and worker_digests != {driver["digest"]}:
+        raise ValueError("running driver digest does not match the requested runtime digest")
+    if len(worker_digests) != 1 or report_digests != worker_digests:
         raise ValueError("reports and both workers must agree on the running driver digest")
     if selected and not worker_digests <= runtime_digests(selected):
         raise ValueError("worker runtime digest does not match the selected manifest/config/index")
