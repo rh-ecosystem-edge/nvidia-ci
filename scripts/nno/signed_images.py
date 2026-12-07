@@ -121,8 +121,8 @@ def image_info(image, architecture, auth_file):
                                '--filter-by-os=linux/' + architecture, '--registry-config=' + str(auth_file)]))
     if info['config']['architecture'] != architecture or info['config']['os'] != 'linux':
         raise ValueError(f"registry platform disagrees with requested architecture: {image}")
-    return dict(manifest_digest=digest(info['digest']), index_digest=digest(info['listDigest']) if info.get('listDigest') else None,
-                created_at=info['config']['created'])
+    return dict(manifest_digest=digest(info['digest']),
+                index_digest=digest(info['listDigest']) if info.get('listDigest') else None)
 
 
 def config_digest(image, auth_file):
