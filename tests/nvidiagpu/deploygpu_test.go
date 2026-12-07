@@ -46,6 +46,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -2159,7 +2160,11 @@ func runGPUBurnOnNode(podName, nodeName, clusterArch string) {
 	defer func() {
 		delCtx, delCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer delCancel()
-		_ = inittools.APIClient.Pods(burn.Namespace).Delete(delCtx, podName, metav1.DeleteOptions{})
+
+		delErr := inittools.APIClient.Pods(burn.Namespace).Delete(delCtx, podName, metav1.DeleteOptions{})
+		if delErr != nil && !k8serrors.IsNotFound(delErr) {
+			glog.V(gpuparams.GpuLogLevel).Infof("Failed to delete gpu-burn pod %s: %v", podName, delErr)
+		}
 	}()
 
 	burnPodPulled, err := pod.Pull(inittools.APIClient, podName, burn.Namespace)
