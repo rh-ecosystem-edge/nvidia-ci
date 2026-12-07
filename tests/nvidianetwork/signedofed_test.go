@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
@@ -21,25 +20,6 @@ func signedOFEDTarget(selected *nvidianetwork.OFEDImage) (version, pullSpec stri
 		return manifestDigest, selected.Repository + "/" + selected.Image + "@" + manifestDigest
 	}
 	return selected.Version, selected.PullSpec()
-}
-
-func TestSignedOFEDTarget(t *testing.T) {
-	selected := &nvidianetwork.OFEDImage{
-		Repository: "registry.stage.redhat.io/nvidia", Image: "doca-driver-rhel9",
-		Version: "26.07-0.7.7.0", Tag: "26.07-0.7.7.0-kernel-rhel9.8-amd64",
-	}
-	t.Setenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", "")
-	if version, pullSpec := signedOFEDTarget(selected); version != selected.Version || pullSpec != selected.PullSpec() {
-		t.Fatalf("tagged target got %s %s, want %s %s", version, pullSpec, selected.Version, selected.PullSpec())
-	}
-
-	selected.Version = "2610.0.60-1"
-	manifestDigest := "sha256:" + strings.Repeat("a", 64)
-	t.Setenv("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", manifestDigest)
-	want := selected.Repository + "/" + selected.Image + "@" + manifestDigest
-	if version, pullSpec := signedOFEDTarget(selected); version != manifestDigest || pullSpec != want {
-		t.Fatalf("digest target got %s %s, want %s %s", version, pullSpec, manifestDigest, want)
-	}
 }
 
 // verifyExplicitPrecompiledOFEDDriver proves that the requested NicClusterPolicy

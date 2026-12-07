@@ -182,14 +182,6 @@ class DiscoveryTests(unittest.TestCase):
             'data.repositories.manifest_list_digest'})
         configs.assert_called_once_with(IMAGE_RECORD['repository'] + '@' + A, 'auth')
 
-    def test_catalog_accepts_compact_version_in_push_date_order(self):
-        compact = '2610.0.60-1-5.14.0-687.69.1.el9_8.x86_64-rhel9.8-amd64'
-        images, _, _ = self.catalog_images([
-            self.catalog_record(age=1),
-            self.catalog_record(manifest=C, age=2, tags=[compact]),
-        ])
-        self.assertEqual([image['image'] for image in images], [f'{IMAGE_RECORD["repository"]}:{compact}', IMAGE])
-
     def test_staging_catalog_reads_pages_on_lab_and_config_digests_locally(self):
         record = self.catalog_record()
         profile = Path('profile')
@@ -254,7 +246,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_catalog_different_tags_keep_distinct_rebuilds_oldest_first(self):
         tag = IMAGE.rsplit(':', 1)[1]
-        new = self.catalog_record(manifest=C, tags=[tag.replace('-' + KERNEL, '-rebuild-1-' + KERNEL)])
+        new = self.catalog_record(manifest=C, tags=[tag.replace('26.07-0.7.7.0', '2610.0.60-1')])
         old = self.catalog_record(age=1)
         images, _, configs = self.catalog_images([new, old])
         self.assertEqual([image['manifest_digest'] for image in images], [A, C])

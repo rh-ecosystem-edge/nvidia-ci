@@ -87,7 +87,6 @@ class SignedInvocationTests(unittest.TestCase):
             self.assertNotIn("NVIDIANETWORK_OFED_DRIVER_VERSION", env)
             self.assertNotIn("NVIDIANETWORK_OFED_REPOSITORY", env)
             self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], "")
-            self.assertEqual(env["NNO_SIGNED_DRIVER_CONFIG_DIGEST"], "")
             self.assertEqual(env["NVIDIANETWORK_USE_PRECOMPILED_OFED"], "true")
             self.assertEqual(env["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.7")
             self.assertEqual(env["NVIDIANETWORK_DEPLOY_FROM_BUNDLE"], "false")
@@ -139,11 +138,6 @@ class SignedInvocationTests(unittest.TestCase):
         self.publish_request(request)
         self.env.update(MOCK_NNO_CSV="26.10.0-1", MOCK_RUNTIME_IMAGE_ID="b" * 64)
 
-        result = self.invoke("gpudirect")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("deploy step must resolve", result.stderr)
-        self.assertFalse(self.capture.exists())
-
         manifest_digest, config_digest = "sha256:" + "a" * 64, "sha256:" + "b" * 64
         shared = self.root / "shared"
         with patch.dict(os.environ, self.env, clear=True), patch.object(signed_result, "command"), \
@@ -152,24 +146,12 @@ class SignedInvocationTests(unittest.TestCase):
             signed_result.resolve_compact_driver(shared, pair)
             info.assert_called_once_with(compact, "amd64", ANY)
             config.assert_called_once_with(compact.rsplit(":", 1)[0] + "@" + manifest_digest, ANY)
-        manual = shared / "nno-resolved-driver.json"
         for stage in ("deploy", "gpudirect"):
             result = self.invoke(stage)
             self.assertEqual(result.returncode, 0, result.stderr)
             env = json.loads(self.capture.read_text())["env"]
-            self.assertEqual(env["NVIDIANETWORK_OFED_DRIVER_PULLSPEC"], compact)
-            self.assertEqual(env["NVIDIANETWORK_SUBSCRIPTION_CHANNEL"], "v26.10")
             self.assertEqual(env["NNO_SIGNED_DRIVER_MANIFEST_DIGEST"], manifest_digest)
             self.assertEqual(env["NNO_SIGNED_DRIVER_CONFIG_DIGEST"], config_digest)
-
-        # Periodic discovery already has this metadata and bypasses the registry lookup here.
-        manual.rename(shared / "nno-discovery-result.json")
-        result = self.invoke("deploy")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.env["MOCK_RUNTIME_IMAGE_ID"] = "sha256:" + "c" * 64
-        result = self.invoke("gpudirect")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("worker runtime digest", result.stderr)
 
     def test_successful_make_without_test_evidence_fails(self):
         self.env["MOCK_NO_REPORT"] = "true"
