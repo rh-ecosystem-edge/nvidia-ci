@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from signed_images import (command, compact_ofed_re, config_digest, digest, digest_re, error_message, image_info, metadata,
-                           nno_channel, nno_version_matches, runtime_digests, strip_installer_suffix)
+                           nno_channel, nno_version_matches, read_worker_image_ids, runtime_digests, strip_installer_suffix)
 
 
 RESOLVED_DRIVER = "nno-resolved-driver.json"
@@ -105,22 +105,13 @@ def verify_reports(artifact_dir, step, attempt, pair, selected):
     return report_digests
 
 
-def verify_worker_evidence(artifact_dir, step, attempt, image, workers, selected):
-    evidence = json.loads((artifact_dir / "nno-signed-driver-images.json").read_text())
-    if (evidence.get("step"), evidence.get("attempt"), evidence.get("pull_spec")) != (step, attempt, image):
-        raise ValueError("worker image evidence does not belong to this signed invocation")
-    observed_workers = evidence.get("workers") or {}
-    if len(set(workers)) != 2 or not all(workers) or set(observed_workers) != set(workers):
-        raise ValueError("driver evidence must cover both configured RDMA workers")
-    return {image_digest(value, selected) for value in observed_workers.values()}
-
-
 def verify(artifact_dir, step, attempt, request, workers, selected=None):
     artifact_dir = Path(artifact_dir)
     pair = request["pairs"][0]
     driver = pair["driver_requested"]
     report_digests = verify_reports(artifact_dir, step, attempt, pair, selected)
-    worker_digests = verify_worker_evidence(artifact_dir, step, attempt, driver["image"], workers, selected)
+    worker_ids = read_worker_image_ids(artifact_dir, step, attempt, driver["image"], workers)
+    worker_digests = {image_digest(image_id, selected) for image_id in worker_ids}
     if "digest" in driver and worker_digests != {driver["digest"]}:
         raise ValueError("running driver digest does not match the requested runtime digest")
     if len(worker_digests) != 1 or report_digests != worker_digests:
