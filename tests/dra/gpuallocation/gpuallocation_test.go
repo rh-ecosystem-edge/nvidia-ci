@@ -9,14 +9,12 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/dra"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/helm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/tests/dra/shared"
-	"helm.sh/helm/v3/pkg/action"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,8 +50,7 @@ func createGPUResourceClaimTemplate(namespace, name string) error {
 }
 
 var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), func() {
-	var actionConfig *action.Configuration
-	var driver *dra.Driver
+	var nativeResult *dra.NativeDRAResult
 	var originalDevicePluginEnabled bool
 
 	BeforeAll(func() {
@@ -89,22 +86,14 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 		err = wait.WaitForNodes(inittools.APIClient, labels.Set{nvidiagpu.GPUPresentLabel: "true"}, noGPUCapacityCondition, 20*time.Second, 10*time.Minute)
 		Expect(err).ToNot(HaveOccurred(), "Failed to wait for GPU capacity on GPU nodes to become 0")
 
-		By("Installing DRA Driver's Helm chart")
-		actionConfig, err = helm.NewActionConfig(inittools.APIClient, dra.DriverNamespace, gpuparams.GpuLogLevel)
-		Expect(err).ToNot(HaveOccurred(), "Failed to create Helm action configuration")
-
-		// For GPU allocation tests, explicitly enable GPU resources
-		driver, err = dra.NewDriver()
-		Expect(err).ToNot(HaveOccurred(), "Failed to create DRA driver")
-		driver.WithGPUResources(true).WithGPUResourcesOverride(true)
+		By("Deploying native DRA driver (NVIDIADriver/GPUCluster)")
+		nativeResult, err = dra.DeployNativeDRADriver(inittools.APIClient, glog.Level(gpuparams.GpuLogLevel))
+		Expect(err).ToNot(HaveOccurred(), "Failed to deploy native DRA driver: %v", err)
 
 		DeferCleanup(func() error {
-			By("Uninstalling DRA driver")
-			return driver.Uninstall(actionConfig, shared.DriverInstallationTimeout)
+			By("Cleaning up native DRA driver")
+			return dra.CleanupNativeDRADriver(inittools.APIClient, nativeResult, dra.NativeDRAReadinessTimeout)
 		})
-
-		err = driver.Install(actionConfig, shared.DriverInstallationTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Failed to install DRA driver")
 	})
 
 	Context("When DRA driver is installed", func() {
