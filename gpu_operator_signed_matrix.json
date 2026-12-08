@@ -619,6 +619,14 @@
                 "ocp_full_version": "4.20.48",
                 "gpu_operator_version": "26.7.3(bundle)",
                 "test_status": "SUCCESS",
+                "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/900/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-master-signed/2130123167568498688/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e",
+                "job_timestamp": 1796700444,
+                "driver_branch": "620.70.06"
+            },
+            {
+                "ocp_full_version": "4.20.48",
+                "gpu_operator_version": "26.7.3(bundle)",
+                "test_status": "SUCCESS",
                 "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/879/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-master-signed/2127948779360358400/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e",
                 "job_timestamp": 1796181891,
                 "driver_branch": "620.70.06"
@@ -1601,8 +1609,29 @@
             "On Red Hat OpenShift 5.1, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
             "On Red Hat OpenShift 5.1, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
         ],
-        "bundle_tests": [],
-        "release_tests": [],
-        "job_history_links": []
+        "bundle_tests": [
+            {
+                "ocp_full_version": "5.1.0-rc.0",
+                "gpu_operator_version": "26.7.3(bundle)",
+                "test_status": "FAILURE",
+                "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/900/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.1-stable-nvidia-gpu-operator-e2e-master-signed/2130123167635607552/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e",
+                "job_timestamp": 1796700628,
+                "driver_branch": "620.70.06"
+            }
+        ],
+        "release_tests": [
+            {
+                "ocp_full_version": "5.1.0-rc.0",
+                "gpu_operator_version": "26.7.3",
+                "test_status": "FAILURE",
+                "prow_job_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/900/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.1-stable-nvidia-gpu-operator-e2e-26-7-x-signed/2130123167606247424/artifacts/nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e",
+                "job_timestamp": 1796700566,
+                "driver_branch": "620.70.06"
+            }
+        ],
+        "job_history_links": [
+            "https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/pr-logs/directory/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.1-stable-nvidia-gpu-operator-e2e-26-7-x-signed",
+            "https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/pr-logs/directory/pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.1-stable-nvidia-gpu-operator-e2e-master-signed"
+        ]
     }
 }
