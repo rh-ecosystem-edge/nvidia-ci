@@ -236,9 +236,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
-			// if any of the following labels are present, the operator should be kept
-			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing",
-				"dcgm-monitoring", "reboot"}
+			// If any of these appear in the Ginkgo label filter, Deploy deferred cleanup
+			// must keep the GPU Operator for a later Ordered sibling. Include nvidia-ci:gpu
+			// because the DCGM metrics It shares that label with Deploy; filter nvidia-ci:gpu
+			// alone does not contain dcgm-monitoring. AfterAll still cleans when
+			// cleanupAfterTest is set (standalone Deploy and post-DCGM suite teardown).
+			labelsToCheck = []string{"nvidia-ci:gpu", "operator-upgrade", "single-mig", "mixed-mig",
+				"time-slicing", "dcgm-monitoring", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
@@ -1758,8 +1762,12 @@ func startDCGMGPUBurn() {
 	_, err = inittools.APIClient.Pods(gpuBurnPod.Namespace).Create(context.TODO(), gpuBurnPod, metav1.CreateOptions{})
 	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod: %v", err)
 
-	gpuPodName, err := get.GetFirstPodNameWithLabel(inittools.APIClient, burn.Namespace, burn.PodLabel)
-	Expect(err).ToNot(HaveOccurred(), "error finding gpu-burn pod: %v", err)
+	// Use the created pod name (burn.PodName), not a label listing that can pick up a
+	// leftover sibling. dcgmGPUBurnWorkloadStatus monitors the same burn.PodName.
+	gpuPodName := gpuBurnPod.Name
+	Expect(gpuPodName).To(Equal(burn.PodName),
+		"created gpu-burn pod name %q must match burn.PodName %q used by status callback",
+		gpuPodName, burn.PodName)
 
 	gpuPodPulled, err := pod.Pull(inittools.APIClient, gpuPodName, burn.Namespace)
 	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod: %v", err)
@@ -1807,17 +1815,35 @@ func dcgmGPUBurnWorkloadStatus() (dcgm.WorkloadStatus, error) {
 }
 
 // stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.
+// Confirmed absence is a no-op; lookup API failures fail cleanup so a skipped
+// AfterAll (cleanupAfterTest=false) cannot silently leave the workload behind.
 func stopDCGMGPUBurn() {
 	By("Stop/delete gpu-burn pod for DCGM metrics test")
 	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
-	if err != nil || existing == nil {
+	if err != nil && !isGPUBurnPodMissing(err) {
+		Expect(err).ToNot(HaveOccurred(),
+			"error looking up gpu-burn pod %q for cleanup: %v", burn.PodName, err)
+	}
+	if existing == nil {
 		named, nameErr := get.GetFirstPodNameWithLabel(inittools.APIClient, burn.Namespace, burn.PodLabel)
-		if nameErr != nil || named == "" {
+		if nameErr != nil {
+			if isGPUBurnPodMissing(nameErr) {
+				glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+				return
+			}
+			Expect(nameErr).ToNot(HaveOccurred(),
+				"error listing gpu-burn pods for cleanup: %v", nameErr)
+		}
+		if named == "" {
 			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
 			return
 		}
 		existing, err = pod.Pull(inittools.APIClient, named, burn.Namespace)
-		if err != nil || existing == nil {
+		if err != nil && !isGPUBurnPodMissing(err) {
+			Expect(err).ToNot(HaveOccurred(),
+				"error looking up gpu-burn pod %q for cleanup: %v", named, err)
+		}
+		if existing == nil {
 			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
 			return
 		}
@@ -1826,6 +1852,16 @@ func stopDCGMGPUBurn() {
 	_, err = existing.DeleteAndWait(2 * time.Minute)
 	Expect(err).ToNot(HaveOccurred(), "error deleting gpu-burn pod: %v", err)
 	glog.V(gpuparams.GpuLogLevel).Infof("Deleted gpu-burn pod %s", existing.Definition.Name)
+}
+
+// isGPUBurnPodMissing reports whether err indicates confirmed absence from
+// pod.Pull ("doesn't exist") or get.GetFirstPodNameWithLabel ("no pods found").
+func isGPUBurnPodMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "no pods found")
 }
 
 // cleanupGPUOperatorResources performs cleanup of GPU Operator resources
