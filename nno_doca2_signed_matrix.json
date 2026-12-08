@@ -9794,6 +9794,118 @@
       "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130218401199558656/artifacts/nno-signed-auto/gather-must-gather/finished.json"
     },
     {
+      "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864",
+      "pairs": [
+        {
+          "artifacts": {
+            "nno-signed-auto/nno-discover-signed-target/artifacts/nno-discovery-result.json": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864/artifacts/nno-signed-auto/nno-discover-signed-target/artifacts/nno-discovery-result.json",
+            "nno-signed-auto/nno-discover-signed-target/artifacts/nno-doca2-signed-request.json": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864/artifacts/nno-signed-auto/nno-discover-signed-target/artifacts/nno-doca2-signed-request.json"
+          },
+          "checks": {
+            "deploy_result": "blocked",
+            "deploy_step": "blocked",
+            "discovery_target": "passed",
+            "gpu_step": "blocked",
+            "gpudirect_result": "blocked",
+            "gpudirect_step": "blocked"
+          },
+          "completed_at": "",
+          "driver_observed": {
+            "digest": "",
+            "doca_version": "",
+            "image": "",
+            "ofed_version": "",
+            "version": ""
+          },
+          "driver_requested": {
+            "architecture": "amd64",
+            "config_digest": "sha256:1cabbd004892ab88073afd54faf3e8efafc5f49ba245d15b6b483970cdb1fa84",
+            "digest": "",
+            "doca_version": "",
+            "image": "registry.stage.redhat.io/nvidia/doca-driver-rhel9:2610.0.60-1-5.14.0-687.48.1.el9_8.x86_64-rhel9.8-amd64",
+            "index_digest": "sha256:b2ad441210bdf72efb18f082bfd087380ddc69368ae075fa4db706a19188be91",
+            "kernel": "5.14.0-687.48.1.el9_8.x86_64",
+            "manifest_digest": "sha256:6726398f73be07cca1eb0c19e381b3eac7df236b7eb80cd4e573f9f5205b5c17",
+            "ofed_version": "",
+            "version": "2610.0.60-1"
+          },
+          "id": "doca2-signed-discovery-6726398f73be07cca1eb0c19e381b3eac7df236b7eb80cd4e573f9f5205b5c17-4.22.15",
+          "image_target": "rhel9.8 / amd64",
+          "metrics": {},
+          "mode": "signed",
+          "nno_observed": "",
+          "nno_requested": "",
+          "note": "deploy: expected one coherent invocation, found 0; gpudirect: expected one coherent invocation, found 0",
+          "stages": {
+            "deploy": {
+              "attempts": [],
+              "status": "blocked"
+            },
+            "gpudirect": {
+              "attempts": [],
+              "status": "blocked"
+            }
+          },
+          "status": "blocked",
+          "validation": "signed"
+        }
+      ],
+      "run": {
+        "build_id": "2130342585217060864",
+        "discovery": {
+          "build_id": "2130342585217060864",
+          "finished_at": "2026-12-08T17:10:42.634793+00:00",
+          "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
+          "outcome": "selected",
+          "reason": "one_new_compatible_image",
+          "schema_version": 1,
+          "selected": {
+            "architecture": "amd64",
+            "config_digest": "sha256:1cabbd004892ab88073afd54faf3e8efafc5f49ba245d15b6b483970cdb1fa84",
+            "created_at": "2026-12-02T21:24:58.563000+00:00",
+            "image": "registry.stage.redhat.io/nvidia/doca-driver-rhel9:2610.0.60-1-5.14.0-687.48.1.el9_8.x86_64-rhel9.8-amd64",
+            "index_digest": "sha256:b2ad441210bdf72efb18f082bfd087380ddc69368ae075fa4db706a19188be91",
+            "kernel": "5.14.0-687.48.1.el9_8.x86_64",
+            "manifest_digest": "sha256:6726398f73be07cca1eb0c19e381b3eac7df236b7eb80cd4e573f9f5205b5c17",
+            "os_tag": "rhel9.8",
+            "release": {
+              "index_digest": null,
+              "installer_version": "4.22.15",
+              "manifest_digest": "sha256:fed788eac1c99388dd9b78dda4d6a73e39b70abb00ca918d2bb456a97187f0c1",
+              "os_images": {
+                "rhel-coreos": "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:bcd64527187049ec104fc2c30b506ca1b02ae17c2d5d60a249d912f8c93daf96",
+                "rhel-coreos-10": "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:ebe349708b20504e0456157ef475e1c295280b7b2c145a1e264f5bfd2a7c88cb"
+              },
+              "payload": "quay.io/openshift-release-dev/ocp-release@sha256:fed788eac1c99388dd9b78dda4d6a73e39b70abb00ca918d2bb456a97187f0c1",
+              "toolkit": "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:bb43418ed4dfcb716838d9758bce3e9e5544ee708dfa30a55fc1ea40bf6856f6",
+              "version": "4.22.15"
+            },
+            "repository": "registry.stage.redhat.io/nvidia/doca-driver-rhel9",
+            "rhel_major": "9",
+            "version": "2610.0.60-1"
+          },
+          "started_at": "2026-12-08T17:09:27.223512+00:00"
+        },
+        "environment": "",
+        "gpu_operator_version": "",
+        "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
+        "kind": "periodic",
+        "ocp_version": "4.22.15",
+        "planned_modes": [
+          "signed"
+        ],
+        "provenance": {
+          "build_id": "2130342585217060864",
+          "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto"
+        },
+        "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864",
+        "source": "automatic",
+        "started_at": "2026-12-08T16:43:51Z",
+        "status": "unknown"
+      },
+      "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864/artifacts/nno-signed-auto/nno-discover-signed-target/artifacts/nno-discovery-result.json"
+    },
+    {
       "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.19-nno-e2e/2123937084577157120",
       "pairs": [
         {
@@ -15366,6 +15478,17 @@
       "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
       "ocp_version": "4.22.15",
       "runs": [
+        {
+          "build_id": "2130342585217060864",
+          "failed_pairs": 0,
+          "ocp_version": "4.22.15",
+          "outcome": "selected",
+          "passed_pairs": 0,
+          "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2130342585217060864",
+          "reason": "one_new_compatible_image",
+          "started_at": "2026-12-08T16:43:51Z",
+          "status": "unknown"
+        },
         {
           "build_id": "2124541051065602048",
           "failed_pairs": 0,
