@@ -17,6 +17,51 @@ if [[ -z "${TEST_FEATURES}" ]]; then
     exit 1
 fi
 
+# Resolve the daily stream before starting Go, following the signed workflow's explicit-channel pattern.
+if [[ "${NVIDIANETWORK_SUBSCRIPTION_CHANNEL:-}" == "latest-ga" ]]; then
+    if ! nno_channel=$(PYTHONPATH=scripts/nno python3 -c 'from signed_images import resolve_nno_channel; print(resolve_nno_channel())'); then
+        exit 1
+    fi
+    export NVIDIANETWORK_SUBSCRIPTION_CHANNEL="${nno_channel}"
+fi
+
+# The signed NNO workflow publishes this handoff before its GPU installation step.
+# Its workload uses DMA-BUF, so override the release step's legacy RDMA patch
+# before creating ClusterPolicy and starting driver deployment.
+if [[ "${TEST_FEATURES}" == "nvidiagpu" && -n "${SHARED_DIR:-}" &&
+      -s "${SHARED_DIR}/nno-doca2-signed-request.json" ]]; then
+    if ! signed_gpu_patch=$(python3 - <<'PY'
+import json
+import os
+import re
+import sys
+
+try:
+    version = os.environ.get("NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH", "")
+    if version and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH must be empty for automatic kernel discovery or select one full GPU release; floating and list selections are unsupported")
+    patch = json.loads(os.environ.get("NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH") or "[]")
+    if not isinstance(patch, list):
+        raise ValueError("ClusterPolicy patch must be a JSON array")
+except ValueError as error:
+    print("signed NNO GPU policy error: " + str(error), file=sys.stderr)
+    sys.exit(1)
+
+patch.extend([
+    {"op": "add", "path": "/spec/driver/enabled", "value": True},
+    {"op": "add", "path": "/spec/driver/rdma", "value": {"enabled": False}},
+    {"op": "add", "path": "/spec/driver/kernelModuleType", "value": "open"},
+])
+print(json.dumps(patch))
+PY
+    ); then
+        exit 1
+    fi
+    export NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH="${signed_gpu_patch}"
+    export NVIDIAGPU_USE_PRECOMPILED_DRIVER=true
+    echo "Signed NNO GPU installation uses production precompiled drivers (version: ${NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH:-automatic kernel discovery}), open kernel modules and DMA-BUF (driver.rdma.enabled=false)"
+fi
+
 # Set feature_dirs to top-level test directory when "all" feature provided
 if [[ "${TEST_FEATURES}" == "all" ]]; then
     feature_dirs=${TEST_DIR}

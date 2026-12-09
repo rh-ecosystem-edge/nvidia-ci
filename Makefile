@@ -2,6 +2,9 @@
 export GO111MODULE=on
 GO_PACKAGES=$(shell go list ./... | grep -v vendor)
 .PHONY: lint \
+        python-lint \
+        python-unit-test \
+        python-validation \
         deps-update \
         vet \
         verify
@@ -29,6 +32,14 @@ lint: ## Run golangci-lint
 verify: lint vet ## Verify code quality
 	@echo "All quality checks passed"
 
+python-lint: ## Run Python lint checks
+	scripts/python-validation.sh lint
+
+python-unit-test: ## Run Python unit tests
+	scripts/python-validation.sh unit-test
+
+python-validation: ## Run all Python validation
+	scripts/python-validation.sh all
 deps-update: ## Update dependencies (go mod tidy and vendor)
 	go mod tidy && \
 	go mod vendor
@@ -73,6 +84,11 @@ run-tests: get-gpu-operator-must-gather get-nfd-must-gather ## Run test suite
 	@echo "Executing nvidiagpu test-runner script"
 	scripts/test-runner.sh $(ARGS)
 
+.PHONY: cleanup-nno-drivers
+cleanup-nno-drivers: ## Remove RDMA workloads and stop GPU/OFED drivers before switching driver images (requires KUBECONFIG)
+	$(MAKE) run-tests TEST_FEATURES=nvidianetwork TEST_LABELS=cleanup-nno-drivers \
+		NVIDIANETWORK_CLEANUP_DRIVERS_ONLY=true NVIDIANETWORK_SUBSCRIPTION_CHANNEL=
+
 run-mig-tests: get-gpu-operator-must-gather get-nfd-must-gather
 	@echo "Executing mig-tests runner script"
 	scripts/mig-tests.sh $(ARGS)
@@ -81,3 +97,14 @@ test-bm-arm-deployment: ## Test bare-metal ARM deployment
 	/bin/bash tests/gpu-operator-arm-bm/uninstall-gpu-operator.sh
 	/bin/bash tests/gpu-operator-arm-bm/install-gpu-operator.sh
 	/bin/bash tests/gpu-operator-arm-bm/areweok.sh
+
+MANIFEST_DIR ?= manifests/nno
+WAIT_FOR_WORKER_MCP ?= true
+
+.PHONY: apply-manifests
+apply-manifests: ## Apply YAML manifests under MANIFEST_DIR to the cluster, waiting for the worker MachineConfigPool to roll out after each file (requires KUBECONFIG)
+	MANIFEST_DIR=$(MANIFEST_DIR) WAIT_FOR_WORKER_MCP=$(WAIT_FOR_WORKER_MCP) scripts/apply-manifests.sh apply
+
+.PHONY: delete-manifests
+delete-manifests: ## Delete YAML manifests under MANIFEST_DIR from the cluster (requires KUBECONFIG)
+	MANIFEST_DIR=$(MANIFEST_DIR) scripts/apply-manifests.sh delete

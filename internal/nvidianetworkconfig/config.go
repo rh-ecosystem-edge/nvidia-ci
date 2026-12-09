@@ -8,13 +8,18 @@ import (
 
 // NvidiaNetworkConfig contains environment information related to nvidianetwork tests.
 type NvidiaNetworkConfig struct {
+	CleanupDriversOnly                 bool   `envconfig:"NVIDIANETWORK_CLEANUP_DRIVERS_ONLY" default:"false"`
+	PreparePrecompiledOnly             bool   `envconfig:"NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY" default:"false"`
 	CatalogSource                      string `envconfig:"NVIDIANETWORK_CATALOGSOURCE"`
 	SubscriptionChannel                string `envconfig:"NVIDIANETWORK_SUBSCRIPTION_CHANNEL"`
 	CleanupAfterTest                   bool   `envconfig:"NVIDIANETWORK_CLEANUP" default:"true"`
+	ReuseNNO                           bool   `envconfig:"NVIDIANETWORK_REUSE_NNO" default:"false"`
 	DeployFromBundle                   bool   `envconfig:"NVIDIANETWORK_DEPLOY_FROM_BUNDLE" default:"false"`
 	BundleImage                        string `envconfig:"NVIDIANETWORK_BUNDLE_IMAGE"`
 	OfedDriverVersion                  string `envconfig:"NVIDIANETWORK_OFED_DRIVER_VERSION"`
 	OfedDriverRepository               string `envconfig:"NVIDIANETWORK_OFED_REPOSITORY"`
+	OfedDriverPullSpec                 string `envconfig:"NVIDIANETWORK_OFED_DRIVER_PULLSPEC"`
+	UsePrecompiledOFED                 bool   `envconfig:"NVIDIANETWORK_USE_PRECOMPILED_OFED" default:"false"`
 	RdmaWorkloadNamespace              string `envconfig:"NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE"`
 	RdmaLinkType                       string `envconfig:"NVIDIANETWORK_RDMA_LINK_TYPE"`
 	RdmaClientHostname                 string `envconfig:"NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"`

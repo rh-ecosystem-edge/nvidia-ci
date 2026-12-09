@@ -2,6 +2,7 @@
 
 
 import os
+import re
 import time
 from typing import Dict, List, Any, Optional
 import argparse
@@ -9,6 +10,8 @@ import datetime
 import json
 import urllib
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from gql import Client, gql
 from gql.transport.requests import RequestsHTTPTransport
@@ -29,7 +32,39 @@ VERSION_JOB_NAME = {
     "4.18": "periodics-e2e-aws-nvidia-device-plugin-nightly",
 }
 
-GCP_BASE_URL = "https://storage.googleapis.com/storage/v1/b/test-platform-results/o/"
+GCP_BASE_URL = "https://storage.googleapis.com/storage/v1/b/test-platform-results-public/o/"
+
+# Pattern to extract the e2e step name from a periodic job path.
+# Example: logs/periodic-ci-openshift-microshift-release-4.19-periodics-e2e-aws-ai-model-serving-nightly/123/
+# Captures: e2e-aws-ai-model-serving-nightly
+E2E_STEP_RE = re.compile(r"periodic-ci-openshift-microshift-release-[\d.]+-(?:periodics-)?(e2e-[^/]+)")
+
+
+def _build_gcs_session() -> requests.Session:
+    """Build a requests.Session with retry/backoff for GCS API calls."""
+    retry = Retry(
+        total=3,
+        backoff_factor=1.0,
+        status_forcelist=[429, 500, 502, 503, 504],
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+_gcs_session: Optional[requests.Session] = None
+
+
+def _get_gcs_session() -> requests.Session:
+    """Return a module-level shared GCS session, creating it on first use."""
+    global _gcs_session
+    if _gcs_session is None:
+        _gcs_session = _build_gcs_session()
+        logger.info("Initialized GCS requests session with retry (total=3, backoff_factor=1.0)")
+    return _gcs_session
 
 GITHUB_PR_QUERY = """
 query get_prs($branch: String!, $limit: Int!) {
@@ -69,8 +104,9 @@ query get_prs($branch: String!, $limit: Int!) {
 
 
 def gcp_list_dir(path: str) -> List[str]:
-    resp = requests.get(url=GCP_BASE_URL, params={
-                        "alt": "json", "delimiter": "/", "prefix": f"{path}"}, timeout=60)
+    session = _get_gcs_session()
+    resp = session.get(url=GCP_BASE_URL, params={
+                       "alt": "json", "delimiter": "/", "prefix": f"{path}"}, timeout=60)
     content = json.loads(resp.content.decode("UTF-8"))
     if 'prefixes' not in content:
         return []
@@ -78,8 +114,9 @@ def gcp_list_dir(path: str) -> List[str]:
 
 
 def gcp_get_file(path: str) -> Optional[str]:
-    resp = requests.get(url=GCP_BASE_URL + urllib.parse.quote_plus(path),
-                        params={"alt": "media"}, timeout=60)
+    session = _get_gcs_session()
+    resp = session.get(url=GCP_BASE_URL + urllib.parse.quote_plus(path),
+                       params={"alt": "media"}, timeout=60)
     if resp.status_code not in [200, 404]:
         raise Exception(f"Failed to fetch file {path}: ({resp.status_code}) {resp.content.decode('UTF-8')}")
     return resp.content.decode("UTF-8").strip() if resp.status_code == 200 else None
@@ -97,13 +134,38 @@ def get_job_runs_for_version(version: str, job_limit: int) -> List[Dict[str, Any
     return [{"path": path, "num": int(path.split("/")[2])} for path in prefixes[-job_limit:]]
 
 
+def _extract_e2e_step_name(job_path: str) -> Optional[str]:
+    """Extract the e2e step name from a periodic job path.
+
+    For example, given:
+      logs/periodic-ci-openshift-microshift-release-4.19-periodics-e2e-aws-ai-model-serving-nightly/123/
+    returns:
+      e2e-aws-ai-model-serving-nightly
+    """
+    match = E2E_STEP_RE.search(job_path)
+    if match:
+        return match.group(1)
+    return None
+
+
 def get_job_microshift_version(job_path: str) -> str:
     """
     Fetches the microshift-version.txt file for particular job run described by job_path variable
     which is expected to be in the format 'logs/{job_name}/{job_run_number}/'.
+
+    The e2e step name is extracted from the job path to avoid an extra GCS directory listing.
+    Falls back to the directory listing approach if extraction fails.
     """
-    # Each branch uses slightly different job name: find subdir starting with e2e-.
-    # There should be only one. Failed runs might not have any.
+    e2e_step = _extract_e2e_step_name(job_path)
+    if e2e_step:
+        logger.info(f"Extracted e2e step name '{e2e_step}' from job path")
+        version_path = f"{job_path}artifacts/{e2e_step}/openshift-microshift-e2e-bare-metal-tests/artifacts/microshift-version.txt"
+        result = gcp_get_file(version_path)
+        if result is not None:
+            return result
+        logger.warning(f"Extracted e2e path not found, falling back to directory listing for {job_path}")
+
+    # Fallback: list directories starting with e2e- under the artifacts path.
     files = gcp_list_dir(f"{job_path}artifacts/e2e-")
     if len(files) > 1:
         raise Exception(
@@ -144,7 +206,7 @@ def get_job_result(job_run: Dict[str, Any]) -> Dict[str, Any]:
         "num": job_run['num'],
         "timestamp": finished['timestamp'],
         "status": finished['result'],
-        "url": f"https://prow.ci.openshift.org/view/gs/test-platform-results/{job_run['path']}",
+        "url": f"https://prow.ci.openshift.org/view/gs/test-platform-results-public/{job_run['path']}",
         "microshift_version": version,
     }
 
@@ -205,11 +267,17 @@ def get_results_from_presubmits(version: str, cutoff: datetime.datetime, limit: 
             continue
 
         prow_url = nvidia_presubmit['targetUrl']
-        if 'https://prow.ci.openshift.org/view/gs/test-platform-results/' not in prow_url:
+        prow_gcs_prefix = None
+        for bucket in ("test-platform-results-public", "test-platform-results"):
+            prefix = f"https://prow.ci.openshift.org/view/gs/{bucket}/"
+            if prefix in prow_url:
+                prow_gcs_prefix = prefix
+                break
+        if prow_gcs_prefix is None:
             logger.warning(f"[{version}] Unexpected targetUrl for a presubmit: {nvidia_presubmit['targetUrl']}. Commit status: {json.dumps(last_commit)}")
             continue
 
-        gcp_path = prow_url.replace("https://prow.ci.openshift.org/view/gs/test-platform-results/", "") + "/"
+        gcp_path = prow_url.replace(prow_gcs_prefix, "") + "/"
         num = gcp_path.split("/")[-2]
         result = get_job_result( {"path": gcp_path, "num": int(num)} )
         if result:
@@ -218,16 +286,25 @@ def get_results_from_presubmits(version: str, cutoff: datetime.datetime, limit: 
     return job_results
 
 
-def get_all_results(job_limit: int) -> Dict[str, List[Dict[str, Any]]]:
+def get_all_results(job_limit: int, cached_results: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """
     Fetches the job results for all versions of MicroShift starting from 4.14 until there are no job runs available for particular version.
+
+    When cached_results is provided, only fetches data for job runs not already present in the cache.
     """
+    if cached_results:
+        logger.info(f"Loaded cached results for {len(cached_results)} versions")
+    else:
+        logger.info("No cached results provided - performing full fetch")
+
     logger.info("Fetching job results")
 
     periodic_cutoff_diff = datetime.timedelta(days=60) # Most recent periodic job must be older than 60 days in order to inspect presubmits.
+    max_consecutive_empty_versions = 3
     fin_results = {}
     start = time.time()
     got_results_for_at_least_one_version = False
+    consecutive_empty_versions = 0
     durations = dict[str, float]()
 
     # To make the script easier to maintain, we start with oldest version and go up until there are no jobs detected.
@@ -238,17 +315,24 @@ def get_all_results(job_limit: int) -> Dict[str, List[Dict[str, Any]]]:
         periodic_runs = get_job_runs_for_version(version, job_limit)
         logger.info(f"[{version}] Found {len(periodic_runs)} periodic job runs")
 
-        # Pretty soon, there will be no periodic job results for 4.14 but that should not cause the procedure to stop immediately.
-        if len(periodic_runs) == 0 and got_results_for_at_least_one_version:
-            logger.info(f"[{version}] Assuming that {version} is not being developed yet - stopping collecting the results")
-            break
+        cached_by_num = {r["num"]: r for r in (cached_results or {}).get(version, [])}
 
         results = []
+        cache_hits = 0
         for periodic_run in periodic_runs:
+            if periodic_run["num"] in cached_by_num:
+                # Re-use the cached result instead of fetching from GCS.
+                results.append(cached_by_num[periodic_run["num"]])
+                cache_hits += 1
+                continue
+
             result = get_job_result(periodic_run)
             if not result:
                 continue
             results.append(result)
+
+        if cache_hits:
+            logger.info(f"[{version}] Cache hits: {cache_hits}/{len(periodic_runs)} periodic runs")
 
         # Older versions do not run periodic jobs anymore to save on CI resources.
         # Instead, we can get the results from presubmits against the release branch.
@@ -276,7 +360,15 @@ def get_all_results(job_limit: int) -> Dict[str, List[Dict[str, Any]]]:
 
         if results:
             got_results_for_at_least_one_version = True
+            consecutive_empty_versions = 0
             fin_results[version] = results
+        elif got_results_for_at_least_one_version:
+            consecutive_empty_versions += 1
+            logger.info(f"[{version}] No results from any source ({consecutive_empty_versions}/{max_consecutive_empty_versions} consecutive empty versions)")
+            if consecutive_empty_versions >= max_consecutive_empty_versions:
+                logger.info(f"[{version}] Reached {max_consecutive_empty_versions} consecutive versions with no results - stopping collecting the results")
+                durations[version] = f"{time.time() - start_version:.0f}s"
+                break
         durations[version] = f"{time.time() - start_version:.0f}s"
 
     duration = time.time() - start
@@ -371,6 +463,8 @@ def main() -> None:
                               help="Amount of the latest job results to fetch")
     parser_fetch.add_argument(
         "--output-data", help="Path to save the results file", required=True)
+    parser_fetch.add_argument(
+        "--input-data", help="Path to previously fetched results for incremental updates", default=None)
 
     parser_generate = subparsers.add_parser(
         "generate-dashboard", help="Generate the dashboard")
@@ -382,7 +476,15 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "fetch-data":
-        results = get_all_results(args.job_limit)
+        cached_results = None
+        if args.input_data and os.path.isfile(args.input_data):
+            logger.info(f"Loading cached results from {args.input_data}")
+            with open(args.input_data, "r", encoding="utf-8") as f:
+                cached_results = json.load(f)
+        elif args.input_data:
+            logger.info(f"Cached results file {args.input_data} not found - performing full fetch")
+
+        results = get_all_results(args.job_limit, cached_results=cached_results)
         with open(args.output_data, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
 

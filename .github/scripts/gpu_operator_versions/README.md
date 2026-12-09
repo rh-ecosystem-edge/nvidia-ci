@@ -47,47 +47,58 @@ The workflow requires a `settings.json` file that defines which OpenShift versio
   "openshift_support": {
     "4.12": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     },
     "4.13": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==25.3"]
     }
   },
-  "defaults": {
-    "unlisted_versions": {
-      "status": "active"
-    }
-  },
-  "ignored_versions_regex": "^4.[0-9]$|^4.1[0-1]$"
+  "allowed_ocp_versions": ">=4.12"
 }
 ```
 
+**`gpu_operator_versions`** is a list of PEP 440 specifier strings with OR semantics:
+- Use exact specifiers such as `["==25.3"]` for maintenance versions that are frozen to specific GPU Operator channels.
+- Use constraints such as `[">=26.7"]` for active versions that cannot test older GPU Operator channels.
+
 **Key behavior:**
-- **Active versions** (unlisted or `status: "active"`):
-  - Test with new GPU operator releases
+- Configuration warnings are written to `<tests-file>.warnings` and surfaced in generated PRs and issues
+- **Active versions** (unlisted or with `status` omitted):
+  - Test with new GPU operator releases that match `gpu_operator_versions`, or all eligible releases when no constraint is configured
   - Test with GPU operator patch updates (if in latest 2)
   - Test with master bundle changes
 - **Maintenance versions** (`status: "maintenance"`):
-  - Only test when OpenShift gets a new patch (with their pinned GPU operators)
+  - Only test when OpenShift gets a new patch, using GPU operator releases that match `gpu_operator_versions`
   - Do NOT test when GPU operators change (frozen configuration)
   - Do NOT test with master bundle changes
-- New OpenShift versions automatically default to "active"
+- Unlisted OpenShift versions are active by default; no fallback configuration is required
+- Invalid statuses or specifiers fail the update before `versions.json` is changed
 
-To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify which GPU operator versions to pin.
+To move a version to maintenance mode, add it to `openshift_support` with status `"maintenance"` and specify exact GPU Operator specifiers.
+
+`allowed_ocp_versions` is also a PEP 440 specifier. It is evaluated against the full OpenShift release version before the result is reduced to a minor-version key. Use ranges such as `>=4.20`, exact patches such as `==4.12.5`, or whole-minor specifiers such as `==4.12.*`.
 
 ## Signed/Precompiled Driver Testing
 
-The workflow also generates test commands for precompiled/signed driver tests. These run alongside regular tests in the same PR but are scoped to a subset of OCP and GPU operator versions.
+Regular and precompiled/signed driver updates run independently but follow the same version-change and test-selection rules. They differ only in configuration.
 
-### How it works
+Both variants test the latest two GPU Operator channels. Historical channels are not retained and do not trigger new tests. Signed test commands use the `-signed` job suffix and only include OpenShift versions for which signed CI jobs exist.
 
-The same `update_versions.py` script runs twice: once for regular tests (using `versions.json` + `settings.json`) and once for signed tests (using `signed_versions.json` + `signed_settings.json`). The signed run uses two additional settings:
+Regular updates are scheduled Monday through Thursday. Signed updates are scheduled Tuesday through Thursday and create their own pull requests.
 
-- `TEST_COMMAND_SUFFIX` env var: appended to job names (e.g., `-signed` produces `/test 4.22-stable-nvidia-gpu-operator-e2e-26-3-x-signed`)
-- `signed_gpu_min_channel` in `signed_settings.json`: minimum GPU operator channel for signed tests (e.g., `"26.3"`). Channels below this threshold are excluded from both version tracking and test generation.
+Before updating the signed matrix, the signed workflow checks each allowed OpenShift minor, including maintenance minors, for a matching precompiled GPU driver image. A successful lookup with no matching tags means the patch is not available. If the newest patch is unavailable, the workflow omits that OpenShift minor from signed test selection and records the newest patch as delayed.
 
-The `signed_settings.json` also uses a stricter `ignored_versions_regex` to limit OCP versions to 4.20+ (only versions with signed CI jobs in the release repo).
+Catalog eligibility is evaluated against the raw active OpenShift minors when at least one signed test can run; if the effective map is empty, the catalog check is skipped and the version matrix is left unchanged.
+
+A week-scoped aggregate GitHub issue tracks the current delayed set on main. All open delayed-driver issues are closed when no newest patch is delayed. Expected delay notifications remain separate from workflow-failure notifications.
+
+Automatic update PRs carry a GPU Operator verification label:
+
+- `gpu-operator-verification:standard` for regular updates
+- `gpu-operator-verification:signed` for signed/precompiled updates
+
+Standard and signed dashboards are generated by separate workflows. A pull request carrying both verification labels updates both dashboards.
 
 ## Data Sources
 
@@ -123,7 +134,6 @@ The workflow supports several environment variables:
 - `TEST_COMMAND_SUFFIX` - Suffix appended to test command job names, e.g., `-signed` (Optional, defaults to empty)
 - `CHECK_CATALOG_AVAILABILITY` - Enable catalog availability checking (Optional, defaults to `false`)
 - `GH_AUTH_TOKEN` - GitHub authentication token (Optional)
-- `REQUEST_TIMEOUT_SECONDS` - Request timeout in seconds (Optional, defaults to 30)
 
 ### Running Tests
 
@@ -135,5 +145,7 @@ PYTHONPATH=.github/scripts python -m pytest .github/scripts/gpu_operator_version
 
 ## GitHub Actions Integration
 
-- **Scheduled**: Runs nightly to check for new versions and creates pull requests when updates are detected
-- **Manual**: Can be triggered manually via GitHub Actions workflow dispatch
+- **Regular updates**: Scheduled nightly Monday through Thursday (`.github/workflows/update-versions.yaml`)
+- **Signed updates**: Scheduled nightly Tuesday through Thursday (`.github/workflows/update-versions-signed.yaml`) and use the shared reusable workflow
+- **Manual**: Either workflow can be triggered manually via GitHub Actions workflow dispatch
+- **Dashboard routing**: Automatic PR labels select the matching standard or signed dashboard; manual dashboard runs can update all, standard, or signed data

@@ -2,10 +2,13 @@ from unittest import TestCase
 from unittest.mock import patch
 from datetime import datetime, timezone
 
+from common.html_builders import build_notes, render_note
 from gpu_operator_dashboard.generate_ci_dashboard import (
-    build_bundle_info, build_catalog_table_rows, has_valid_semantic_versions, generate_test_matrix)
+    build_bundle_info, build_catalog_table_rows, build_topbar,
+    has_valid_semantic_versions, generate_test_matrix, sort_ocp_minor_versions)
 from gpu_operator_dashboard.fetch_ci_data import (
-    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, STATUS_ABORTED, STATUS_SUCCESS, STATUS_FAILURE)
+    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH,
+    STATUS_ABORTED, STATUS_SUCCESS, STATUS_FAILURE)
 
 
 class TestBuildBundleInfo(TestCase):
@@ -421,6 +424,63 @@ class TestSemanticVersionValidation(TestCase):
         self.assertNotIn("invalid-gpu", html)
 
 
+class TestManualNoteRendering(TestCase):
+    def test_renders_markdown_link(self):
+        """Markdown links render as clickable, escaped HTML anchors."""
+        note = "See [OCPBUGS-1](https://example.com/issues/1) for details."
+
+        rendered = render_note(note)
+
+        self.assertIn(
+            '<a href="https://example.com/issues/1" '
+            'target="_blank" rel="noopener noreferrer">OCPBUGS-1</a>',
+            rendered,
+        )
+
+    def test_renders_bold_and_italic(self):
+        """Manual notes support simple bold and italic markup."""
+        rendered = render_note("**Important** and *note*")
+
+        self.assertEqual(rendered, "<strong>Important</strong> and <em>note</em>")
+
+    def test_escapes_html_in_note_text(self):
+        """Raw HTML in manual notes remains escaped."""
+        rendered = render_note("<script>alert('x')</script>")
+
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("&lt;script&gt;", rendered)
+
+    def test_build_notes_uses_safe_renderer(self):
+        """build_notes renders manual-note markup without exposing raw HTML."""
+        html_result = build_notes([
+            "See [issue](https://example.com/issue) and **bold** text"
+        ])
+
+        self.assertIn('href="https://example.com/issue"', html_result)
+        self.assertIn("<strong>bold</strong>", html_result)
+        self.assertIn('class="note-item"', html_result)
+
+    def test_malformed_url_renders_safe_literal_note(self):
+        """A malformed URL keeps its note visible as escaped literal text."""
+        note = "Broken [<script>](https://[invalid) end"
+
+        rendered = render_note(note)
+
+        self.assertNotIn("<a ", rendered)
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("Broken", rendered)
+        self.assertIn("&lt;script&gt;", rendered)
+        self.assertIn("https://[invalid", rendered)
+        self.assertIn("end", rendered)
+
+
+class TestSortOpenShiftVersions(TestCase):
+    def test_sorts_mixed_openshift_4_and_5_numerically(self):
+        """OpenShift 5.0 sorts ahead of all OpenShift 4 minor versions."""
+        result = sort_ocp_minor_versions(['4.22', '5.0', '4.10', '4.9'])
+        self.assertEqual(result, ['5.0', '4.22', '4.10', '4.9'])
+
+
 class TestGenerateTestMatrix(TestCase):
     """Test cases for the main generate_test_matrix function with separated data structure."""
 
@@ -523,6 +583,40 @@ class TestGenerateTestMatrix(TestCase):
         self.assertIn('Last updated:', html_result)
 
     @patch('gpu_operator_dashboard.generate_ci_dashboard.load_template')
+    def test_generate_test_matrix_renders_mixed_openshift_4_and_5(self, mock_load_template):
+        """Mixed 4.x/5.x sections sort correctly and preserve routing links."""
+        mock_load_template.side_effect = [
+            '<html><body>',
+            '<a id="ocp-{ocp_key}"></a><div>{table_rows}{bundle_info}</div>',
+            '</body></html>'
+        ]
+
+        def version_data(full_version, job_url):
+            return {
+                'bundle_tests': [],
+                'release_tests': [{
+                    OCP_FULL_VERSION: full_version,
+                    GPU_OPERATOR_VERSION: '26.3.3',
+                    'test_status': STATUS_SUCCESS,
+                    'prow_job_url': job_url,
+                    'job_timestamp': '1788519296'
+                }]
+            }
+
+        html_result = generate_test_matrix({
+            '4.22': version_data('4.22.22', 'https://example.com/4-22'),
+            '4.20': version_data('4.20.46', 'https://example.com/4-20'),
+            '5.0': version_data('5.0.2', 'https://example.com/5-0'),
+        })
+
+        self.assertLess(html_result.find('id="ocp-5.0"'), html_result.find('id="ocp-4.22"'))
+        self.assertLess(html_result.find('id="ocp-4.22"'), html_result.find('id="ocp-4.20"'))
+        self.assertIn('href="#ocp-5.0"', html_result)
+        self.assertIn('href="https://example.com/5-0"', html_result)
+        self.assertIn('href="https://example.com/4-22"', html_result)
+        self.assertIn('href="https://example.com/4-20"', html_result)
+
+    @patch('gpu_operator_dashboard.generate_ci_dashboard.load_template')
     def test_generate_test_matrix_with_empty_sections(self, mock_load_template):
         """Test generate_test_matrix with empty bundle_tests and release_tests sections."""
         # Mock templates
@@ -612,6 +706,182 @@ class TestGenerateTestMatrix(TestCase):
         self.assertNotIn('invalid-gpu-job', html_result)
         self.assertNotIn('aborted-job', html_result)
         self.assertNotIn('23.8.0', html_result)
+
+
+class TestDriverBranchRendering(TestCase):
+    """Test cases for driver branch column rendering, including failed-branch markers."""
+
+    def test_failed_branches_rendered_in_red(self):
+        """Test that branches with :failed suffix get the failed-branch CSS class."""
+        results = [
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job1",
+                "job_timestamp": "1712345678",
+                DRIVER_BRANCH: "580.173.02, 595.71.05, 615.71.09:failed",
+            }
+        ]
+        html = build_catalog_table_rows(results, show_driver_branch=True)
+
+        self.assertIn("580.173.02", html)
+        self.assertIn("595.71.05", html)
+        self.assertIn('<span class="failed-branch">615.71.09</span>', html)
+        self.assertNotIn("615.71.09:failed", html)
+
+    def test_all_branches_passed(self):
+        """Test that branches without :failed suffix render as plain text."""
+        results = [
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job1",
+                "job_timestamp": "1712345678",
+                DRIVER_BRANCH: "580.173.02, 595.71.05, 610.57.04",
+            }
+        ]
+        html = build_catalog_table_rows(results, show_driver_branch=True)
+
+        self.assertIn("580.173.02", html)
+        self.assertIn("595.71.05", html)
+        self.assertIn("610.57.04", html)
+        self.assertNotIn("failed-branch", html)
+
+    def test_duplicate_branch_failed_wins(self):
+        """Test that when a branch appears both with and without :failed, it renders as failed."""
+        results = [
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job1",
+                "job_timestamp": "1712345678",
+                DRIVER_BRANCH: "580.173.02, 615.71.09",
+            },
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.7.1",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job2",
+                "job_timestamp": "1712345679",
+                DRIVER_BRANCH: "580.173.02, 615.71.09:failed",
+            },
+        ]
+        html = build_catalog_table_rows(results, show_driver_branch=True)
+
+        self.assertIn("580.173.02", html)
+        self.assertNotIn("failed-branch\">580.173.02", html)
+        self.assertIn('<span class="failed-branch">615.71.09</span>', html)
+        self.assertEqual(html.count("615.71.09"), 1)
+
+    def test_failed_branch_preserved_from_dropped_duplicate_row(self):
+        """Test that failure markers survive when final_results drops the row that carried them.
+
+        When the same GPU version has two runs (older failed, newer succeeded),
+        final_results picks the successful row. The failed branch marker from
+        the older row must still appear in the rendered output.
+        """
+        results = [
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_FAILURE,
+                "prow_job_url": "https://example.com/job-old",
+                "job_timestamp": "1712345670",
+                DRIVER_BRANCH: "580.173.02, 615.71.09:failed",
+            },
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job-new",
+                "job_timestamp": "1712345680",
+                DRIVER_BRANCH: "580.173.02, 615.71.09",
+            },
+        ]
+        html = build_catalog_table_rows(results, show_driver_branch=True)
+
+        self.assertIn('<span class="failed-branch">615.71.09</span>', html)
+        self.assertEqual(html.count("615.71.09"), 1)
+
+    def test_no_driver_branch_column_when_disabled(self):
+        """Test that driver branch cell is omitted when show_driver_branch is False."""
+        results = [
+            {
+                OCP_FULL_VERSION: "4.22.17",
+                GPU_OPERATOR_VERSION: "26.3.3",
+                "test_status": STATUS_SUCCESS,
+                "prow_job_url": "https://example.com/job1",
+                "job_timestamp": "1712345678",
+                DRIVER_BRANCH: "580.173.02, 615.71.09:failed",
+            }
+        ]
+        html = build_catalog_table_rows(results, show_driver_branch=False)
+
+        self.assertNotIn("580.173.02", html)
+        self.assertNotIn("615.71.09", html)
+
+
+class TestSiblingLink(TestCase):
+    """Test cases for the sibling link (standard/signed toggle)."""
+
+    def test_sibling_link_with_url_and_label(self):
+        """Test that sibling link generates correct HTML."""
+        result = build_topbar("gpu_operator_signed_matrix.html", "Precompiled/Signed")
+        self.assertIn('href="gpu_operator_signed_matrix.html"', result)
+        self.assertIn("View Precompiled/Signed matrix", result)
+
+    def test_sibling_link_empty_url(self):
+        """Test that empty sibling URL omits the sibling link but keeps external links."""
+        result = build_topbar("", "Precompiled/Signed")
+        self.assertNotIn("View Precompiled/Signed matrix", result)
+        self.assertIn("Driver delivery (VPN)", result)
+
+    def test_sibling_link_empty_label(self):
+        """Test that empty sibling label omits the sibling link but keeps external links."""
+        result = build_topbar("gpu_operator_signed_matrix.html", "")
+        self.assertNotIn("View", result)
+        self.assertIn("Driver delivery (VPN)", result)
+
+    def test_sibling_link_escapes_html(self):
+        """Test that sibling link properly escapes HTML special characters."""
+        result = build_topbar("file.html", 'Label with "quotes" & <brackets>')
+        self.assertNotIn('"quotes"', result)
+        self.assertNotIn("<brackets>", result)
+        self.assertIn("&amp;", result)
+
+    @patch('gpu_operator_dashboard.generate_ci_dashboard.load_template')
+    def test_generate_test_matrix_with_sibling_link(self, mock_load_template):
+        """Test that generate_test_matrix injects the sibling link into the header."""
+        mock_load_template.side_effect = [
+            '<html><head><title>Test Matrix: NVIDIA GPU Operator on Red Hat OpenShift</title></head><body><h2>Test Matrix: NVIDIA GPU Operator on Red Hat OpenShift</h2>{sibling_link}',
+            '<div id="ocp-{ocp_key}"><h2>{ocp_key}</h2>{notes}{table_rows}{bundle_info}{extra_headers}</div>',
+            '<div class="footer">Last updated: {LAST_UPDATED}</div></body></html>'
+        ]
+
+        ocp_data = {
+            '4.14': {
+                'notes': [],
+                'bundle_tests': [],
+                'release_tests': [{
+                    OCP_FULL_VERSION: '4.14.1',
+                    GPU_OPERATOR_VERSION: '23.9.0',
+                    'test_status': STATUS_SUCCESS,
+                    'prow_job_url': 'https://example.com/job1',
+                    'job_timestamp': '1712345678'
+                }]
+            }
+        }
+
+        html_result = generate_test_matrix(
+            ocp_data,
+            sibling_url="gpu_operator_signed_matrix.html",
+            sibling_label="Precompiled/Signed"
+        )
+        self.assertIn('href="gpu_operator_signed_matrix.html"', html_result)
+        self.assertIn("View Precompiled/Signed matrix", html_result)
 
 
 if __name__ == '__main__':

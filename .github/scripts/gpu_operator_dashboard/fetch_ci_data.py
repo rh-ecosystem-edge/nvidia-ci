@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Set
 
@@ -133,7 +134,7 @@ class TestResult:
 
 
 def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, Any]]:
-    """Fetch files matching a specific glob pattern for a PR."""
+    """Fetch files matching a specific glob pattern for a PR (GCS JSON API only)."""
     logger.info(f"Fetching files matching pattern: {glob_pattern}")
 
     params = {
@@ -168,6 +169,9 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, An
 
 def fetch_pr_files(pr_number: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Fetch all required file types for a PR using targeted filtering."""
+    if os.environ.get("PROW_TOKEN"):
+        return _fetch_pr_files_gcsweb(pr_number)
+
     logger.info(f"Fetching files for PR #{pr_number}")
 
     # Fetch the 4 file types we need using glob patterns
@@ -180,6 +184,71 @@ def fetch_pr_files(pr_number: str) -> Tuple[List[Dict[str, Any]], List[Dict[str,
         pr_number, "**/gpu-operator-e2e/artifacts/driver.branches")
 
     return all_finished_files, ocp_version_files, gpu_version_files, driver_branch_files
+
+
+def _fetch_pr_files_gcsweb(pr_number: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fetch PR files via gcsweb with targeted directory traversal.
+
+    Instead of crawling the entire tree, walks only the directories
+    that contain the files we need: top-level finished.json per build
+    and gpu-operator-e2e step artifacts.
+    """
+    from common.gcs_utils import list_gcsweb_directory
+
+    base = f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/{pr_number}/"
+
+    finished_files: List[Dict[str, Any]] = []
+    ocp_version_files: List[Dict[str, Any]] = []
+    gpu_version_files: List[Dict[str, Any]] = []
+    driver_branch_files: List[Dict[str, Any]] = []
+
+    job_dirs, _ = list_gcsweb_directory(base)
+
+    for job in job_dirs:
+        if not TEST_RESULT_PATH_REGEX.match(f"{base}{job}/_"):
+            continue
+
+        build_dirs, _ = list_gcsweb_directory(f"{base}{job}/")
+
+        for build in build_dirs:
+            build_path = f"{base}{job}/{build}/"
+            subdirs, files = list_gcsweb_directory(build_path)
+
+            if "finished.json" in files:
+                finished_files.append({"name": f"{build_path}finished.json"})
+
+            if "artifacts" not in subdirs:
+                continue
+
+            containers, _ = list_gcsweb_directory(f"{build_path}artifacts/")
+
+            for container in containers:
+                step_path = f"{build_path}artifacts/{container}/gpu-operator-e2e/"
+                step_subdirs, step_files = list_gcsweb_directory(step_path)
+
+                if not step_subdirs and not step_files:
+                    continue
+
+                if "finished.json" in step_files:
+                    finished_files.append({"name": f"{step_path}finished.json"})
+
+                if "artifacts" in step_subdirs:
+                    _, art_files = list_gcsweb_directory(f"{step_path}artifacts/")
+                    art_path = f"{step_path}artifacts/"
+
+                    if "ocp.version" in art_files:
+                        ocp_version_files.append({"name": f"{art_path}ocp.version"})
+                    if "operator.version" in art_files:
+                        gpu_version_files.append({"name": f"{art_path}operator.version"})
+                    if "driver.branches" in art_files:
+                        driver_branch_files.append({"name": f"{art_path}driver.branches"})
+
+    logger.info(
+        f"PR #{pr_number} via gcsweb: {len(finished_files)} finished.json, "
+        f"{len(ocp_version_files)} ocp.version, {len(gpu_version_files)} operator.version, "
+        f"{len(driver_branch_files)} driver.branches"
+    )
+    return finished_files, ocp_version_files, gpu_version_files, driver_branch_files
 
 
 def extract_build_components(path: str) -> Tuple[str, str, str, str]:
@@ -452,7 +521,7 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
         results_by_ocp.setdefault(ocp_version, {"bundle_tests": [], "release_tests": [], "job_history_links": set()})
 
         # Add job history link for this job name
-        job_history_url = f"https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/{job_name}"
+        job_history_url = f"https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/pr-logs/directory/{job_name}"
         results_by_ocp[ocp_version]["job_history_links"].add(job_history_url)
 
         # Determine if this is a bundle test (job ends with '-master') or release test
@@ -621,11 +690,41 @@ def merge_ocp_version_results(
     return merged_version_data
 
 
+def load_manual_notes() -> Dict[str, List[str]]:
+    """Load source-controlled manual notes for OpenShift versions."""
+    manual_notes_path = Path(__file__).parent / "manual_notes.json"
+    with manual_notes_path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def apply_manual_notes(
+    results: Dict[str, Dict[str, Any]],
+    manual_notes: Dict[str, List[str]],
+) -> Dict[str, Dict[str, Any]]:
+    """Replace baseline notes with source-controlled manual notes."""
+    for version_data in results.values():
+        version_data["notes"] = []
+
+    for ocp_version, notes in manual_notes.items():
+        version_data = results.setdefault(
+            ocp_version,
+            {
+                "notes": [],
+                "bundle_tests": [],
+                "release_tests": [],
+                "job_history_links": [],
+            },
+        )
+        version_data["notes"] = notes
+    return results
+
+
 def merge_and_save_results(
     new_results: Dict[str, Dict[str, List[Dict[str, Any]]]],
     output_file: str,
     existing_results: Dict[str, Dict[str, Any]] = None,
-    bundle_result_limit: Optional[int] = None
+    bundle_result_limit: Optional[int] = None,
+    manual_notes: Optional[Dict[str, List[str]]] = None
 ) -> None:
     """Merge and save test results with separated bundle and release test keys.
 
@@ -641,6 +740,9 @@ def merge_and_save_results(
             version_data, existing_version_data, bundle_result_limit
         )
         merged_results[ocp_version] = merged_version_data
+
+    if manual_notes is not None:
+        merged_results = apply_manual_notes(merged_results, manual_notes)
 
     with open(output_file, "w") as f:
         json.dump(merged_results, f, indent=4)
@@ -686,7 +788,12 @@ def main() -> None:
     else:
         process_tests_for_pr(args.pr_number, local_results)
     merge_and_save_results(
-        local_results, args.merged_data_filepath, existing_results=existing_results, bundle_result_limit=args.bundle_result_limit)
+        local_results,
+        args.merged_data_filepath,
+        existing_results=existing_results,
+        bundle_result_limit=args.bundle_result_limit,
+        manual_notes=load_manual_notes(),
+    )
 
 
 if __name__ == "__main__":

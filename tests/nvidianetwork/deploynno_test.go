@@ -3,7 +3,13 @@ package nvidianetwork
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +22,9 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
@@ -32,6 +40,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	nfd "github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 )
@@ -51,7 +60,6 @@ var (
 	SubscriptionChannel                   = UndefinedValue
 	InstallPlanApproval v1alpha1.Approval = "Automatic"
 
-	DefaultSubscriptionChannel           = UndefinedValue
 	networkOperatorUpgradeToChannel      = UndefinedValue
 	cleanupAfterTest                bool = true
 	deployFromBundle                bool = false
@@ -86,6 +94,27 @@ var (
 
 	ofedDriverVersion    = UndefinedValue
 	ofedDriverRepository = UndefinedValue
+	ofedDriverImage      = UndefinedValue
+
+	nnoDeploymentSkipReason   string
+	precompiledOFEDSkipped    bool
+	precompiledOFEDSkipReason string
+
+	currentOCPVersion    string
+	currentNNOCSVVersion string
+	nnoStepChecks        = map[string]string{}
+	nnoStepMetrics       = map[string]float64{}
+	nnoStepOFEDVersion   string
+	nnoStepOFEDRepo      string
+	nnoStepOFEDImage     string
+	nnoStepOFEDImageID   string
+
+	precompiledSelectionOutcome      = nnoReportStatusNotRun
+	precompiledSelectionError        string
+	precompiledSelectionKernel       string
+	precompiledSelectionArchitecture string
+	precompiledSelectionVersion      string
+	precompiledSelectionPullSpec     string
 
 	sriovNetworkName = UndefinedValue
 
@@ -143,6 +172,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 	Context("DeployNNO", Label("deploy-nno-with-dtk"), func() {
 
 		BeforeAll(func() {
+			if nvidiaNetworkConfig.CleanupDriversOnly {
+				Skip("driver cleanup does not run deployment or RDMA workload specs")
+			}
 
 			if nvidiaNetworkConfig.CatalogSource == "" {
 				glog.V(networkparams.LogLevel).Infof("env variable NVIDIANETWORK_CATALOGSOURCE"+
@@ -162,6 +194,29 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				SubscriptionChannel = nvidiaNetworkConfig.SubscriptionChannel
 				glog.V(networkparams.LogLevel).Infof("NNO Subscription Channel now set to env variable "+
 					"NVIDIANETWORK_SUBSCRIPTION_CHANNEL value '%s'", SubscriptionChannel)
+			}
+
+			// Preparation needs only the existing NNO, worker inventory and staging
+			// credentials. It must not configure networks or install/clean up NFD.
+			if nvidiaNetworkConfig.PreparePrecompiledOnly {
+				sharedDir := os.Getenv("SHARED_DIR")
+				Expect(sharedDir).NotTo(BeEmpty(), "preparation requires SHARED_DIR")
+				for _, name := range []string{"nno-precompiled-pullspec", "skip-nno-precompiled"} {
+					err := os.Remove(filepath.Join(sharedDir, name))
+					if !errors.Is(err, os.ErrNotExist) {
+						Expect(err).NotTo(HaveOccurred(), "cannot clear stale precompiled result %s", name)
+					}
+				}
+				Expect(nvidiaNetworkConfig.UsePrecompiledOFED && nvidiaNetworkConfig.ReuseNNO).To(BeTrue(),
+					"preparation requires precompiled selection and the existing NNO installation")
+				Expect(nvidiaNetworkConfig.OfedDriverVersion).To(BeEmpty(), "preparation cannot use an OFED version override")
+				Expect(nvidiaNetworkConfig.OfedDriverRepository).To(BeEmpty(), "preparation cannot use an OFED repository override")
+				rdmaClientHostname = nvidiaNetworkConfig.RdmaClientHostname
+				rdmaServerHostname = nvidiaNetworkConfig.RdmaServerHostname
+				Expect(rdmaClientHostname).NotTo(BeEmpty(), "preparation requires the RDMA client hostname")
+				Expect(rdmaServerHostname).NotTo(BeEmpty(), "preparation requires the RDMA server hostname")
+				Expect(rdmaClientHostname).NotTo(Equal(rdmaServerHostname), "preparation requires two distinct RDMA workers")
+				return
 			}
 
 			if nvidiaNetworkConfig.CleanupAfterTest {
@@ -192,6 +247,21 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				ofedDriverRepository = nvidiaNetworkConfig.OfedDriverRepository
 				glog.V(networkparams.LogLevel).Infof("ofedDriverRepository is set to env variable "+
 					"NVIDIANETWORK_OFED_REPOSITORY value '%s'", ofedDriverRepository)
+			}
+
+			if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
+				if !nvidiaNetworkConfig.UsePrecompiledOFED {
+					Fail("NVIDIANETWORK_OFED_DRIVER_PULLSPEC requires NVIDIANETWORK_USE_PRECOMPILED_OFED=true")
+				}
+				if nvidiaNetworkConfig.OfedDriverVersion != "" || nvidiaNetworkConfig.OfedDriverRepository != "" {
+					Fail("NVIDIANETWORK_OFED_DRIVER_PULLSPEC cannot be combined with NVIDIANETWORK_OFED_DRIVER_VERSION or NVIDIANETWORK_OFED_REPOSITORY")
+				}
+				glog.V(networkparams.LogLevel).Infof(
+					"Using explicit precompiled DOCA/OFED request %s; catalog selection is bypassed",
+					nvidiaNetworkConfig.OfedDriverPullSpec)
+			} else if nvidiaNetworkConfig.UsePrecompiledOFED {
+				glog.V(networkparams.LogLevel).Infof("env variable NVIDIANETWORK_USE_PRECOMPILED_OFED" +
+					" is true, will select a kernel-matched precompiled DOCA/OFED image when OFED env vars are unset")
 			}
 
 			if nvidiaNetworkConfig.MacvlanNetworkName == "" {
@@ -476,6 +546,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Report OpenShift version")
 			ocpVersion, err := inittools.GetOpenShiftVersion()
+			currentOCPVersion = ocpVersion
 			glog.V(networkparams.LogLevel).Infof("Current OpenShift cluster version is: '%s'", ocpVersion)
 
 			if err != nil {
@@ -513,16 +584,73 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		BeforeEach(func() {
-
+			nnoStepChecks = map[string]string{}
+			nnoStepMetrics = map[string]float64{}
+			nnoStepOFEDVersion = ""
+			nnoStepOFEDRepo = ""
+			nnoStepOFEDImage = ""
+			nnoStepOFEDImageID = ""
+			if !precompiledOFEDSkipped {
+				precompiledSelectionOutcome = nnoReportStatusNotRun
+				precompiledSelectionError = ""
+				precompiledSelectionKernel = ""
+				precompiledSelectionArchitecture = ""
+				precompiledSelectionVersion = ""
+				precompiledSelectionPullSpec = ""
+			}
+			if nvidiaNetworkConfig.PreparePrecompiledOnly && !slices.Contains(CurrentSpecReport().LeafNodeLabels, "deploy") {
+				Skip("preparation-only mode does not run deployment or RDMA workload specs")
+			}
+			if precompiledOFEDSkipped {
+				Skip(precompiledOFEDSkipReason)
+			}
+			for _, label := range CurrentSpecReport().LeafNodeLabels {
+				if label != "rdma-shared-dev" && label != "rdma-legacy-sriov" {
+					continue
+				}
+				if nnoDeploymentSkipReason != "" {
+					Skip(nnoDeploymentSkipReason)
+				}
+				found, err := check.NodeWithLabel(inittools.APIClient, nvidiaNetworkLabel, inittools.GeneralConfig.WorkerLabelMap)
+				Expect(err).ToNot(HaveOccurred(), "cannot inspect Mellanox worker labels")
+				if !found {
+					Skip("No Nvidia Network labeled worker nodes in this cluster")
+				}
+				Eventually(func() error {
+					csv, err := nnoCSV(true)
+					if err != nil {
+						return err
+					}
+					if csv == nil {
+						return fmt.Errorf("NNO is not installed")
+					}
+					if !deployFromBundle {
+						if err := verifyNNOFamily(SubscriptionChannel, csv.Spec.Version.String()); err != nil {
+							return err
+						}
+					}
+					currentNNOCSVVersion = csv.Spec.Version.String()
+					return nil
+				}, time.Minute, 5*time.Second).Should(Succeed(), "cannot verify installed NNO before RDMA")
+				break
+			}
 		})
 
 		AfterEach(func() {
-
+			report := CurrentSpecReport()
+			if report.State.String() == nnoReportStatusSkipped {
+				for _, label := range report.LeafNodeLabels {
+					if label == "deploy" {
+						nnoDeploymentSkipReason = report.Failure.Message
+					}
+				}
+			}
 		})
 
 		AfterAll(func() {
 
-			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
+			if !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
+				nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
@@ -530,6 +658,35 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		It("Deploy NVIDIA Network Operator with DTK", Label("deploy"), func() {
+			// Select against the installed NNO before any catalog or driver mutations.
+			if nvidiaNetworkConfig.PreparePrecompiledOnly {
+				csv, err := nnoCSV(true)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(csv).NotTo(BeNil())
+				Expect(verifyNNOFamily(SubscriptionChannel, csv.Spec.Version.String())).To(Succeed())
+				selected := resolveRequestedPrecompiledDriver(csv.Spec.Version.String())
+				err = os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), "nno-precompiled-pullspec"),
+					[]byte(selected.PullSpec()+"\n"), 0644)
+				Expect(err).NotTo(HaveOccurred(), "cannot publish selected precompiled image")
+				nnoStepChecks["nno_deployment"] = nnoReportStatusNotRun
+				return
+			}
+			var selectedPrecompiledOFED *nvidianetwork.OFEDImage
+			var bundleCSV *v1alpha1.ClusterServiceVersion
+			requestedNNOVersion := ""
+			discoverPrecompiled := nvidiaNetworkConfig.UsePrecompiledOFED &&
+				(nvidiaNetworkConfig.OfedDriverPullSpec != "" ||
+					nvidiaNetworkConfig.OfedDriverVersion == "" && nvidiaNetworkConfig.OfedDriverRepository == "")
+			nnoStepChecks["nno_deployment"] = nnoReportStatusRunning
+			nnoStepChecks["nic_cluster_policy_ready"] = nnoReportStatusNotRun
+			if nvidiaNetworkConfig.UsePrecompiledOFED {
+				nnoStepChecks["precompiled_selection"] = nnoReportStatusNotRun
+			}
+			if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
+				nnoStepChecks["requested_driver_tag"] = nnoReportStatusNotRun
+				nnoStepChecks["requested_driver_policy"] = nnoReportStatusNotRun
+				nnoStepChecks["requested_driver_running"] = nnoReportStatusNotRun
+			}
 
 			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(),
 				inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
@@ -548,300 +705,220 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			}
 
-			By("Delete /opt/mofed-container/inventory RPMs directory on worker nodes")
-			// Delete the "/opt/mofed-container/inventory" dir on each worker node
-			// func DeleteMofedRpmDir(clientset *clients.Settings, podName, namespace, nodeName string) (string, error)
-			rdmaWorkerNodes := []string{rdmaClientHostname, rdmaServerHostname}
-
-			for i, workerNode := range rdmaWorkerNodes {
-				glog.V(networkparams.LogLevel).Infof("Deleting MOFED RPMS dir on worker node '%d' named '%s'",
-					i, workerNode)
-				debugPodName := fmt.Sprintf("delete-rpm-pod-%d", i) // ensure unique name
-				deleteMofedRPMDirOutput, err := rdmatest.DeleteMofedRpmDir(inittools.APIClient, debugPodName,
-					"default", clusterArchitecture, workerNode)
-				Expect(err).ToNot(HaveOccurred(), "Error deleting MOFED RPMs dir on worker node"+
-					" '%s':   %v", workerNode, err)
-				glog.V(networkparams.LogLevel).Infof("Output from deleting MOFED RPMS dir on worker node '%s'"+
-					" : \n%s", workerNode, deleteMofedRPMDirOutput)
-			}
-
 			By("Check if Network Operator Deployment is from Bundle")
 			if deployFromBundle {
-				glog.V(networkparams.LogLevel).Infof("Deploying Network operator from bundle")
-				// This returns the Deploy interface object initialized with the API client
-				deployBundle = deploy.NewDeploy(inittools.APIClient)
-				deployBundleConfig.BundleImage = networkOperatorBundleImage
 				glog.V(networkparams.LogLevel).Infof("Deploying Network operator from bundle image '%s'",
-					deployBundleConfig.BundleImage)
-
-			} else {
-				glog.V(networkparams.LogLevel).Infof("Deploying Network Operator from catalogsource")
-
-				By("Check if 'nvidia-network-operator' packagemanifest exists in certified-operators catalog")
-				glog.V(networkparams.LogLevel).Infof("Using NNO catalogsource '%s'", CatalogSource)
-
-				nnoPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(inittools.APIClient,
-					nnoPackage, nnoCatalogSourceNamespace, nnoCatalogSourceDefault)
-
-				if err != nil {
-					glog.V(networkparams.LogLevel).Infof("Error trying to pull NNO packagemanifest"+
-						" '%s' from default catalog '%s': '%v'", nnoPackage, nnoCatalogSourceDefault, err.Error())
-				}
-
-				if nnoPkgManifestBuilderByCatalog == nil {
-					glog.V(networkparams.LogLevel).Infof("The NNO packagemanifest '%s' was not "+
-						"found in the default '%s' catalog", nnoPackage, nnoCatalogSourceDefault)
-
-					if createNNOCustomCatalogsource {
-						glog.V(networkparams.LogLevel).Infof("Creating custom catalogsource '%s' for Network "+
-							"Operator, with index image '%s'", CustomCatalogSource, CustomCatalogsourceIndexImage)
-
-						glog.V(networkparams.LogLevel).Infof("Deploying a custom NNO catalogsource '%s' with '%s' "+
-							"index image", CustomCatalogSource, CustomCatalogsourceIndexImage)
-
-						nnoCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
-							CustomCatalogSource, nnoCatalogSourceNamespace, CustomCatalogsourceIndexImage,
-							nnoCustomCatalogSourceDisplayName, nnoCustomCatalogSourcePublisherName)
-
-						Expect(nnoCustomCatalogSourceBuilder).NotTo(BeNil(), "Failed to Initialize "+
-							"CatalogSourceBuilder for custom NNO catalogsource '%s'", CustomCatalogSource)
-
-						createdNNOCustomCatalogSourceBuilder, err := nnoCustomCatalogSourceBuilder.Create()
-						glog.V(networkparams.LogLevel).Infof("Creating custom NNO Catalogsource builder object "+
-							"'%s'", createdNNOCustomCatalogSourceBuilder.Definition.Name)
-						Expect(err).ToNot(HaveOccurred(), "error creating custom NNO catalogsource "+
-							"builder Object name %s:  %v", CustomCatalogSource, err)
-
-						By("Sleep for 60 seconds to allow the NNO custom catalogsource to be created")
-						time.Sleep(60 * time.Second)
-
-						glog.V(networkparams.LogLevel).Infof("Wait up to 4 mins for custom NNO catalogsource " +
-							"to be ready")
-
-						Expect(createdNNOCustomCatalogSourceBuilder.IsReady(4 * time.Minute)).NotTo(BeFalse())
-
-						CatalogSource = createdNNOCustomCatalogSourceBuilder.Definition.Name
-
-						glog.V(networkparams.LogLevel).Infof("Custom NNO catalogsource '%s' is now ready",
-							createdNNOCustomCatalogSourceBuilder.Definition.Name)
-
-						nnoPkgManifestBuilderByCustomCatalog, err := olm.PullPackageManifestByCatalog(inittools.APIClient,
-							nnoPackage, nnoCatalogSourceNamespace, CustomCatalogSource)
-
-						Expect(err).ToNot(HaveOccurred(), "error getting NNO packagemanifest '%s' "+
-							"from custom catalog '%s':  %v", nnoPackage, CustomCatalogSource, err)
-
-						By("Get the Network Operator Default Channel from Packagemanifest")
-						DefaultSubscriptionChannel = nnoPkgManifestBuilderByCustomCatalog.Object.Status.DefaultChannel
-						glog.V(networkparams.LogLevel).Infof("NNO channel '%s' retrieved from packagemanifest "+
-							"of custom catalogsource '%s'", DefaultSubscriptionChannel, CustomCatalogSource)
-
-					} else {
-						Skip("nvidia-network-operator packagemanifest not found in default 'certified-operators'" +
-							"catalogsource, and flag to deploy custom NNO catalogsource is false")
-					}
-
-				} else {
-					glog.V(networkparams.LogLevel).Infof("NNO packagemanifest '%s' was found in the default"+
-						" catalog '%s'", nnoPkgManifestBuilderByCatalog.Object.Name, nnoCatalogSourceDefault)
-
-					CatalogSource = nnoCatalogSourceDefault
-
-					By("Get the Network Operator Default Channel from Packagemanifest")
-					DefaultSubscriptionChannel = nnoPkgManifestBuilderByCatalog.Object.Status.DefaultChannel
-					glog.V(networkparams.LogLevel).Infof("NNO channel '%s' was retrieved from NNO "+
-						"packagemanifest", DefaultSubscriptionChannel)
-				}
-
-			}
-
-			By("Check if NVIDIA Network Operator namespace exists, otherwise created it and label it")
-			nsBuilder := namespace.NewBuilder(inittools.APIClient, nnoNamespace)
-			if nsBuilder.Exists() {
-				glog.V(networkparams.LogLevel).Infof("The namespace '%s' already exists",
-					nsBuilder.Object.Name)
-			} else {
-				glog.V(networkparams.LogLevel).Infof("Creating the namespace:  %v", nnoNamespace)
-				createdNsBuilder, err := nsBuilder.Create()
-				Expect(err).ToNot(HaveOccurred(), "error creating namespace '%s' :  %v ",
-					nsBuilder.Definition.Name, err)
-
-				glog.V(networkparams.LogLevel).Infof("Successfully created namespace '%s'",
-					createdNsBuilder.Object.Name)
-
-				glog.V(networkparams.LogLevel).Infof("Labeling the newly created namespace '%s'",
-					nsBuilder.Object.Name)
-
-				labeledNsBuilder := createdNsBuilder.WithMultipleLabels(map[string]string{
-					"openshift.io/cluster-monitoring":    "true",
-					"pod-security.kubernetes.io/enforce": "privileged",
-				})
-
-				newLabeledNsBuilder, err := labeledNsBuilder.Update()
-				Expect(err).ToNot(HaveOccurred(), "error labeling namespace %v :  %v ",
-					newLabeledNsBuilder.Definition.Name, err)
-
-				glog.V(networkparams.LogLevel).Infof("The nvidia-network-operator labeled namespace has "+
-					"labels:  %v", newLabeledNsBuilder.Object.Labels)
-			}
-
-			defer func() {
-				if cleanupAfterTest {
-					err := nsBuilder.Delete()
-					Expect(err).ToNot(HaveOccurred())
-				}
-			}()
-
-			// NNO Namespace should be created at this point
-			if deployFromBundle {
-				glog.V(networkparams.LogLevel).Infof("Initializing the kube API Client before deploying bundle")
+					networkOperatorBundleImage)
 				deployBundle = deploy.NewDeploy(inittools.APIClient)
-
 				deployBundleConfig.BundleImage = networkOperatorBundleImage
-
-				glog.V(networkparams.LogLevel).Infof("Deploy the Network Operator bundle image '%s'",
-					deployBundleConfig.BundleImage)
-
-				err := deployBundle.DeployBundle(networkparams.LogLevel, &deployBundleConfig, nnoNamespace,
-					5*time.Minute)
-				Expect(err).ToNot(HaveOccurred(), "error from deploy.DeployBundle():  '%v' ", err)
-
-				glog.V(networkparams.LogLevel).Infof("Network Operator bundle image '%s' deployed successfully "+
-					"in namespace '%s", deployBundleConfig.BundleImage, nnoNamespace)
-
+				var err error
+				bundleCSV, err = readBundleCSV(networkOperatorBundleImage)
+				Expect(err).ToNot(HaveOccurred(), "cannot read bundle NNO version before deployment")
+				requestedNNOVersion = bundleCSV.Spec.Version.String()
 			} else {
-				By("Create OperatorGroup in NVIDIA Network Operator Namespace")
-				ogBuilder := olm.NewOperatorGroupBuilder(inittools.APIClient, nnoOperatorGroupName, nnoNamespace)
-
-				if ogBuilder.Exists() {
-					glog.V(networkparams.LogLevel).Infof("The ogBuilder that exists has name:  %v",
-						ogBuilder.Object.Name)
-				} else {
-					glog.V(networkparams.LogLevel).Infof("Create a new operatorgroup with name:  %v",
-						ogBuilder.Object.Name)
-
-					ogBuilderCreated, err := ogBuilder.Create()
-					Expect(err).ToNot(HaveOccurred(), "error creating operatorgroup %v :  %v ",
-						ogBuilderCreated.Definition.Name, err)
+				By("Read the NVIDIA Network Operator package from the selected catalog")
+				glog.V(networkparams.LogLevel).Infof("Using NNO catalogsource '%s'", CatalogSource)
+				manifest, err := olm.PullPackageManifestByCatalog(inittools.APIClient,
+					nnoPackage, nnoCatalogSourceNamespace, CatalogSource)
+				if nvidiaNetworkConfig.CatalogSource != "" ||
+					(err != nil && !errors.Is(err, olm.ErrPackageManifestNotFound)) {
+					Expect(err).ToNot(HaveOccurred(), "cannot read NNO package from catalog %s", CatalogSource)
 				}
-
-				defer func() {
-					if cleanupAfterTest {
-						err := ogBuilder.Delete()
-						Expect(err).ToNot(HaveOccurred())
+				if manifest == nil {
+					if !createNNOCustomCatalogsource {
+						Skip(fmt.Sprintf("NNO package not found in catalog %s and no fallback index is configured: %v",
+							CatalogSource, err))
 					}
-				}()
-
-				By("Create Subscription in NVIDIA Network Operator Namespace")
-				subBuilder := olm.NewSubscriptionBuilder(inittools.APIClient, nnoSubscriptionName,
-					nnoSubscriptionNamespace, CatalogSource, nnoCatalogSourceNamespace, nnoPackage)
-
-				if SubscriptionChannel != UndefinedValue {
-					glog.V(networkparams.LogLevel).Infof("Setting the NNO subscription channel to: '%s'",
-						SubscriptionChannel)
-					subBuilder.WithChannel(SubscriptionChannel)
-				} else {
-					glog.V(networkparams.LogLevel).Infof("Setting the NNO subscription channel to "+
-						"default channel: '%s'", DefaultSubscriptionChannel)
-					subBuilder.WithChannel(DefaultSubscriptionChannel)
+					By("Create the fallback NVIDIA Network Operator catalogsource")
+					nnoCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
+						CustomCatalogSource, nnoCatalogSourceNamespace, CustomCatalogsourceIndexImage,
+						nnoCustomCatalogSourceDisplayName, nnoCustomCatalogSourcePublisherName)
+					Expect(nnoCustomCatalogSourceBuilder).NotTo(BeNil(), "cannot initialize fallback NNO catalogsource")
+					createdCatalog, createErr := nnoCustomCatalogSourceBuilder.Create()
+					Expect(createErr).ToNot(HaveOccurred(), "cannot create fallback NNO catalogsource")
+					time.Sleep(60 * time.Second)
+					Expect(createdCatalog.IsReady(4*time.Minute)).To(BeTrue(), "fallback NNO catalogsource is not ready")
+					CatalogSource = createdCatalog.Definition.Name
+					manifest, err = olm.PullPackageManifestByCatalog(inittools.APIClient,
+						nnoPackage, nnoCatalogSourceNamespace, CatalogSource)
 				}
-
-				subBuilder.WithInstallPlanApproval(InstallPlanApproval)
-
-				glog.V(networkparams.LogLevel).Infof("Creating the subscription, i.e Deploy the Network operator")
-				createdSub, err := subBuilder.Create()
-
-				Expect(err).ToNot(HaveOccurred(), "error creating subscription %v :  %v ",
-					createdSub.Definition.Name, err)
-
-				glog.V(networkparams.LogLevel).Infof("Newly created subscription: %s was successfully created",
-					createdSub.Object.Name)
-
-				if createdSub.Exists() {
-					glog.V(networkparams.LogLevel).Infof("The newly created NNO subscription '%s' in "+
-						"namespace '%v' has current CSV  '%v'", createdSub.Object.Name, createdSub.Object.Namespace,
-						createdSub.Object.Status.CurrentCSV)
+				Expect(err).ToNot(HaveOccurred(), "cannot read NNO catalog before driver discovery")
+				Expect(manifest).NotTo(BeNil())
+				if SubscriptionChannel == UndefinedValue {
+					SubscriptionChannel = manifest.Object.Status.DefaultChannel
 				}
-
-				defer func() {
-					if cleanupAfterTest {
-						err := createdSub.Delete()
-						Expect(err).ToNot(HaveOccurred())
+				for _, channel := range manifest.Object.Status.Channels {
+					if channel.Name == SubscriptionChannel {
+						requestedNNOVersion = channel.CurrentCSVDesc.Version.String()
 					}
-				}()
-
+				}
+				Expect(requestedNNOVersion).ToNot(BeEmpty(), "requested NNO channel is absent from catalog")
+			}
+			if discoverPrecompiled {
+				selectedPrecompiledOFED = resolveRequestedPrecompiledDriver(requestedNNOVersion)
+			} else if nvidiaNetworkConfig.UsePrecompiledOFED && ofedDriverVersion != UndefinedValue {
+				Expect(nvidianetwork.VerifyOFEDReleaseFamily(requestedNNOVersion, ofedDriverVersion)).To(Succeed())
+			}
+			if nvidiaNetworkConfig.ReuseNNO {
+				csv, err := nnoCSV(true)
+				Expect(err).ToNot(HaveOccurred(), "cannot inspect NNO for reuse")
+				Expect(csv).NotTo(BeNil(), "NNO is missing; reuse requires the earlier successful deployment")
 			}
 
-			By("Sleep for 2 minutes to allow the Network Operator deployment to be created")
-			glog.V(networkparams.LogLevel).Infof("Sleep for 2 minutes to allow the Network Operator deployment" +
-				" to be created")
-			time.Sleep(2 * time.Minute)
+			subscriptionCreated := false
+			bundleCSVCreated := false
+			if !nvidiaNetworkConfig.ReuseNNO {
+				By("Check if NVIDIA Network Operator namespace exists, otherwise created it and label it")
+				nsBuilder := namespace.NewBuilder(inittools.APIClient, nnoNamespace)
+				_, namespaceErr := inittools.APIClient.Namespaces().Get(context.Background(), nnoNamespace, metav1.GetOptions{})
+				namespaceCreated := k8serrors.IsNotFound(namespaceErr)
+				if !namespaceCreated {
+					Expect(namespaceErr).ToNot(HaveOccurred(), "cannot inspect NNO namespace")
+				} else {
+					glog.V(networkparams.LogLevel).Infof("Creating the namespace:  %v", nnoNamespace)
+					createdNsBuilder, err := nsBuilder.Create()
+					Expect(err).ToNot(HaveOccurred(), "error creating namespace '%s' :  %v ",
+						nsBuilder.Definition.Name, err)
 
-			By("Wait for up to 4 minutes for Network Operator deployment to be created")
-			nnoDeploymentCreated := wait.DeploymentCreated(inittools.APIClient, nnoDeployment, nnoNamespace,
-				30*time.Second, 4*time.Minute)
-			Expect(nnoDeploymentCreated).ToNot(BeFalse(), "timed out waiting to deploy "+
-				"Network operator")
+					glog.V(networkparams.LogLevel).Infof("Successfully created namespace '%s'",
+						createdNsBuilder.Object.Name)
 
-			By("Check if the Network operator deployment is ready")
-			nnoOperatorDeployment, err := deployment.Pull(inittools.APIClient, nnoDeployment, nnoNamespace)
+					glog.V(networkparams.LogLevel).Infof("Labeling the newly created namespace '%s'",
+						nsBuilder.Object.Name)
 
-			Expect(err).ToNot(HaveOccurred(), "Error trying to pull Network operator "+
-				"deployment is: %v", err)
+					labeledNsBuilder := createdNsBuilder.WithMultipleLabels(map[string]string{
+						"openshift.io/cluster-monitoring":    "true",
+						"pod-security.kubernetes.io/enforce": "privileged",
+					})
 
-			glog.V(networkparams.LogLevel).Infof("Pulled Network operator deployment is:  %v ",
-				nnoOperatorDeployment.Definition.Name)
+					newLabeledNsBuilder, err := labeledNsBuilder.Update()
+					Expect(err).ToNot(HaveOccurred(), "error labeling namespace %v :  %v ",
+						newLabeledNsBuilder.Definition.Name, err)
 
-			if nnoOperatorDeployment.IsReady(4 * time.Minute) {
-				glog.V(networkparams.LogLevel).Infof("Pulled Network operator deployment '%s' is Ready",
+					glog.V(networkparams.LogLevel).Infof("The nvidia-network-operator labeled namespace has "+
+						"labels:  %v", newLabeledNsBuilder.Object.Labels)
+				}
+
+				defer func() {
+					if cleanupAfterTest && namespaceCreated {
+						err := nsBuilder.Delete()
+						Expect(err).ToNot(HaveOccurred())
+					}
+				}()
+
+				// NNO Namespace should be created at this point
+				if deployFromBundle {
+					glog.V(networkparams.LogLevel).Infof("Initializing the kube API Client before deploying bundle")
+					deployBundle = deploy.NewDeploy(inittools.APIClient)
+
+					deployBundleConfig.BundleImage = networkOperatorBundleImage
+
+					glog.V(networkparams.LogLevel).Infof("Deploy the Network Operator bundle image '%s'",
+						deployBundleConfig.BundleImage)
+
+					_, existingErr := inittools.APIClient.ClusterServiceVersions(nnoNamespace).Get(context.Background(), bundleCSV.Name, metav1.GetOptions{})
+					bundleCSVCreated = k8serrors.IsNotFound(existingErr)
+					if !bundleCSVCreated {
+						Expect(existingErr).ToNot(HaveOccurred())
+					}
+					err := deployBundle.DeployBundle(networkparams.LogLevel, &deployBundleConfig, nnoNamespace,
+						5*time.Minute)
+					Expect(err).ToNot(HaveOccurred(), "error from deploy.DeployBundle():  '%v' ", err)
+
+					glog.V(networkparams.LogLevel).Infof("Network Operator bundle image '%s' deployed successfully "+
+						"in namespace '%s", deployBundleConfig.BundleImage, nnoNamespace)
+
+				} else {
+					By("Create OperatorGroup in NVIDIA Network Operator Namespace")
+					groups, err := inittools.APIClient.OperatorGroups(nnoNamespace).List(context.Background(), metav1.ListOptions{})
+					Expect(err).ToNot(HaveOccurred(), "cannot inspect NNO OperatorGroups")
+					Expect(len(groups.Items)).To(BeNumerically("<=", 1), "multiple NNO OperatorGroups exist")
+					if len(groups.Items) == 0 {
+						ogBuilder := olm.NewOperatorGroupBuilder(inittools.APIClient, nnoOperatorGroupName, nnoNamespace)
+						_, err := ogBuilder.Create()
+						Expect(err).ToNot(HaveOccurred(), "cannot create NNO OperatorGroup")
+						defer func() {
+							if cleanupAfterTest {
+								Expect(ogBuilder.Delete()).To(Succeed())
+							}
+						}()
+					}
+
+					By("Create Subscription in NVIDIA Network Operator Namespace")
+					subBuilder := olm.NewSubscriptionBuilder(inittools.APIClient, nnoSubscriptionName,
+						nnoSubscriptionNamespace, CatalogSource, nnoCatalogSourceNamespace, nnoPackage)
+
+					subBuilder.WithChannel(SubscriptionChannel)
+
+					subBuilder.WithInstallPlanApproval(InstallPlanApproval)
+
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					createdSub, created, err := nvidianetwork.EnsureNNOSubscription(ctx,
+						inittools.APIClient.OperatorsV1alpha1Interface, subBuilder.Definition, SubscriptionChannel != UndefinedValue)
+					cancel()
+					subscriptionCreated = created
+					Expect(err).ToNot(HaveOccurred(), "cannot create or reconcile NNO subscription")
+					Expect(createdSub).ToNot(BeNil())
+					glog.V(networkparams.LogLevel).Infof("Using NNO subscription %s on channel %s", createdSub.Name, createdSub.Spec.Channel)
+					defer func() {
+						if cleanupAfterTest && subscriptionCreated {
+							err := inittools.APIClient.Subscriptions(createdSub.Namespace).Delete(context.Background(), createdSub.Name, metav1.DeleteOptions{})
+							Expect(err).ToNot(HaveOccurred())
+						}
+					}()
+
+				}
+
+				By("Sleep for 2 minutes to allow the Network Operator deployment to be created")
+				glog.V(networkparams.LogLevel).Infof("Sleep for 2 minutes to allow the Network Operator deployment" +
+					" to be created")
+				time.Sleep(2 * time.Minute)
+
+				By("Wait for up to 4 minutes for Network Operator deployment to be created")
+				nnoDeploymentCreated := wait.DeploymentCreated(inittools.APIClient, nnoDeployment, nnoNamespace,
+					30*time.Second, 4*time.Minute)
+				Expect(nnoDeploymentCreated).ToNot(BeFalse(), "timed out waiting to deploy "+
+					"Network operator")
+
+				By("Check if the Network operator deployment is ready")
+				nnoOperatorDeployment, err := deployment.Pull(inittools.APIClient, nnoDeployment, nnoNamespace)
+
+				Expect(err).ToNot(HaveOccurred(), "Error trying to pull Network operator "+
+					"deployment is: %v", err)
+
+				glog.V(networkparams.LogLevel).Infof("Pulled Network operator deployment is:  %v ",
 					nnoOperatorDeployment.Definition.Name)
+
+				if nnoOperatorDeployment.IsReady(4 * time.Minute) {
+					glog.V(networkparams.LogLevel).Infof("Pulled Network operator deployment '%s' is Ready",
+						nnoOperatorDeployment.Definition.Name)
+				}
+
 			}
 
 			By("Get the CSV deployed in NVIDIA Network Operator namespace")
-			csvBuilderList, err := olm.ListClusterServiceVersion(inittools.APIClient, nnoNamespace)
-
-			Expect(err).ToNot(HaveOccurred(), "Error getting list of CSVs in Network operator "+
-				"namespace: '%v'", err)
-
-			// Need to handle case where there are more than one CSV in nvidia-network-operator namespace,
-			// such as in RHOAI environment
-			nnoCSVName := ""
-			var nnoCSVBuilder *olm.ClusterServiceVersionBuilder = nil
-
-			for _, csvBuilder := range csvBuilderList {
-				if strings.HasPrefix(csvBuilder.Object.Name, "nvidia-network-operator") {
-					// Found the matching CSV
-					nnoCSVName = csvBuilder.Object.Name
-					nnoCSVBuilder = csvBuilder
-					glog.V(networkparams.LogLevel).Infof("Found nvidia-network-operator CSV '%s' in namespace '%s'",
-						nnoCSVName, nnoNamespace)
-					break
+			var installedCSV *v1alpha1.ClusterServiceVersion
+			Eventually(func() error {
+				csv, err := nnoCSV(true)
+				if err != nil {
+					return err
 				}
-			}
-
-			Expect(nnoCSVName).To(Not(BeEmpty()), "nvidia-network-operator CSV not found in the list of CSVs in namespace '%s'", nnoNamespace)
-
-			// 11-04-2025
-			/*
-				oc get csv -n nvidia-network-operator
-				NAME                                      DISPLAY                            VERSION          REPLACES                              PHASE
-				authorino-operator.v0.16.0                Authorino Operator                 0.16.0           authorino-operator.v0.15.1            Succeeded
-				cert-manager.v1.16.5                      cert-manager                       1.16.5           cert-manager.v1.16.1                  Succeeded
-				devworkspace-operator.v0.37.0             DevWorkspace Operator              0.37.0           devworkspace-operator.v0.36.0         Succeeded
-				nvidia-network-operator.v25.10.0-beta.2   NVIDIA Network Operator            25.10.0-beta.2                                         Succeeded
-				rhods-operator.2.25.0                     Red Hat OpenShift AI               2.25.0           rhods-operator.2.22.2                 Succeeded
-				serverless-operator.v1.36.1               Red Hat OpenShift Serverless       1.36.1           serverless-operator.v1.36.0           Succeeded
-				servicemeshoperator.v2.6.11               Red Hat OpenShift Service Mesh 2   2.6.11-0         servicemeshoperator.v2.6.10           Succeeded
-				web-terminal.v1.13.0                      Web Terminal                       1.13.0           web-terminal.v1.12.1-0.1745393748.p   Succeeded
-
-			*/
-
-			nnoCurrentCSV := nnoCSVBuilder.Definition.Name
+				if csv == nil {
+					return fmt.Errorf("NNO is not installed")
+				}
+				if err := verifyNNOFamily(requestedNNOVersion, csv.Spec.Version.String()); err != nil {
+					return err
+				}
+				installedCSV = csv
+				return nil
+			}, 5*time.Minute, 10*time.Second).Should(Succeed(), "requested NNO family is not ready")
+			nnoCurrentCSV := installedCSV.Name
 
 			glog.V(networkparams.LogLevel).Infof("Deployed ClusterServiceVersion is: '%s'", nnoCurrentCSV)
 
-			nnoCurrentCSVVersion := nnoCSVBuilder.Definition.Spec.Version.String()
+			nnoCurrentCSVVersion := installedCSV.Spec.Version.String()
 			csvVersionString := nnoCurrentCSVVersion
+			currentNNOCSVVersion = csvVersionString
 
 			glog.V(networkparams.LogLevel).Infof("ClusterServiceVersion version to be written in the operator "+
 				"version file is: '%s'", csvVersionString)
@@ -853,7 +930,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			By("Wait for deployed ClusterServiceVersion to be in Succeeded phase")
 			glog.V(networkparams.LogLevel).Infof("Waiting for ClusterServiceVersion '%s' to be in Succeeded phase",
 				nnoCurrentCSV)
-			err = wait.CSVSucceeded(inittools.APIClient, nnoCurrentCSV, nnoNamespace, 60*time.Second,
+			err := wait.CSVSucceeded(inittools.APIClient, nnoCurrentCSV, nnoNamespace, 60*time.Second,
 				5*time.Minute)
 			if err != nil {
 				glog.V(networkparams.LogLevel).Infof("error waiting for ClusterServiceVersion '%s' to be "+
@@ -875,9 +952,10 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			succeeded := v1alpha1.ClusterServiceVersionPhase("Succeeded")
 			Expect(clusterCSV.Definition.Status.Phase).To(Equal(succeeded), "CSV Phase is not "+
 				"succeeded")
+			nnoStepChecks["nno_deployment"] = nnoReportStatusPassed
 
 			defer func() {
-				if cleanupAfterTest {
+				if cleanupAfterTest && (subscriptionCreated || bundleCSVCreated) {
 					err := clusterCSV.Delete()
 					Expect(err).ToNot(HaveOccurred())
 				}
@@ -903,10 +981,44 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					"repository with value from env variables '%s'", ofedDriverRepository)
 				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Repository = ofedDriverRepository
 			}
+			if ofedDriverImage != UndefinedValue {
+				glog.V(networkparams.LogLevel).Infof("Updating NicClusterPolicyBuilder object driver "+
+					"image with selected precompiled image '%s'", ofedDriverImage)
+				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Image = ofedDriverImage
+			}
 			if ofedDriverVersion != UndefinedValue {
 				glog.V(networkparams.LogLevel).Infof("Updating NicClusterPolicyBuilder object driver "+
 					"version with value from env variables '%s'", ofedDriverVersion)
 				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Version = ofedDriverVersion
+			}
+			if nvidiaNetworkConfig.UsePrecompiledOFED && ofedDriverImage != UndefinedValue {
+				glog.V(networkparams.LogLevel).Infof(
+					"Setting NicClusterPolicy ofedDriver.forcePrecompiled=true and imagePullSecrets=[%s]",
+					nvidianetwork.StagingPullSecretName)
+				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.ForcePrecompiled = true
+				err := nvidianetwork.EnsureClusterPullSecret(
+					context.Background(), inittools.APIClient, nnoNamespace)
+				Expect(err).ToNot(HaveOccurred(),
+					"error copying scoped staging pull-secret into %s: %v", nnoNamespace, err)
+				nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.ImagePullSecrets =
+					[]string{nvidianetwork.StagingPullSecretName}
+				if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
+					nnoStepChecks["requested_driver_policy"] = nnoReportStatusRunning
+					if ofedDriverVersion == selectedPrecompiledOFED.Version {
+						nnoStepChecks["requested_driver_tag"] = nnoReportStatusRunning
+						By("Confirm the exact requested tag is visible with cluster staging credentials")
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+						err = nvidianetwork.CheckPrecompiledOFEDTag(ctx,
+							nvidianetwork.NewStagingCatalogClient(inittools.APIClient), selectedPrecompiledOFED)
+						cancel()
+						if err != nil {
+							nnoStepChecks["requested_driver_tag"] = nnoReportStatusFailed
+							Expect(err).ToNot(HaveOccurred(), "requested staging image preflight failed")
+							return
+						}
+					}
+					nnoStepChecks["requested_driver_tag"] = nnoReportStatusPassed
+				}
 			}
 
 			By("Add extra env variables to the ofedDriver in NicClusterPolicy only for amd64 clusters")
@@ -923,6 +1035,13 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				"RESTORE_DRIVER_ON_POD_TERMINATION": "true",
 				"CREATE_IFNAMES_UDEV":               "true",
 				"ENTRYPOINT_DEBUG":                  "true",
+			}
+
+			if strings.HasPrefix(nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Version, "doca3.4.1-") {
+				// Debug output contaminates the captured RHEL version in DOCA 3.4.1's Bash DTK setup.
+				// https://github.com/Mellanox/doca-driver-build/blob/7fa75defaf4487f80a0252a781b201093298cdaf/entrypoint.sh#L370-L402
+				newEnvVars["ENTRYPOINT_DEBUG"] = "false"
+				glog.V(networkparams.LogLevel).Info("Disabling ENTRYPOINT_DEBUG for DOCA 3.4.1 DTK builds")
 			}
 
 			for key, value := range newEnvVars {
@@ -1036,6 +1155,37 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				nicClusterPolicyBuilder.Definition.Spec.RdmaSharedDevicePlugin.Config = &newRDMASharedDevicePluginConfig
 			}
 
+			if nvidiaNetworkConfig.UsePrecompiledOFED && ofedDriverImage != UndefinedValue {
+				By("Delete RDMA test pods left over from previous runs")
+				deleteRdmaTestPods(context.Background(), rdmaWorkloadNamespace)
+				By("Replace existing NicClusterPolicy if present")
+				deleteNicClusterPolicyIfExists(context.Background(), nicClusterPolicyBuilder.Definition.Name,
+					nnoNamespace, 5*time.Minute)
+			}
+
+			_, policyErr := nicClusterPolicyBuilder.Get()
+			policyCreated := k8serrors.IsNotFound(policyErr)
+			if !policyCreated {
+				Expect(policyErr).ToNot(HaveOccurred(), "cannot inspect existing NicClusterPolicy")
+			}
+			if policyCreated {
+				By("Delete /opt/mofed-container/inventory RPMs directory on worker nodes")
+				// Delete the "/opt/mofed-container/inventory" dir on each worker node
+				rdmaWorkerNodes := []string{rdmaClientHostname, rdmaServerHostname}
+
+				for i, workerNode := range rdmaWorkerNodes {
+					glog.V(networkparams.LogLevel).Infof("Deleting MOFED RPMS dir on worker node '%d' named '%s'",
+						i, workerNode)
+					debugPodName := fmt.Sprintf("delete-rpm-pod-%d", i) // ensure unique name
+					deleteMofedRPMDirOutput, err := rdmatest.DeleteMofedRpmDir(inittools.APIClient, debugPodName,
+						"default", clusterArchitecture, workerNode)
+					Expect(err).ToNot(HaveOccurred(), "Error deleting MOFED RPMs dir on worker node"+
+						" '%s':   %v", workerNode, err)
+					glog.V(networkparams.LogLevel).Infof("Output from deleting MOFED RPMS dir on worker node '%s'"+
+						" : \n%s", workerNode, deleteMofedRPMDirOutput)
+				}
+			}
+
 			By("Deploy NicClusterPolicy")
 			createdNicClusterPolicyBuilder, err := nicClusterPolicyBuilder.Create()
 			Expect(err).ToNot(HaveOccurred(), "Error Creating NicClusterPolicy from csv "+
@@ -1044,7 +1194,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				createdNicClusterPolicyBuilder.Definition.Name)
 
 			defer func() {
-				if cleanupAfterTest {
+				if cleanupAfterTest && policyCreated {
 					_, err := createdNicClusterPolicyBuilder.Delete()
 					Expect(err).ToNot(HaveOccurred())
 				}
@@ -1068,6 +1218,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					err)
 			}
 
+			nnoStepChecks["nic_cluster_policy_ready"] = nnoReportStatusRunning
 			By("Wait up to 24 minutes for NicClusterPolicy to be ready")
 			glog.V(networkparams.LogLevel).Infof("Waiting for NicClusterPolicy to be ready")
 			err = wait.NicClusterPolicyReady(inittools.APIClient, nnoNicClusterPolicyName, 60*time.Second,
@@ -1076,12 +1227,28 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(networkparams.LogLevel).Infof("error waiting for NicClusterPolicy to be Ready:  %v ", err)
 			Expect(err).ToNot(HaveOccurred(), "error waiting for NicClusterPolicy to be Ready: "+
 				" %v ", err)
+			nnoStepChecks["nic_cluster_policy_ready"] = nnoReportStatusPassed
 
 			By("Pull the ready NicClusterPolicy from cluster, with updated fields")
 			pulledReadyNicClusterPolicy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient,
 				nnoNicClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error pulling NicClusterPolicy %s from cluster: "+
 				" %v ", nnoNicClusterPolicyName, err)
+			readyOFED := pulledReadyNicClusterPolicy.Definition.Spec.OFEDDriver
+			nnoStepOFEDVersion = readyOFED.Version
+			nnoStepOFEDRepo = readyOFED.Repository
+			nnoStepOFEDImage = readyOFED.Image
+			nnoStepOFEDImageID = observedOFEDImageID(readyOFED.Image, precompiledSelectionPullSpec)
+			if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
+				By("Verify the requested precompiled driver is configured and running")
+				err = verifyExplicitPrecompiledOFEDDriver(selectedPrecompiledOFED)
+				if err != nil {
+					nnoStepChecks["requested_driver_policy"] = nnoReportStatusFailed
+					nnoStepChecks["requested_driver_running"] = nnoReportStatusFailed
+					Expect(err).ToNot(HaveOccurred(), "requested DOCA/OFED driver verification failed")
+					return
+				}
+			}
 
 			ncpReadyJSON, err := json.MarshalIndent(pulledReadyNicClusterPolicy, "", " ")
 
@@ -1272,6 +1439,20 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		It("Run RDMA connectivity test with ib_write_bw", Label("rdma-shared-dev"), func() {
+			nnoStepChecks["rdma_shared_device"] = nnoReportStatusRunning
+			if nvidiaNetworkConfig.OfedDriverPullSpec != "" {
+				nnoStepChecks["precompiled_selection"] = nnoReportStatusRunning
+				By("Verify the requested driver remained active after GPU Operator installation")
+				selected, err := selectPrecompiledOFEDDriver(nvidiaNetworkConfig.OfedDriverPullSpec, currentNNOCSVVersion)
+				Expect(err).ToNot(HaveOccurred(), "requested DOCA/OFED image no longer matches this cluster")
+				Expect(selected).ToNot(BeNil(), "requested DOCA/OFED image was not resolved")
+				err = verifyExplicitPrecompiledOFEDDriver(selected)
+				if err != nil {
+					nnoStepChecks["requested_driver_running"] = nnoReportStatusFailed
+					Expect(err).ToNot(HaveOccurred(), "requested DOCA/OFED driver is not running for GPUDirect")
+					return
+				}
+			}
 
 			var (
 				rdmaServerPodNamePrefix = "rdma-shared-dev-server-ci"
@@ -1388,9 +1569,20 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Validate logs from RDMA ib_write_bw tests from server workload pod")
 			rdmaTestPassFail, err := rdmatest.ValidateRDMAResults(parseLogsMap)
+			for metricName, outputName := range map[string]string{
+				"bandwidth_gbps":    "BW_Avg_Gbps",
+				"message_rate_mpps": "MsgRate_Mpps",
+			} {
+				if value, ok := parseLogsMap[outputName]; ok {
+					if parsed, parseErr := strconv.ParseFloat(value, 64); parseErr == nil {
+						nnoStepMetrics[metricName] = parsed
+					}
+				}
+			}
 
 			Expect(rdmaTestPassFail).ToNot(BeFalse(), "RDMA test workload execution was FAILED, "+
 				"errors encountered: %v", err)
+			nnoStepChecks["rdma_shared_device"] = nnoReportStatusPassed
 			glog.V(networkparams.LogLevel).Infof("RDMA test validation has PASSED.  Successful test !")
 		})
 
@@ -1555,3 +1747,236 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 	})
 })
+
+func nnoCSV(ready bool) (*v1alpha1.ClusterServiceVersion, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if ready && !deployFromBundle {
+		subs, err := inittools.APIClient.Subscriptions(nnoNamespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for _, sub := range subs.Items {
+			if sub.Spec == nil || sub.Spec.Package != nnoPackage {
+				continue
+			}
+			if sub.Name != nnoSubscriptionName {
+				return nil, fmt.Errorf("NNO belongs to subscription %s; refusing to adopt it", sub.Name)
+			}
+			if SubscriptionChannel != UndefinedValue && sub.Spec.Channel != SubscriptionChannel {
+				return nil, fmt.Errorf("NNO subscription is on %s, requested %s", sub.Spec.Channel, SubscriptionChannel)
+			}
+		}
+	}
+	csvs, err := inittools.APIClient.ClusterServiceVersions(nnoNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return nvidianetwork.FindNNOCSV(csvs.Items, ready)
+}
+
+func verifyNNOFamily(requested, installed string) error {
+	expected, err := nvidianetwork.NNOReleaseFamily(requested)
+	if err != nil {
+		return nil
+	} // Preserve legacy/custom unversioned requests.
+	actual, err := nvidianetwork.NNOReleaseFamily(installed)
+	if err != nil {
+		return err
+	}
+	if expected != actual {
+		return fmt.Errorf("installed NNO %s does not match requested %s", installed, requested)
+	}
+	return nil
+}
+
+func readBundleCSV(image string) (*v1alpha1.ClusterServiceVersion, error) {
+	directory, err := os.MkdirTemp("", "nno-bundle-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	secret, err := inittools.APIClient.Secrets("openshift-config").Get(ctx, "pull-secret", metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	auth := filepath.Join(directory, "auth.json")
+	if err := os.WriteFile(auth, secret.Data[corev1.DockerConfigJsonKey], 0600); err != nil {
+		return nil, err
+	}
+	manifests := filepath.Join(directory, "manifests")
+	if err := os.Mkdir(manifests, 0700); err != nil {
+		return nil, err
+	}
+	if output, err := exec.CommandContext(ctx, "oc", "image", "extract", image,
+		"--path=/manifests/:"+manifests, "--only-files", "--registry-config="+auth).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("read bundle manifests: %w: %s", err, output)
+	}
+	entries, err := os.ReadDir(manifests)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(manifests, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var csv v1alpha1.ClusterServiceVersion
+		if err := yaml.Unmarshal(data, &csv); err != nil {
+			return nil, err
+		}
+		if csv.Kind == "ClusterServiceVersion" && strings.HasPrefix(csv.Name, nnoPackage+".") {
+			return &csv, nil
+		}
+	}
+	return nil, fmt.Errorf("bundle has no NVIDIA Network Operator CSV")
+}
+
+// resolveRequestedPrecompiledDriver reuses image matching and publishes the
+// preparation skip result when no compatible image exists for both workers.
+func resolveRequestedPrecompiledDriver(nnoVersion string) *nvidianetwork.OFEDImage {
+	By("Resolve the precompiled driver for the requested NNO family and both RDMA workers")
+	selected, err := selectPrecompiledOFEDDriver(nvidiaNetworkConfig.OfedDriverPullSpec, nnoVersion)
+	Expect(err).ToNot(HaveOccurred(), "precompiled DOCA/OFED image resolution failed")
+	if selected == nil {
+		if nvidiaNetworkConfig.PreparePrecompiledOnly {
+			err := os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), "skip-nno-precompiled"),
+				[]byte(precompiledOFEDSkipReason+"\n"), 0644)
+			Expect(err).NotTo(HaveOccurred(), "cannot publish precompiled skip reason")
+		}
+		precompiledOFEDSkipped = true
+		Skip(precompiledOFEDSkipReason)
+	}
+	By(fmt.Sprintf("Using precompiled DOCA/OFED image %s", selected.PullSpec()))
+	return selected
+}
+
+func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected *nvidianetwork.OFEDImage, selectionErr error) {
+	precompiledSelectionOutcome = "selection_error"
+	precompiledSelectionError = ""
+	nnoStepChecks["precompiled_selection"] = nnoReportStatusRunning
+	defer func() {
+		switch {
+		case selectionErr != nil:
+			precompiledSelectionError = selectionErr.Error()
+			nnoStepChecks["precompiled_selection"] = nnoReportStatusFailed
+		case selected == nil:
+			nnoStepChecks["precompiled_selection"] = nnoReportStatusNotFound
+		default:
+			nnoStepChecks["precompiled_selection"] = nnoReportStatusPassed
+		}
+	}()
+	precompiledSelectionKernel = ""
+	precompiledSelectionArchitecture = ""
+	precompiledSelectionVersion = ""
+	precompiledSelectionPullSpec = ""
+	networkNodeSelector := fmt.Sprintf("%s=,%s=true",
+		inittools.GeneralConfig.WorkerLabel, nvidiaNetworkLabel)
+	workerNodes, err := nodes.List(inittools.APIClient,
+		metav1.ListOptions{LabelSelector: networkNodeSelector})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list Mellanox worker nodes for precompiled OFED selection: %w", err)
+	}
+	if len(workerNodes) == 0 {
+		return nil, fmt.Errorf("no Mellanox worker nodes found for precompiled OFED selection")
+	}
+
+	rdmaWorkers := make([]*corev1.Node, 0, 2)
+	for _, workerName := range []string{rdmaClientHostname, rdmaServerHostname} {
+		var workerNode *corev1.Node
+		for _, worker := range workerNodes {
+			if worker.Object.Name == workerName {
+				workerNode = worker.Object
+				break
+			}
+		}
+		if workerNode == nil {
+			return nil, fmt.Errorf("RDMA worker %s is not a Mellanox worker", workerName)
+		}
+		rdmaWorkers = append(rdmaWorkers, workerNode)
+	}
+	node := rdmaWorkers[0]
+	kernelVersion := node.Status.NodeInfo.KernelVersion
+	architecture := node.Status.NodeInfo.Architecture
+	precompiledSelectionKernel = kernelVersion
+	precompiledSelectionArchitecture = architecture
+	if kernelVersion == "" {
+		return nil, fmt.Errorf("worker node %s has an empty kernel version", node.Name)
+	}
+	if architecture == "" {
+		return nil, fmt.Errorf("worker node %s has an empty architecture", node.Name)
+	}
+
+	ocpVersion, err := inittools.GetOpenShiftVersion()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read OpenShift version for precompiled OFED matching: %w", err)
+	}
+
+	workers := make([]nvidianetwork.OFEDWorker, 0, len(rdmaWorkers))
+	for _, node := range rdmaWorkers {
+		osTag, err := nvidianetwork.NodeOSTag(node.Labels, ocpVersion)
+		if err != nil {
+			return nil, fmt.Errorf("OS tag for worker %s: %w", node.Name, err)
+		}
+		worker := nvidianetwork.OFEDWorker{KernelVersion: node.Status.NodeInfo.KernelVersion,
+			OSTag: osTag, Architecture: node.Status.NodeInfo.Architecture}
+		if nvidiaNetworkConfig.PreparePrecompiledOnly && len(workers) > 0 && worker != workers[0] {
+			return nil, fmt.Errorf("preparation requires identical kernel, OS tag and architecture on both RDMA workers; worker %s differs", node.Name)
+		}
+		workers = append(workers, worker)
+		if requestedPullSpec != "" {
+			selected, err = nvidianetwork.ParseExplicitPrecompiledOFEDPullSpec(requestedPullSpec,
+				worker.KernelVersion, worker.OSTag, worker.Architecture)
+			if err != nil {
+				return nil, fmt.Errorf("requested driver does not match worker %s: %w", node.Name, err)
+			}
+		}
+	}
+	osTag := workers[0].OSTag
+	if requestedPullSpec == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		selected, err = nvidianetwork.SelectPrecompiledOFEDForNNO(ctx,
+			nvidianetwork.NewStagingCatalogClient(inittools.APIClient), workers, nnoVersion)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("precompiled OFED image resolution failed for kernel %s and OS tag %s: %w",
+			kernelVersion, osTag, err)
+	}
+	if selected == nil {
+		precompiledSelectionOutcome = "no_match"
+		precompiledOFEDSkipReason = fmt.Sprintf(
+			"no compatible precompiled DOCA/OFED pair for NNO %s, kernel %s / OS tag %s / %s on both RDMA workers; skipping precompiled run",
+			nnoVersion, kernelVersion, osTag, architecture)
+
+		return nil, nil
+	}
+
+	policyVersion := selected.Version
+	if requestedPullSpec != "" {
+		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
+			return nil, err
+		}
+		policyVersion, _, err = selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	precompiledSelectionOutcome = "selected"
+	precompiledSelectionVersion = selected.Version
+	precompiledSelectionPullSpec = selected.PullSpec()
+	ofedDriverRepository = selected.Repository
+	ofedDriverImage = selected.Image
+	ofedDriverVersion = policyVersion
+	glog.V(networkparams.LogLevel).Infof(
+		"Selected precompiled DOCA/OFED image %s (NicClusterPolicy version=%s)",
+		selected.PullSpec(), ofedDriverVersion)
+
+	return selected, nil
+}

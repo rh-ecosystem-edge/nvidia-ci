@@ -6,6 +6,10 @@ This file provides guidance to AI tools when working with code in this repositor
 
 Golang + Ginkgo automation/CI framework for testing NVIDIA GPU Operator and Network Operator on OpenShift Container Platform (OCP >= 4.12). Tests run against a pre-installed OCP cluster via `KUBECONFIG`.
 
+## AI agent workflow
+
+For planning or delivering NVIDIA feature verification and automation, start with [docs/feature-verification-workflow.md](docs/feature-verification-workflow.md). The `nvidia-verification` skill is the main coordinator; invoke a phase skill directly only when its phase and scope are already clear. This file remains the authority for repository-specific commands, layout, and test mechanics; the workflow links here instead of duplicating them.
+
 ## Common commands
 
 ```bash
@@ -23,6 +27,15 @@ make unit-test
 
 # Unit tests (specific package)
 make unit-test TEST=pkg/nodes
+
+# Python lint
+make python-lint
+
+# Python unit tests
+make python-unit-test
+
+# All Python validation
+make python-validation
 
 # Run integration/e2e tests (requires OCP cluster + env vars)
 make run-tests              # uses scripts/test-runner.sh
@@ -49,6 +62,16 @@ Tests are Ginkgo suites under `tests/`. The test-runner script (`scripts/test-ru
 
 Pass ginkgo CLI parameters via `ARGS`: `make run-tests ARGS="-- --single.mig.profile=1"`
 
+## GPU Operator version-update test selection
+
+The GPU Operator version updater calculates which Prow jobs should run. Version JSON files store the previous state needed to detect changes; they are not inventories that must be preserved, backfilled, or expanded.
+
+Only the latest two GPU Operator channels are eligible for new tests. Historical channels do not trigger tests and are not reintroduced. When catalog checking is enabled, a new GPU Operator version must be available in at least one active OpenShift operator catalog before it is tracked.
+
+Test selection follows the configured OpenShift support matrix. Active OpenShift versions use the latest two GPU Operator channels, while maintenance versions use their configured pinned GPU Operator channels. All verification variants use these same rules; variant-specific behavior comes only from configuration.
+
+When reasoning about which tests should run, derive the answer from current version changes and the selection rules above rather than from historical entries in a version JSON file.
+
 ## Architecture
 
 ### Package layout
@@ -60,6 +83,7 @@ Pass ginkgo CLI parameters via `ARGS`: `make run-tests ARGS="-- --single.mig.pro
 - **`internal/`** (other packages): Test helpers for specific features: `deploy/`, `check/`, `get/`, `wait/`, `gpuburn/`, `mps/`, `rdma/`, `timeslicing/`, `dra/`, `helm/`, `testworkloads/`, `reporter/`.
 - **`pkg/`**: Reusable Kubernetes resource wrappers: `clients/`, `pod/`, `namespace/`, `deployment/`, `nodes/`, `machine/`, `configmap/`, `olm/`, `nfd/`, `nvidiagpu/`, `nvidianetwork/`, `mig/`, `operatorconfig/`.
 - **`tests/`**: Ginkgo test suites. Each subdirectory has a `*_suite_test.go` (test runner + reporter setup) and `*_test.go` files. Test suites: `nvidiagpu`, `nvidianetwork`, `mps`, `mig`, `timeslicing`, `dra/` (with `gpuallocation` and `computedomain` sub-suites), `dummy`.
+- **`.github/scripts/dpf_dashboard/`**: Python scripts for generating the Red Hat OpenShift DPF CI dashboard. Fetches periodic job results from GCS, accumulates in `dpf_matrix.json`, and generates `dpf_matrix.html`. Configured via `versions.json`.
 - **`mcp/prow-analyzer/`**: Python MCP server for analyzing Prow CI job results (separate from the Go codebase).
 
 ### Key patterns

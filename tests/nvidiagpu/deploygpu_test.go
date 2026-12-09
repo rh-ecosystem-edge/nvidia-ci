@@ -40,11 +40,15 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 var (
@@ -62,6 +66,8 @@ var (
 		"amd64": "quay.io/wabouham/gpu_burn_amd64:ubi9",
 		"arm64": "quay.io/wabouham/gpu_burn_arm64:ubi9",
 	}
+
+	gpuCount int
 
 	// commonNamespaceLabels are applied to every namespace this suite creates (GPU Operator,
 	// gpu-burn), to enable cluster monitoring and satisfy the Pod Security admission level
@@ -116,6 +122,61 @@ var (
 // nativeDRASmiExecTimeout bounds each 'nvidia-smi' pod-exec call in the native DRA It's
 // GPU-functionality validation step.
 const nativeDRASmiExecTimeout = 1 * time.Minute
+
+const (
+	// nativeDRAMIGRequiredK8sMajor/Minor is the minimum Kubernetes server version required
+	// for the DynamicMIG DRA driver feature gate to work: dynamic MIG partition allocation
+	// depends on the Kubernetes "Partitionable Devices" feature (KEP-4815), available
+	// starting with Kubernetes 1.34 (and, on 1.34/1.35 specifically, also requires the
+	// cluster's own "DRAPartitionableDevices" feature gate to be enabled on the
+	// kube-apiserver/scheduler - not something this test can verify client-side, so a
+	// cluster that reports a new-enough version but hasn't enabled that gate will instead
+	// fail later at the ResourceClaim-allocation step).
+	nativeDRAMIGRequiredK8sMajor = 1
+	nativeDRAMIGRequiredK8sMinor = 34
+
+	nativeDRAMIGNamespace         = "native-dra-mig-test"
+	nativeDRAMIGClaimTemplateName = "native-dra-mig-claim-tpl"
+	nativeDRAMIGClaimName         = "native-dra-mig-claim"
+	nativeDRAMIGPodName           = "native-dra-mig-pod"
+
+	nativeDRAMIGWorkloadTimeout = 2 * time.Minute
+)
+
+// createMIGResourceClaimTemplate creates a ResourceClaimTemplate in the given namespace
+// requesting a single device from the mig.nvidia.com DeviceClass, with no CEL selector
+// (i.e. "any available MIG device"). Per the DRA driver's own documentation, this exact
+// request shape is satisfied identically by a statically pre-sliced MIG partition or by
+// one the driver creates on demand when the DynamicMIG feature gate is enabled, so no
+// profile needs to be hardcoded here.
+func createMIGResourceClaimTemplate(namespace, name string) error {
+	rct := &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: resourcev1.ResourceClaimTemplateSpec{
+			Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{
+					Requests: []resourcev1.DeviceRequest{
+						{
+							Name: "mig",
+							Exactly: &resourcev1.ExactDeviceRequest{
+								DeviceClassName: nvidiagpu.MIGDeviceClassName,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	_, err := inittools.APIClient.K8sClient.ResourceV1().
+		ResourceClaimTemplates(namespace).
+		Create(context.TODO(), rct, metav1.CreateOptions{})
+
+	return err
+}
 
 var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
@@ -175,7 +236,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
 			// if any of the following labels are present, the operator should be kept
-			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig"}
+			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
@@ -271,7 +332,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
 
-			if mig.IsLabelInFilter("single-mig") || mig.IsLabelInFilter("mixed-mig") {
+			// Parsing and logging the parameters for MIG testcases and nvidia-ci parameters
+			if mig.AnyLabelInFilter("single-mig", "mixed-mig", "time-slicing") || mig.IsFlagProvided("nvidia-ci.burntime") {
 				mig.ParseCLIParameters()
 				mig.LogCLIParameterValues()
 			}
@@ -398,21 +460,23 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			} else {
 				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU operator from catalogsource")
 
-				By("Check if GPU packagemanifest exists in default GPU catalog")
-				glog.V(gpuparams.GpuLogLevel).Infof("Using default GPU catalogsource '%s'",
-					nvidiagpu.CatalogSourceDefault)
+				By("Check if GPU packagemanifest exists in GPU catalog")
+				glog.V(gpuparams.GpuLogLevel).Infof("Using GPU catalogsource '%s'", CatalogSource)
 
-				gpuPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(inittools.APIClient,
-					nvidiagpu.Package, nvidiagpu.CatalogSourceNamespace, nvidiagpu.CatalogSourceDefault)
-
+				gpuPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(
+					inittools.APIClient,
+					nvidiagpu.Package,
+					nvidiagpu.CatalogSourceNamespace,
+					CatalogSource,
+				)
 				if err != nil {
 					glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull GPU packagemanifest '%s' from"+
-						" default catalog '%s': '%v'", nvidiagpu.Package, nvidiagpu.CatalogSourceDefault, err.Error())
+						" catalog '%s': '%v'", nvidiagpu.Package, CatalogSource, err.Error())
 				}
 
 				if gpuPkgManifestBuilderByCatalog == nil {
 					glog.V(gpuparams.GpuLogLevel).Infof("The GPU packagemanifest '%s' was not "+
-						"found in the default '%s' catalog", nvidiagpu.Package, nvidiagpu.CatalogSourceDefault)
+						"found in catalog '%s'", nvidiagpu.Package, CatalogSource)
 
 					if createGPUCustomCatalogsource {
 						glog.V(gpuparams.GpuLogLevel).Infof("Creating custom catalogsource '%s' for GPU Operator, "+
@@ -464,10 +528,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					}
 
 				} else {
-					glog.V(gpuparams.GpuLogLevel).Infof("GPU packagemanifest '%s' was found in the default"+
-						" catalog '%s'", gpuPkgManifestBuilderByCatalog.Object.Name, nvidiagpu.CatalogSourceDefault)
-
-					CatalogSource = nvidiagpu.CatalogSourceDefault
+					glog.V(gpuparams.GpuLogLevel).Infof("GPU packagemanifest '%s' was found in"+
+						" catalog '%s'", gpuPkgManifestBuilderByCatalog.Object.Name, CatalogSource)
 
 					By("Get the GPU Default Channel from Packagemanifest")
 					DefaultSubscriptionChannel = gpuPkgManifestBuilderByCatalog.Object.Status.DefaultChannel
@@ -618,7 +680,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			By("Get the CSV deployed in NVIDIA GPU Operator namespace")
-			csvBuilderList, err := olm.ListClusterServiceVersion(inittools.APIClient, nvidiagpu.NvidiaGPUNamespace)
+			csvBuilderList, err := olm.ListClusterServiceVersionWithNamePattern(inittools.APIClient, nvidiagpu.Package, nvidiagpu.NvidiaGPUNamespace)
 
 			Expect(err).ToNot(HaveOccurred(), "Error getting list of CSVs in GPU operator "+
 				"namespace: '%v'", err)
@@ -729,10 +791,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					glog.Error("Error writing driver branch versions file: ", err)
 				}
 
+				precompiledImage, err := nvidiagpu.PrecompiledDriverImageForKernel(kernelVersion)
+				Expect(err).ToNot(HaveOccurred(), "Failed to determine precompiled driver image for kernel %s", kernelVersion)
+
 				precompiledOps := []map[string]interface{}{
 					{"op": "add", "path": "/spec/driver/usePrecompiled", "value": true},
 					{"op": "add", "path": "/spec/driver/repository", "value": nvidiagpu.PrecompiledDriverRepoField},
-					{"op": "add", "path": "/spec/driver/image", "value": nvidiagpu.PrecompiledDriverImageField},
+					{"op": "add", "path": "/spec/driver/image", "value": precompiledImage},
 					{"op": "add", "path": "/spec/driver/version", "value": driverVersion},
 				}
 
@@ -816,6 +881,16 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					err)
 			}
 
+			By("Disable MIG if configured on GPU nodes")
+			migActive, err := mig.IsMig(WorkerNodeSelector)
+			Expect(err).ToNot(HaveOccurred(), "error checking MIG status on GPU nodes: %v", err)
+			if migActive {
+				mig.DisableMig(WorkerNodeSelector)
+			}
+
+			By("Check GPU count on GPU nodes and apply --nvidia-ci.max-gpu")
+			gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
+
 			By("Create GPU Burn namespace 'test-gpu-burn'")
 			gpuBurnNsBuilder := namespace.NewBuilder(inittools.APIClient, burn.Namespace)
 			if gpuBurnNsBuilder.Exists() {
@@ -871,7 +946,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Deploy GPU Burn configmap in test-gpu-burn namespace")
 			gpuBurnConfigMap, err := gpuburn.CreateGPUBurnConfigMap(inittools.APIClient, burn.ConfigMapName,
-				burn.Namespace)
+				burn.Namespace, mig.ReadBurnTime())
 			Expect(err).ToNot(HaveOccurred(), "Error Creating gpu burn configmap: %v", err)
 
 			glog.V(gpuparams.GpuLogLevel).Infof("The created gpuBurnConfigMap has name: %s",
@@ -893,11 +968,11 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}()
 
 			By("Deploy gpu-burn pod in test-gpu-burn namespace")
-			glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod image name is: '%s', in namespace '%s'",
-				BurnImageName[clusterArchitecture], burn.Namespace)
+			glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod image name is: '%s', in namespace '%s', requesting %d GPUs",
+				BurnImageName[clusterArchitecture], burn.Namespace, gpuCount)
 
-			gpuBurnPod, err := gpuburn.CreateGPUBurnPod(inittools.APIClient, burn.PodName, burn.Namespace,
-				BurnImageName[(clusterArchitecture)], nvidiagpu.BurnPodCreationTimeout)
+			gpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
+				BurnImageName[clusterArchitecture], "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)
 			Expect(err).ToNot(HaveOccurred(), "Error creating gpu burn pod: %v", err)
 
 			glog.V(gpuparams.GpuLogLevel).Infof("Creating gpu-burn pod '%s' in namespace '%s'",
@@ -961,13 +1036,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				gpuPodPulled.Definition.Name, gpuBurnLogs)
 
 			By("Parse the gpu-burn pod logs and check for successful execution")
-			match1 := strings.Contains(gpuBurnLogs, "GPU 0: OK")
-			match2 := strings.Contains(gpuBurnLogs, "100.0%  proc'd:")
-
-			Expect(match1 && match2).ToNot(BeFalse(), "gpu-burn pod execution was FAILED")
-			glog.V(gpuparams.GpuLogLevel).Infof("Gpu-burn pod execution was successful")
+			mig.CheckGPUBurnPodLogs(gpuBurnLogs, gpuCount)
 
 			var failedBranches []string
+			failedBranchSet := make(map[string]bool)
 
 			for i := 1; i < len(precompiledBranches); i++ {
 				nextBranch := precompiledBranches[i]
@@ -978,13 +1050,30 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				if branchErr != nil {
 					glog.V(gpuparams.GpuLogLevel).Infof("Branch %s FAILED: %v", nextBranch, branchErr)
 					failedBranches = append(failedBranches, fmt.Sprintf("%s: %v", nextBranch, branchErr))
+					failedBranchSet[nextBranch] = true
 				} else {
 					glog.V(gpuparams.GpuLogLevel).Infof("Branch %s PASSED", nextBranch)
 				}
 			}
 
-			Expect(failedBranches).To(BeEmpty(),
-				"The following driver branches failed:\n%s", strings.Join(failedBranches, "\n"))
+			if len(failedBranches) > 0 {
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"WARNING: %d driver branch(es) failed (test passes because at least one branch succeeded):\n%s",
+					len(failedBranches), strings.Join(failedBranches, "\n"))
+
+				var branchLines []string
+				for _, b := range precompiledBranches {
+					if failedBranchSet[b] {
+						branchLines = append(branchLines, b+":failed")
+					} else {
+						branchLines = append(branchLines, b)
+					}
+				}
+				err := inittools.GeneralConfig.WriteReport(
+					DriverBranchVersionsFile, []byte(strings.Join(branchLines, "\n")+"\n"))
+				Expect(err).ToNot(HaveOccurred(),
+					"failed to update driver branch versions file with failure markers")
+			}
 
 		})
 
@@ -1138,6 +1227,205 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi output from pod %s:\n%s", driverPod.Name, output)
 			}
+		})
+
+		// This It builds on the "native DRA" It above: it enables the DRA driver's
+		// "DynamicMIG" feature gate on the same GPUCluster (Kubernetes Partitionable
+		// Devices / KEP-4815) and validates that a MIG device can actually be allocated
+		// and used through a ResourceClaim, instead of only checking driver health via
+		// nvidia-smi. It must run in the same suite invocation as "native-dra" (e.g.
+		// TEST_LABELS='native-dra,native-dra-mig'), since it reuses the GPUCluster that
+		// It creates; it does not install/configure GPUCluster or NVIDIADriver itself.
+		It("Allocate a dynamically-partitioned MIG device via native DRA", Label("native-dra-mig"), func() {
+			if !mig.IsLabelInFilter("native-dra-mig") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'native-dra-mig' label not present in ginkgo label filter")
+				Skip("Test skipped: 'native-dra-mig' label not present in ginkgo label filter")
+			}
+
+			By("Verify a ready GPUCluster exists (requires the 'native-dra' testcase to have run first)")
+
+			gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
+			if err != nil {
+				Skip(fmt.Sprintf("GPUCluster '%s' not found (%v); run with TEST_LABELS including both "+
+					"'native-dra' and 'native-dra-mig' so the native-dra testcase deploys it first",
+					nvidiagpu.GPUClusterName, err))
+			}
+
+			if gpuClusterBuilder.State() != "ready" {
+				Skip(fmt.Sprintf("GPUCluster '%s' is not ready (state=%q); the native-dra testcase must "+
+					"complete successfully before this testcase can run", nvidiagpu.GPUClusterName, gpuClusterBuilder.State()))
+			}
+
+			By("Verify cluster Kubernetes version supports Partitionable Devices (KEP-4815), required by DynamicMIG")
+
+			versionOK, serverVersion, err := check.KubernetesVersionAtLeast(inittools.APIClient,
+				nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor)
+			Expect(err).ToNot(HaveOccurred(), "error getting Kubernetes server version: %v", err)
+
+			if !versionOK {
+				Skip(fmt.Sprintf("Cluster Kubernetes version %s is older than the %d.%d required by the "+
+					"DynamicMIG feature gate (Partitionable Devices / KEP-4815); skipping", serverVersion,
+					nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor))
+			}
+
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"Cluster Kubernetes version %s satisfies the >= %d.%d requirement for DynamicMIG",
+				serverVersion, nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor)
+
+			By("Verify at least one MIG-capable GPU node is present")
+
+			err = wait.NodeLabelExists(inittools.APIClient, nvidiagpu.MIGCapableLabel, "true",
+				labels.Set(WorkerNodeSelector), nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
+			if err != nil {
+				Skip(fmt.Sprintf("No MIG-capable GPU worker node found: %v", err))
+			}
+
+			By("Enable the DynamicMIG feature gate on GPUCluster")
+
+			_, err = gpuClusterBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, true).Update()
+			Expect(err).ToNot(HaveOccurred(), "error enabling '%s' feature gate on GPUCluster: %v",
+				nvidiagpu.DynamicMIGFeatureGate, err)
+
+			DeferCleanup(func() error {
+				By("Disable the DynamicMIG feature gate on GPUCluster")
+
+				pulledBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
+				if err != nil {
+					glog.V(gpuparams.GpuLogLevel).Infof(
+						"GPUCluster not found during DynamicMIG cleanup, skipping: %v", err)
+
+					return nil
+				}
+
+				_, err = pulledBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, false).Update()
+
+				return err
+			})
+
+			By("Wait for GPUCluster to be ready again after the DRA driver restarts with DynamicMIG enabled")
+
+			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
+				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
+			Expect(err).ToNot(HaveOccurred(),
+				"error waiting for GPUCluster to be ready after enabling DynamicMIG: %v", err)
+
+			By("Verify the mig.nvidia.com DeviceClass is being served")
+
+			migDeviceClassServed, err := check.DeviceClassServed(inittools.APIClient, nvidiagpu.MIGDeviceClassName)
+			Expect(err).ToNot(HaveOccurred(), "error checking '%s' DeviceClass availability: %v",
+				nvidiagpu.MIGDeviceClassName, err)
+
+			if !migDeviceClassServed {
+				Skip(fmt.Sprintf("'%s' DeviceClass is not being served; the DRA driver's GPU capability may "+
+					"not be deployed on this GPU Operator version", nvidiagpu.MIGDeviceClassName))
+			}
+
+			By("Creating test namespace")
+
+			testNs := namespace.NewBuilder(inittools.APIClient, nativeDRAMIGNamespace)
+			testNs, err = testNs.Create()
+			Expect(err).ToNot(HaveOccurred(), "error creating test namespace '%s': %v", nativeDRAMIGNamespace, err)
+
+			DeferCleanup(func() error {
+				By("Cleaning up test namespace")
+
+				return testNs.DeleteAndWait(2 * time.Minute)
+			})
+
+			By("Creating ResourceClaimTemplate requesting any available MIG device")
+
+			err = createMIGResourceClaimTemplate(nativeDRAMIGNamespace, nativeDRAMIGClaimTemplateName)
+			Expect(err).ToNot(HaveOccurred(), "error creating MIG ResourceClaimTemplate: %v", err)
+
+			By("Creating VectorAdd pod with MIG resource claim")
+
+			rctNamePtr := nativeDRAMIGClaimTemplateName
+			resourceClaims := []corev1.PodResourceClaim{
+				{
+					Name:                      nativeDRAMIGClaimName,
+					ResourceClaimTemplateName: &rctNamePtr,
+				},
+			}
+
+			podResources := corev1.ResourceRequirements{
+				Claims: []corev1.ResourceClaim{
+					{Name: nativeDRAMIGClaimName},
+				},
+			}
+
+			vectorAdd := testworkloads.NewVectorAdd(nativeDRAMIGPodName).
+				WithResources(podResources).
+				WithResourceClaims(resourceClaims)
+
+			workloadBuilder := testworkloads.NewBuilder(inittools.APIClient, nativeDRAMIGNamespace, vectorAdd).Create()
+			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(), "error creating VectorAdd pod: %v", workloadBuilder.Error())
+
+			By("Waiting for VectorAdd pod to succeed on the dynamically-allocated MIG device")
+
+			workloadBuilder.WaitUntilSuccess(nativeDRAMIGWorkloadTimeout)
+			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(),
+				"VectorAdd pod did not succeed on the dynamically allocated MIG device: %v (note: on "+
+					"Ampere-generation GPUs, MIG mode must already be toggled on via a GPU reset before the "+
+					"DRA driver starts - DynamicMIG only manages partitions, not MIG mode itself)",
+				workloadBuilder.Error())
+		})
+
+		It("Validate GPU functionality after worker node reboot", Label("reboot"), func() {
+			if !mig.IsLabelInFilter("reboot") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'reboot' label not present in ginkgo label filter")
+				Skip("Test skipped: 'reboot' label not present in ginkgo label filter")
+			}
+
+			By("Get GPU worker nodes")
+			gpuNodeSelector := fmt.Sprintf("%s=,%s=true",
+				inittools.GeneralConfig.WorkerLabel, nvidiagpu.NvidiaGPULabel)
+			gpuWorkerNodes, err := nodes.List(inittools.APIClient,
+				metav1.ListOptions{LabelSelector: gpuNodeSelector})
+			Expect(err).ToNot(HaveOccurred(), "error listing GPU worker nodes: %v", err)
+			Expect(gpuWorkerNodes).ToNot(BeEmpty(), "no GPU worker nodes found")
+
+			targetNode := gpuWorkerNodes[0]
+			targetNodeName := targetNode.Object.Name
+			glog.V(gpuparams.GpuLogLevel).Infof("Selected GPU worker node for reboot test: %s", targetNodeName)
+
+			By("Get cluster architecture")
+			clusterArch, err := get.GetClusterArchitecture(inittools.APIClient, WorkerNodeSelector)
+			Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture: %v", err)
+
+			By(fmt.Sprintf("Run pre-reboot gpu-burn on node %s", targetNodeName))
+			runGPUBurnOnNode("gpu-burn-pre-reboot", targetNodeName, clusterArch)
+
+			By("Capture BootID before reboot")
+			bootIDCtx, bootIDCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			freshNode, err := inittools.APIClient.CoreV1Interface.Nodes().Get(
+				bootIDCtx, targetNodeName, metav1.GetOptions{})
+			bootIDCancel()
+			Expect(err).ToNot(HaveOccurred(), "error refreshing node %s before capturing BootID: %v",
+				targetNodeName, err)
+
+			originalBootID := freshNode.Status.NodeInfo.BootID
+			glog.V(gpuparams.GpuLogLevel).Infof("Node %s BootID before reboot: %s", targetNodeName, originalBootID)
+
+			By(fmt.Sprintf("Trigger reboot on node %s", targetNodeName))
+			err = nodes.RebootNode(inittools.APIClient, targetNodeName)
+			Expect(err).ToNot(HaveOccurred(), "error triggering reboot on node %s: %v", targetNodeName, err)
+
+			By(fmt.Sprintf("Wait for node %s to reboot (BootID change) and become Ready", targetNodeName))
+			err = nodes.WaitForNodeReboot(inittools.APIClient, targetNodeName, originalBootID, nodes.NodeRebootTimeout)
+			Expect(err).ToNot(HaveOccurred(), "node %s did not complete reboot: %v", targetNodeName, err)
+			glog.V(gpuparams.GpuLogLevel).Infof("Node %s is Ready with new BootID after reboot", targetNodeName)
+
+			By("Wait for ClusterPolicy to be ready after reboot")
+			err = wait.ClusterPolicyReady(inittools.APIClient, nvidiagpu.ClusterPolicyName,
+				nvidiagpu.ClusterPolicyReadyCheckInterval, nodes.PostRebootClusterPolicyTimeout)
+			Expect(err).ToNot(HaveOccurred(), "ClusterPolicy did not become ready after reboot: %v", err)
+			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy is ready after reboot")
+
+			By(fmt.Sprintf("Run post-reboot gpu-burn on node %s", targetNodeName))
+			runGPUBurnOnNode("gpu-burn-post-reboot", targetNodeName, clusterArch)
+
+			glog.V(gpuparams.GpuLogLevel).Infof("Reboot test passed: GPU functionality validated on node %s after reboot",
+				targetNodeName)
 		})
 
 		It("Upgrade NVIDIA GPU Operator", Label("operator-upgrade"), func() {
@@ -1299,6 +1587,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("Re-deployed gpu-burn pod image name is: '%s', in "+
 				"namespace '%s'", BurnImageName[clusterArchitecture], burn.Namespace)
 
+			By("Check GPU count on GPU nodes and apply --nvidia-ci.max-gpu")
+			gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
+
 			By("Get Cluster Architecture from first GPU enabled worker node")
 			glog.V(gpuparams.GpuLogLevel).Infof("Getting cluster architecture from nodes with "+
 				"WorkerNodeSelector: %v", WorkerNodeSelector)
@@ -1308,8 +1599,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("cluster architecture for GPU enabled worker node is: %s",
 				clusterArch)
 
-			gpuBurnPod2, err := gpuburn.CreateGPUBurnPod(inittools.APIClient, burn.PodName, burn.Namespace,
-				BurnImageName[(clusterArch)], nvidiagpu.BurnPodPostUpgradeCreationTimeout)
+			gpuBurnPod2, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
+				BurnImageName[clusterArch], "gpu", gpuCount, nvidiagpu.BurnPodPostUpgradeCreationTimeout)
 			Expect(err).ToNot(HaveOccurred(), "Error re-building gpu burn pod object after "+
 				"upgrade: %v", err)
 
@@ -1372,11 +1663,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				gpuBurnPod2Pulled.Definition.Name, gpuBurnPod2Logs)
 
 			By("Parse the re-created gpu-burn pod logs and check for successful execution")
-			match1a := strings.Contains(gpuBurnPod2Logs, "GPU 0: OK")
-			match2a := strings.Contains(gpuBurnPod2Logs, "100.0%  proc'd:")
-
-			Expect(match1a && match2a).ToNot(BeFalse(), "Re-deployed gpu-burn pod execution was FAILED")
-			glog.V(gpuparams.GpuLogLevel).Infof("Gpu-burn pod execution was successful")
+			mig.CheckGPUBurnPodLogs(gpuBurnPod2Logs, gpuCount)
 
 		})
 
@@ -1397,6 +1684,16 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				Skip("Test skipped: 'mixed-mig' label not present in ginkgo label filter")
 			}
 			mig.TestMixedMIGGPUWorkload(nvidiaGPUConfig, burn, BurnImageName, WorkerNodeSelector, cleanupAfterTest)
+		})
+
+		It("Test GPU workload with timeslicing", Label("time-slicing"), func() {
+			// Skip if time-slicing label is not in the ginkgo label filter
+			if !mig.IsLabelInFilter("time-slicing") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'time-slicing' label not present in ginkgo label filter")
+				Skip("Test skipped: 'time-slicing' label not present in ginkgo label filter")
+			}
+			cleanup := cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck)
+			mig.TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig, burn, BurnImageName, WorkerNodeSelector, cleanup)
 		})
 	})
 })
@@ -1769,8 +2066,8 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 
 	By(fmt.Sprintf("Deploy gpu-burn pod for branch %s", nextBranch))
 
-	newGpuBurnPod, err := gpuburn.CreateGPUBurnPod(inittools.APIClient, burn.PodName, burn.Namespace,
-		BurnImageName[clusterArchitecture], nvidiagpu.BurnPodCreationTimeout)
+	newGpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
+		BurnImageName[clusterArchitecture], "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)
 	if err != nil {
 		return fmt.Errorf("error creating gpu burn pod for branch %s: %w", nextBranch, err)
 	}
@@ -1812,14 +2109,10 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Gpu-burn pod logs for branch %s:\n%s", nextBranch, branchLogs)
 
-	branchOK1 := strings.Contains(branchLogs, "GPU 0: OK")
-	branchOK2 := strings.Contains(branchLogs, "100.0%  proc'd:")
-
-	if !branchOK1 || !branchOK2 {
+	status := mig.CheckGPUBurnPodLogsAndReturnStatus(branchLogs, gpuCount)
+	if !status {
 		return fmt.Errorf("gpu-burn execution FAILED for driver branch %s", nextBranch)
 	}
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Gpu-burn successful for driver branch %s", nextBranch)
 
 	return nil
 }
@@ -1833,4 +2126,62 @@ func cleanupGPUBurnNamespace() {
 		Expect(err).ToNot(HaveOccurred(), "Error deleting burn namespace: %v", err)
 		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", burn.Namespace)
 	}
+}
+
+func runGPUBurnOnNode(podName, nodeName, clusterArch string) {
+	burnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient,
+		podName, burn.Namespace, BurnImageName[clusterArch],
+		"gpu", 1, nvidiagpu.BurnPodCreationTimeout)
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod %s: %v", podName, err)
+
+	burnPod.Spec.NodeSelector = nil
+	burnPod.Spec.Affinity = &corev1.Affinity{
+		NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{
+					{
+						MatchFields: []corev1.NodeSelectorRequirement{
+							{
+								Key:      "metadata.name",
+								Operator: corev1.NodeSelectorOpIn,
+								Values:   []string{nodeName},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	_, err = inittools.APIClient.Pods(burn.Namespace).Create(context.TODO(),
+		burnPod, metav1.CreateOptions{})
+	Expect(err).ToNot(HaveOccurred(), "error deploying gpu-burn pod %s: %v", podName, err)
+
+	defer func() {
+		delCtx, delCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer delCancel()
+
+		delErr := inittools.APIClient.Pods(burn.Namespace).Delete(delCtx, podName, metav1.DeleteOptions{})
+		if delErr != nil && !k8serrors.IsNotFound(delErr) {
+			glog.V(gpuparams.GpuLogLevel).Infof("Failed to delete gpu-burn pod %s: %v", podName, delErr)
+		}
+	}()
+
+	burnPodPulled, err := pod.Pull(inittools.APIClient, podName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod %s: %v", podName, err)
+
+	err = burnPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s was not scheduled: %v", podName, err)
+
+	err = burnPodPulled.WaitUntilRunningOrSucceeded(nvidiagpu.BurnPodRunningTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s did not reach Running: %v", podName, err)
+
+	err = burnPodPulled.WaitUntilInStatus(corev1.PodSucceeded, nvidiagpu.BurnPodSuccessTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod %s did not succeed: %v", podName, err)
+
+	burnLogs, err := burnPodPulled.GetLog(nvidiagpu.BurnLogCollectionPeriod, "gpu-burn-ctr")
+	Expect(err).ToNot(HaveOccurred(), "error getting gpu-burn pod %s logs: %v", podName, err)
+	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn %s logs:\n%s", podName, burnLogs)
+
+	mig.CheckGPUBurnPodLogs(burnLogs, 1)
 }

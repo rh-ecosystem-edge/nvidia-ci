@@ -1,19 +1,27 @@
 {
   "openshift_support": {
-    "4.12": {
+    "4.14": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==26.3"]
     },
-    "4.13": {
+    "4.15": {
       "status": "maintenance",
-      "pinned_gpu_operator": ["25.3"]
+      "gpu_operator_versions": ["==26.3"]
+    },
+    "4.16": {
+      "status": "maintenance",
+      "gpu_operator_versions": ["==26.3"]
+    },
+    "4.17": {
+      "status": "maintenance",
+      "gpu_operator_versions": ["==26.3"]
+    },
+    "5.0": {
+      "gpu_operator_versions": [">=26.7"]
+    },
+    "5.1": {
+      "gpu_operator_versions": [">=26.7"]
     }
   },
-  "defaults": {
-    "unlisted_versions": {
-      "status": "active"
-    }
-  },
-  "ignored_versions_regex": "^4.[0-9]$|^4.1[0-3]$"
+  "allowed_ocp_versions": ">=4.14"
 }
-

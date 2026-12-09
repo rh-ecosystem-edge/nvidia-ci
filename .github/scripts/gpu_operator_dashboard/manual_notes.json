@@ -1,0 +1,26 @@
+{
+  "4.12": [
+    "Red Hat OpenShift 4.12 is no longer receiving updates of the NVIDIA GPU operator. The last available version is 25.3.2.",
+    "On Red Hat OpenShift 4.12, starting with the NVIDIA GPU operator v25.3.1, a user must explicitly define a driver image in ClusterPolicy. The default driver image will not work."
+  ],
+  "4.13": [
+    "Red Hat OpenShift 4.13 is no longer receiving updates of the NVIDIA GPU operator. The last available version is 25.3.2."
+  ],
+  "4.14": [
+    "On Red Hat OpenShift 4.14 with GPU Operator v26.3, ClusterPolicy may intermittently report Ready before GPU resources are registered. Fixed in GPU Operator v26.7+. See [NVIDIA-1794](https://redhat.atlassian.net/browse/NVIDIA-1794) ([NVIDIA/gpu-operator#1567](https://github.com/NVIDIA/gpu-operator/issues/1567)) for details."
+  ],
+  "4.16": [
+    "On Red Hat OpenShift 4.16.58, the GPU operator fails to run because of a kernel version mismatch in the driver toolkit (DTK) image. See [OCPBUGS-78529](https://redhat.atlassian.net/browse/OCPBUGS-78529) for details."
+  ],
+  "4.18": [
+    "On Red Hat OpenShift 4.18.22 and 4.18.23, the NVIDIA GPU operator is broken. See [OCPBUGS-60663](https://issues.redhat.com/browse/OCPBUGS-60663) for details."
+  ],
+  "5.0": [
+    "On Red Hat OpenShift 5.0, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
+    "On Red Hat OpenShift 5.0, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
+  ],
+  "5.1": [
+    "On Red Hat OpenShift 5.1, the default GPU driver image will not work. A RHEL 10-compatible driver image must be explicitly specified in ClusterPolicy.",
+    "On Red Hat OpenShift 5.1, only GPU Operator versions 26.7 and later are supported. Version 26.3 is not available in the operator catalog."
+  ]
+}
