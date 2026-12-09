@@ -105,6 +105,10 @@ var (
 	CurrentCSVVersion          = ""
 	clusterArchitecture        = UndefinedValue
 	labelsToCheck              = []string{}
+	// scaledGPUMachineSet is set when Deploy creates a GPU MachineSet (ScaleCluster).
+	// Deferred Deploy cleanup may keep it for Ordered siblings; AfterAll deletes it for
+	// the plain gpu / nvidia-ci:gpu path when cleanupAfterTest is set.
+	scaledGPUMachineSet *machine.SetBuilder
 
 	// nativeDRAInstallResult and nativeDRANVIDIADriverName are populated by the "native DRA"
 	// It below and consumed by cleanupNativeDRAResources in AfterAll; they stay nil/empty if
@@ -237,11 +241,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
 			// If any of these appear in the Ginkgo label filter, Deploy deferred cleanup
-			// must keep the GPU Operator for a later Ordered sibling. Include nvidia-ci:gpu
-			// because the DCGM metrics It shares that label with Deploy; filter nvidia-ci:gpu
-			// alone does not contain dcgm-monitoring. AfterAll still cleans when
-			// cleanupAfterTest is set (standalone Deploy and post-DCGM suite teardown).
-			labelsToCheck = []string{"nvidia-ci:gpu", "operator-upgrade", "single-mig", "mixed-mig",
+			// must keep the GPU Operator for a later Ordered sibling. Include LabelSuite
+			// ("gpu") so TEST_LABELS=gpu and nvidia-ci:gpu (substring) retain the operator
+			// until DCGM finishes; dcgm-monitoring covers standalone DCGM selection.
+			labelsToCheck = []string{tsparams.LabelSuite, "operator-upgrade", "single-mig", "mixed-mig",
 				"time-slicing", "dcgm-monitoring", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
@@ -364,6 +367,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			// Cleanup GPU Operator Resources, if requested
 			if cleanupAfterTest {
 				cleanupGPUOperatorResources()
+				cleanupScaledGPUMachineSet()
 			}
 		})
 
@@ -430,13 +434,17 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					" of MachineSet %s in Ready state during 15 min polling interval: %v",
 					pulledMachineSetBuilder.Definition.Name, err)
 
+				scaledGPUMachineSet = pulledMachineSetBuilder
 				defer func() {
 					defer GinkgoRecover()
+					// Keep MachineSet for Ordered siblings (e.g. DCGM under gpu /
+					// nvidia-ci:gpu). AfterAll deletes it for the plain path; chained
+					// labels such as reboot continue to retain it.
 					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
 						err := pulledMachineSetBuilder.Delete()
 						Expect(err).ToNot(HaveOccurred())
+						scaledGPUMachineSet = nil
 					}
-					// later add wait for machineset to be deleted
 				}()
 			}
 
@@ -1862,6 +1870,32 @@ func isGPUBurnPodMissing(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "no pods found")
+}
+
+// machineSetRetainLabels keep a Deploy-created MachineSet after AfterAll when
+// present in the Ginkgo filter (chained follow-on cases). Excludes suite label
+// "gpu" / nvidia-ci:gpu so the plain path still deletes the MachineSet once DCGM
+// and other same-suite siblings have finished.
+var machineSetRetainLabels = []string{
+	"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot",
+}
+
+// cleanupScaledGPUMachineSet deletes the MachineSet created by Deploy when
+// cleanupAfterTest is set and no retain/chain label is in the filter.
+func cleanupScaledGPUMachineSet() {
+	if scaledGPUMachineSet == nil {
+		return
+	}
+	if mig.ShouldKeepOperator(machineSetRetainLabels) {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Retaining GPU MachineSet %s for chained label filter", scaledGPUMachineSet.Definition.Name)
+		return
+	}
+	By(fmt.Sprintf("Deleting GPU MachineSet %s", scaledGPUMachineSet.Definition.Name))
+	err := scaledGPUMachineSet.Delete()
+	Expect(err).ToNot(HaveOccurred(), "error deleting GPU MachineSet %s: %v",
+		scaledGPUMachineSet.Definition.Name, err)
+	scaledGPUMachineSet = nil
 }
 
 // cleanupGPUOperatorResources performs cleanup of GPU Operator resources
