@@ -1,6 +1,7 @@
 package dra
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -21,9 +22,19 @@ import (
 //   - NVIDIADriver: manages the driver + DRA kubelet plugin DaemonSets
 //   - GPUCluster: manages the DRA controller and resource advertisement
 //
-// Both CRs are built from the GPU Operator CSV's alm-examples, which carry the
-// upstream-tested default spec. They are labeled with the nvidia-ci owner label
-// so cleanup can distinguish suite-created objects from pre-existing ones.
+// Deployment sequence (discovered through live validation on a bare-metal SNO):
+//  1. Patch ClusterPolicy with spec.driver.useNvidiaDriverCRD=true so the
+//     operator will process the NVIDIADriver CR (without this flag, the
+//     nvidia-driver-controller skips reconciliation with "useNvidiaDriverCRD
+//     is not enabled in ClusterPolicy")
+//  2. Create NVIDIADriver CR and wait for it to become ready
+//  3. Delete the ClusterPolicy (NVIDIADriver/GPUCluster and ClusterPolicy are
+//     mutually exclusive: the gpucluster-controller refuses to reconcile while
+//     a ClusterPolicy exists)
+//  4. Create GPUCluster CR and wait for it to become ready
+//
+// Cleanup reverses the sequence: delete GPUCluster, delete NVIDIADriver, then
+// recreate the ClusterPolicy (restoring the pre-DRA state for other suites).
 
 const (
 	// NativeDriverMode is the env var value that selects the native DRA path.
@@ -41,6 +52,10 @@ const (
 
 	// NativeDRAReadinessInterval is the poll interval for native DRA readiness.
 	NativeDRAReadinessInterval = 30 * time.Second
+
+	// ClusterPolicyPatchTimeout bounds the wait for ClusterPolicy to reconcile
+	// after the useNvidiaDriverCRD patch is applied.
+	ClusterPolicyPatchTimeout = 6 * time.Minute
 )
 
 // NativeDRAResult holds the objects created by DeployNativeDRADriver, so
@@ -54,20 +69,31 @@ type NativeDRAResult struct {
 	NVIDIADriverCreated bool
 	// GPUClusterCreated records whether this call actually created the GPUCluster.
 	GPUClusterCreated bool
+	// ClusterPolicyExisted records whether a ClusterPolicy existed before this
+	// call. If true, the ClusterPolicy was deleted by this function and
+	// CleanupNativeDRADriver should recreate it from the saved alm-examples.
+	ClusterPolicyExisted bool
+	// ClusterPolicyDefinition holds the original ClusterPolicy spec (before the
+	// useNvidiaDriverCRD patch and deletion), so cleanup can restore it.
+	ClusterPolicyDefinition string
 }
 
 // DeployNativeDRADriver deploys the DRA driver using the GPU Operator's native
-// NVIDIADriver/GPUCluster workflow. It pulls the alm-examples from the
-// installed GPU Operator CSV, creates both CRs (labeled as owned by this suite),
-// and waits for them to reach the ready state.
+// NVIDIADriver/GPUCluster workflow. It:
+//   1. Patches ClusterPolicy with useNvidiaDriverCRD=true (prerequisite for
+//      NVIDIADriver reconciliation)
+//   2. Creates NVIDIADriver from the GPU Operator CSV's alm-examples
+//   3. Waits for NVIDIADriver to become ready
+//   4. Deletes the ClusterPolicy (mutually exclusive with GPUCluster)
+//   5. Creates GPUCluster from the alm-examples
+//   6. Waits for GPUCluster to become ready
 //
 // Prerequisites:
 //   - GPU Operator >= 26.7.0 installed (OLM, from the certified catalog)
 //   - The GPUCluster CRD must be served (check with nvidiagpu.IsGPUClusterCRDServed)
 //
-// The function is idempotent: pre-existing NVIDIADriver/GPUCluster objects are
-// adopted (not re-created, not deleted on cleanup), matching how the nvidiagpu
-// suite's native-dra test handles them.
+// The function records whether it deleted a pre-existing ClusterPolicy and
+// saves its definition, so CleanupNativeDRADriver can restore it.
 func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*NativeDRAResult, error) {
 	result := &NativeDRAResult{
 		NVIDIADriverName: "",
@@ -107,7 +133,25 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 			csv.Definition.Name, err)
 	}
 
-	// Deploy NVIDIADriver
+	// Step 1: Patch ClusterPolicy with useNvidiaDriverCRD=true so the
+	// nvidia-driver-controller will process the NVIDIADriver CR.
+	glog.V(logLevel).Infof("Ensuring ClusterPolicy has spec.driver.useNvidiaDriverCRD=true")
+
+	clusterPolicyExisted, clusterPolicyJSON, err := ensureUseNvidiaDriverCRD(apiClient)
+	if err != nil {
+		return result, fmt.Errorf("error patching ClusterPolicy: %w", err)
+	}
+
+	result.ClusterPolicyExisted = clusterPolicyExisted
+	result.ClusterPolicyDefinition = clusterPolicyJSON
+
+	if clusterPolicyExisted {
+		glog.V(logLevel).Infof("ClusterPolicy existed; patched useNvidiaDriverCRD=true and saved definition for restore")
+	} else {
+		glog.V(logLevel).Infof("No ClusterPolicy found (already removed or never created)")
+	}
+
+	// Step 2: Create NVIDIADriver from alm-examples
 	glog.V(logLevel).Infof("Creating NVIDIADriver from alm-examples")
 
 	nvidiaDriverBuilder := nvidiagpu.NewNVIDIADriverBuilderFromObjectString(apiClient, almExamples)
@@ -132,7 +176,7 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 	result.NVIDIADriverName = createdNVIDIADriver.Definition.Name
 	result.NVIDIADriverCreated = !nvidiaDriverPreExisted
 
-	// Wait for NVIDIADriver to be ready
+	// Step 3: Wait for NVIDIADriver to be ready
 	glog.V(logLevel).Infof("Waiting for NVIDIADriver '%s' to be ready", result.NVIDIADriverName)
 
 	err = wait.NVIDIADriverReady(apiClient, result.NVIDIADriverName,
@@ -144,7 +188,26 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 
 	glog.V(logLevel).Infof("NVIDIADriver '%s' is ready", result.NVIDIADriverName)
 
-	// Deploy GPUCluster
+	// Step 4: Delete the ClusterPolicy (mutually exclusive with GPUCluster).
+	// NVIDIADriver is already ready, so the driver is managed by the NVIDIADriver
+	// CR now; the ClusterPolicy is redundant and blocks GPUCluster reconciliation.
+	if clusterPolicyExisted {
+		glog.V(logLevel).Infof("Deleting ClusterPolicy '%s' (mutually exclusive with GPUCluster)",
+			nvidiagpu.ClusterPolicyName)
+
+		clusterPolicyBuilder, err := nvidiagpu.Pull(apiClient, nvidiagpu.ClusterPolicyName)
+		if err == nil {
+			_, err = clusterPolicyBuilder.Delete()
+			if err != nil {
+				return result, fmt.Errorf("error deleting ClusterPolicy '%s': %w",
+					nvidiagpu.ClusterPolicyName, err)
+			}
+		}
+
+		glog.V(logLevel).Infof("ClusterPolicy deleted")
+	}
+
+	// Step 5: Create GPUCluster from alm-examples
 	glog.V(logLevel).Infof("Creating GPUCluster from alm-examples")
 
 	gpuClusterBuilder := nvidiagpu.NewGPUClusterBuilderFromObjectString(apiClient, almExamples)
@@ -170,7 +233,7 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 
 	result.GPUClusterCreated = !gpuClusterPreExisted
 
-	// Wait for GPUCluster to be ready
+	// Step 6: Wait for GPUCluster to be ready
 	glog.V(logLevel).Infof("Waiting for GPUCluster '%s' to be ready", result.GPUClusterName)
 
 	err = wait.GPUClusterReady(apiClient, result.GPUClusterName,
@@ -186,8 +249,9 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 }
 
 // CleanupNativeDRADriver removes the NVIDIADriver and GPUCluster objects
-// created by DeployNativeDRADriver. Only objects that DeployNativeDRADriver
-// actually created are deleted (pre-existing ones are left alone). The
+// created by DeployNativeDRADriver, and restores the ClusterPolicy that was
+// deleted during deployment. Only objects that DeployNativeDRADriver actually
+// created are deleted (pre-existing installations are left alone). The
 // GPUCluster is deleted first (and awaited) because its finalizer is processed
 // by the still-running GPU Operator; deleting NVIDIADriver first would kill
 // that controller and risk a stuck finalizer.
@@ -222,5 +286,84 @@ func CleanupNativeDRADriver(apiClient *clients.Settings, result *NativeDRAResult
 		}
 	}
 
+	// Restore ClusterPolicy if it was deleted during deployment
+	if result.ClusterPolicyExisted && result.ClusterPolicyDefinition != "" {
+		glog.V(gpuparams.GpuLogLevel).Infof("Restoring ClusterPolicy from saved definition")
+
+		clusterPolicyBuilder := nvidiagpu.NewBuilderFromObjectString(
+			apiClient, result.ClusterPolicyDefinition)
+
+		if !clusterPolicyBuilder.Exists() {
+			_, err := clusterPolicyBuilder.Create()
+			if err != nil {
+				return fmt.Errorf("error restoring ClusterPolicy: %w", err)
+			}
+
+			glog.V(gpuparams.GpuLogLevel).Infof("Waiting for restored ClusterPolicy to be ready")
+
+			err = wait.ClusterPolicyReady(apiClient, nvidiagpu.ClusterPolicyName,
+				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
+			if err != nil {
+				return fmt.Errorf("restored ClusterPolicy did not become ready: %w", err)
+			}
+
+			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy restored and ready")
+		} else {
+			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy already exists - skipping restore")
+		}
+	}
+
 	return nil
+}
+
+// ensureUseNvidiaDriverCRD patches the ClusterPolicy with
+// spec.driver.useNvidiaDriverCRD=true so the nvidia-driver-controller will
+// process NVIDIADriver CRs. It returns:
+//   - existed: whether a ClusterPolicy was found (false = no ClusterPolicy)
+//   - originalJSON: the full ClusterPolicy JSON before any modification, for
+//     restore on cleanup
+//   - err: any error that occurred
+//
+// If no ClusterPolicy exists, the function is a no-op (returns existed=false,
+// empty JSON) — the NVIDIADriver can still be created, though the operator
+// may skip reconciliation until a ClusterPolicy with the flag is present.
+func ensureUseNvidiaDriverCRD(apiClient *clients.Settings) (existed bool, originalJSON string, err error) {
+	clusterPolicyBuilder, err := nvidiagpu.Pull(apiClient, nvidiagpu.ClusterPolicyName)
+	if err != nil {
+		// ClusterPolicy doesn't exist — nothing to patch
+		return false, "", nil
+	}
+
+	// Save the original definition for restore on cleanup
+	originalBytes, err := json.Marshal(clusterPolicyBuilder.Definition)
+	if err != nil {
+		return true, "", fmt.Errorf("failed to marshal ClusterPolicy definition: %w", err)
+	}
+	originalJSON = string(originalBytes)
+
+	// Check if useNvidiaDriverCRD is already true
+	useCRD := clusterPolicyBuilder.Definition.Spec.Driver.UseNvidiaDriverCRD
+	if useCRD != nil && *useCRD {
+		return true, originalJSON, nil
+	}
+
+	// Patch spec.driver.useNvidiaDriverCRD = true
+	glog.V(gpuparams.GpuLogLevel).Infof("Patching ClusterPolicy spec.driver.useNvidiaDriverCRD=true")
+
+	enabled := true
+	clusterPolicyBuilder.Definition.Spec.Driver.UseNvidiaDriverCRD = &enabled
+
+	_, err = clusterPolicyBuilder.Update(true)
+	if err != nil {
+		return true, originalJSON, fmt.Errorf("failed to patch ClusterPolicy: %w", err)
+	}
+
+	// Wait for the ClusterPolicy to reconcile with the new flag
+	err = wait.ClusterPolicyReady(apiClient, nvidiagpu.ClusterPolicyName,
+		nvidiagpu.ClusterPolicyReadyCheckInterval, ClusterPolicyPatchTimeout)
+	if err != nil {
+		return true, originalJSON, fmt.Errorf("ClusterPolicy did not reconcile after useNvidiaDriverCRD patch: %w", err)
+	}
+
+	return true, originalJSON, nil
 }
