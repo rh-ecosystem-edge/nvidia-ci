@@ -786,6 +786,28 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(sum(len(item["pairs"]) for item in signed_data["builds"]), 1)
         self.assertEqual(sum(len(item["pairs"]) for item in standard_data["builds"]), 6)
 
+    def test_signed_report_resolves_doca_versions_in_saved_history(self):
+        build = self.history["builds"][0]
+        sample = build["pairs"][0]
+        for validation, version, recorded_doca, expected_doca in (
+            ("signed", "26.04-1.1.0.0", "", "3.4.1"),
+            ("precompiled", "26.07-0.7.7.0", "", "3.5.0"),
+            ("signed", "2610.0.60-1", "", "3.6.0"),
+            ("signed", "26.07-0.7.7.0", "3.5.1", "3.5.1"),
+            ("signed", "2610.0.61-1", "", ""),
+        ):
+            with self.subTest(validation=validation, version=version, recorded_doca=recorded_doca):
+                driver = {"version": version, "doca_version": recorded_doca}
+                pair = {**sample, "mode": "signed" if validation == "signed" else "standard",
+                        "validation": validation, "driver_requested": driver}
+                history = {"schema_version": 1, "builds": [{**build, "pairs": [pair]}]}
+
+                displayed = render.mode_data(history, "signed")["builds"][0]["pairs"][0]
+
+                self.assertEqual(displayed["driver_requested"]["doca_version"], expected_doca)
+                self.assertEqual(displayed["driver_requested"]["version"], version)
+                self.assertEqual(driver["doca_version"], recorded_doca)
+
     def test_old_history_without_gpudirect_result_is_not_green(self):
         history = copy.deepcopy(self.history)
         build = next(build for build in history["builds"] if any(

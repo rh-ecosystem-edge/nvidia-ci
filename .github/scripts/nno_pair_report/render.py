@@ -17,6 +17,12 @@ EXPLORER_OUTPUT_NAMES = {
     "standard": "nno_doca2_explorer",
     "signed": "nno_doca2_signed_explorer",
 }
+# Known signed OFED builds whose image tags omit the DOCA release version.
+SIGNED_DOCA_BY_DRIVER_VERSION = {
+    "26.04-1.1.0.0": "3.4.1",
+    "26.07-0.7.7.0": "3.5.0",
+    "2610.0.60-1": "3.6.0",
+}
 
 
 def scheduled_stability(builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -70,9 +76,14 @@ def mode_data(history: dict[str, Any], mode: str) -> dict[str, Any]:
                 continue
             if pair_mode != pair["mode"] or pair.get("validation") != validation:
                 pair = {**pair, "mode": pair_mode, "validation": validation}
+            driver = pair["driver_requested"]
+            if mode == "signed" and not driver.get("doca_version"):
+                doca_version = SIGNED_DOCA_BY_DRIVER_VERSION.get(driver.get("version", ""))
+                if doca_version:
+                    pair = {**pair, "driver_requested": {**driver, "doca_version": doca_version}}
             image_target = re.search(
                 r"-((?:rhcos|rhel)\d+(?:\.\d+)+)-(amd64|arm64|ppc64le|s390x)$",
-                pair["driver_requested"].get("image", ""),
+                driver.get("image", ""),
             )
             if image_target:
                 pair = {**pair, "image_target": f"{image_target[1]} / {image_target[2]}"}
