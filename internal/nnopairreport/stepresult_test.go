@@ -21,12 +21,13 @@ func TestWriteStepResultWritesJSONFile(t *testing.T) {
 		status   = "passed"
 	)
 	result := StepResult{
-		JobName: "periodic-ci-example",
-		BuildID: "100",
-		Step:    stepName,
-		Attempt: "100",
-		Status:  status,
-		Checks:  map[string]string{"nno_deployment": status},
+		JobName:            "periodic-ci-example",
+		BuildID:            "100",
+		Step:               stepName,
+		Attempt:            "100",
+		Status:             status,
+		DefaultOFEDVersion: "doca3.6.0-26.10-070000-1",
+		Checks:             map[string]string{"nno_deployment": status},
 	}
 	if err := WriteStepResult(directory, result); err != nil {
 		t.Fatal(err)
@@ -56,6 +57,9 @@ func TestWriteStepResultWritesJSONFile(t *testing.T) {
 	}
 	if written["attempt"] != "100" {
 		t.Fatalf("attempt was not recorded: %s", content)
+	}
+	if written["nno_default_ofed_version"] != result.DefaultOFEDVersion {
+		t.Fatalf("NNO default OFED version was not recorded: %s", content)
 	}
 	for _, field := range []string{"ocp_version", "nno_csv_version", "skip_reason", "configured_ofed_driver", "precompiled_selection"} {
 		if _, present := written[field]; present {

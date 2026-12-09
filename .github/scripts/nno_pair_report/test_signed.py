@@ -106,6 +106,37 @@ class SignedResultsTests(unittest.TestCase):
         request["pairs"][0]["driver_requested"] = {"image": IMAGE}
         self.assertEqual(self.pair()["status"], "passed")
 
+    def test_reports_the_csv_default_separately_from_the_signed_driver(self):
+        self.result("deploy")["nno_default_ofed_version"] = "doca3.7.1-27.01-0.8.1.0-1"
+        self.result("gpudirect")["nno_default_ofed_version"] = "doca3.8.0-27.04-0.8.2.0-1"
+        pair = self.pair()
+
+        self.assertEqual(pair["nno_default_ofed_version"], "doca3.7.1-27.01-0.8.1.0-1")
+        self.assertEqual(pair["driver_requested"]["doca_version"], "")
+        self.assertEqual(pair["driver_requested"]["version"], VERSION)
+        self.assertEqual(pair["status"], "passed")
+
+    def test_backfills_a_saved_build_and_reuses_the_result_after_refresh(self):
+        def deploy_log(version):
+            examples = [{"kind": "NicNodePolicy", "spec": {"ofedDriver": {"version": "ignored"}}},
+                        {"kind": "NicClusterPolicy", "spec": {"ofedDriver": {"version": version}}}]
+            return "glog] almExamples block from clusterCSV  is : " + json.dumps(examples, indent=2) + "\n"
+
+        version = "doca3.6.0-26.10-070000-1"
+        self.assertEqual(signed.default_ofed_from_deploy_log(deploy_log(version) + deploy_log("doca3.7.0-tag")), "")
+        baseline = collect.merge_builds({}, [normalize(self.root, self.records)])
+        with patch.object(collect.gcs_utils, "fetch_gcs_file_content", return_value=deploy_log(version)) as fetch:
+            collect.backfill_nno_default_ofed(baseline, {})
+        fetch.assert_called_once_with(self.root + "/artifacts/nno-signed/nno-install-signed-driver/build-log.txt")
+
+        refreshed = collect.merge_builds(baseline, [normalize(self.root, self.records)])
+        with patch.object(collect.gcs_utils, "fetch_gcs_file_content") as fetch:
+            collect.backfill_nno_default_ofed(refreshed, baseline)
+        fetch.assert_not_called()
+        pair = refreshed["builds"][0]["pairs"][0]
+        self.assertEqual(pair["nno_default_ofed_version"], version)
+        self.assertEqual(pair["driver_requested"]["doca_version"], "")
+
     def test_automatic_selection_preserves_digest_types(self):
         root, records = artifacts(signed.AUTOMATIC_JOB)
         discovery(root, records)
