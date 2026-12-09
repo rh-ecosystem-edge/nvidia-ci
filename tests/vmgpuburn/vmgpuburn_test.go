@@ -2,6 +2,7 @@ package vmgpuburn
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -365,12 +366,14 @@ func runInGuest(host string, port int, command string, timeout time.Duration) (s
 	return string(output), nil
 }
 
-// buildDriverInstallScript returns a shell script that installs the NVIDIA
-// driver in the guest VM. The script uses the repo-file approach with
-// module_hotfixes=1 and the 535 driver branch (compatible with the CS9 kernel).
-// It also blacklists nouveau and triggers a reboot.
+// buildDriverInstallScript returns a single-line cloud-init runcmd entry that
+// installs the NVIDIA driver in the guest VM. The shell script is base64-
+// encoded so it embeds safely in the cloud-init YAML (multi-line plain
+// scalars would produce invalid YAML). The script uses the repo-file approach
+// with module_hotfixes=1 and the 535 driver branch (compatible with the CS9
+// kernel). It also blacklists nouveau and triggers a reboot.
 func buildDriverInstallScript() string {
-	return `bash -c '
+	script := `#!/bin/bash
 # Repo files (module_hotfixes=1 is critical for modular filtering)
 sudo tee /etc/yum.repos.d/cs9.repo >/dev/null <<REPOS
 [cs9-base]
@@ -420,7 +423,9 @@ echo "options nouveau modeset=0" | sudo tee -a /etc/modprobe.d/blacklist-nouveau
 # Rebuild initramfs and reboot
 sudo dracut --force >/dev/null 2>&1
 sudo reboot
-'`
+`
+	encoded := base64.StdEncoding.EncodeToString([]byte(script))
+	return fmt.Sprintf("echo %s | base64 -d | sudo bash", encoded)
 }
 
 // waitForNvidiaSMI polls until nvidia-smi is available in the guest.

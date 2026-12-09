@@ -19,6 +19,13 @@ var vmGVR = schema.GroupVersionResource{
 	Resource: "virtualmachines",
 }
 
+// secretGVR identifies the core/v1 secrets resource.
+var secretGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "secrets",
+}
+
 // vmiGVR identifies the kubevirt.io/v1 virtualmachineinstances resource.
 var vmiGVR = schema.GroupVersionResource{
 	Group:    KubevirtAPIGroup,
@@ -333,9 +340,15 @@ func (b *Builder) WithNodeSelector(selector map[string]string) *Builder {
 	return b
 }
 
-// Create creates the VirtualMachine on the cluster.
+// Create creates the VirtualMachine on the cluster. If the inline cloud-init
+// userData exceeds the admission webhook's size limit, it is offloaded to a
+// Secret and referenced via cloudInitNoCloud.userDataSecretRef.
 func (b *Builder) Create() (*Builder, error) {
 	if valid, err := b.validate(); !valid {
+		return b, err
+	}
+
+	if err := b.offloadLargeUserData(); err != nil {
 		return b, err
 	}
 
@@ -350,6 +363,86 @@ func (b *Builder) Create() (*Builder, error) {
 	return b, nil
 }
 
+// offloadLargeUserData moves the cloud-init userData into a Secret when it
+// exceeds the inline size limit, replacing it with a userDataSecretRef.
+func (b *Builder) offloadLargeUserData() error {
+	volumes, found, _ := unstructured.NestedSlice(b.Definition.Object,
+		"spec", "template", "spec", "volumes")
+	if !found {
+		return nil
+	}
+
+	for i, v := range volumes {
+		vol, ok := v.(map[string]interface{})
+		if !ok || vol["name"] != "cloudinitdisk" {
+			continue
+		}
+
+		cloudInit, ok := vol["cloudInitNoCloud"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		userData, ok := cloudInit["userData"].(string)
+		if !ok || len(userData) <= CloudInitUserDataLimit {
+			continue
+		}
+
+		secretName := b.Definition.GetName() + "-cloudinit"
+		secret := &unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"apiVersion": "v1",
+				"kind":       "Secret",
+				"metadata": map[string]interface{}{
+					"name":      secretName,
+					"namespace": b.Definition.GetNamespace(),
+				},
+				"type": "Opaque",
+				"stringData": map[string]interface{}{
+					CloudInitSecretKey: userData,
+				},
+			},
+		}
+
+		_, err := b.apiClient.Resource(secretGVR).Namespace(b.Definition.GetNamespace()).
+			Create(context.TODO(), secret, metav1.CreateOptions{})
+		if err != nil {
+			if !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("failed to create cloud-init Secret %s/%s: %w",
+					b.Definition.GetNamespace(), secretName, err)
+			}
+
+			// Update the existing secret with the current userdata
+			existing, err := b.apiClient.Resource(secretGVR).Namespace(b.Definition.GetNamespace()).
+				Get(context.TODO(), secretName, metav1.GetOptions{})
+			if err != nil {
+				return fmt.Errorf("failed to get existing cloud-init Secret %s/%s: %w",
+					b.Definition.GetNamespace(), secretName, err)
+			}
+			_ = unstructured.SetNestedField(existing.Object, userData, "stringData", CloudInitSecretKey)
+			_, err = b.apiClient.Resource(secretGVR).Namespace(b.Definition.GetNamespace()).
+				Update(context.TODO(), existing, metav1.UpdateOptions{})
+			if err != nil {
+				return fmt.Errorf("failed to update cloud-init Secret %s/%s: %w",
+					b.Definition.GetNamespace(), secretName, err)
+			}
+		}
+
+		// Replace inline userData with the secret reference
+		delete(cloudInit, "userData")
+		cloudInit["userDataSecretRef"] = map[string]interface{}{
+			"name": secretName,
+		}
+		volumes[i] = vol
+		_ = unstructured.SetNestedSlice(b.Definition.Object, volumes,
+			"spec", "template", "spec", "volumes")
+
+		break
+	}
+
+	return nil
+}
+
 // Delete removes the VirtualMachine from the cluster. It is idempotent:
 // deleting a VM that does not exist is not an error.
 func (b *Builder) Delete() error {
@@ -359,11 +452,18 @@ func (b *Builder) Delete() error {
 
 	err := b.apiClient.Resource(vmGVR).Namespace(b.Definition.GetNamespace()).
 		Delete(context.TODO(), b.Definition.GetName(), metav1.DeleteOptions{})
-	if err != nil && apierrors.IsNotFound(err) {
-		return nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
 
-	return err
+	// Clean up the offloaded cloud-init Secret (if any)
+	secretErr := b.apiClient.Resource(secretGVR).Namespace(b.Definition.GetNamespace()).
+		Delete(context.TODO(), b.Definition.GetName()+"-cloudinit", metav1.DeleteOptions{})
+	if secretErr != nil && !apierrors.IsNotFound(secretErr) {
+		return secretErr
+	}
+
+	return nil
 }
 
 // Exists checks whether the VirtualMachine exists on the cluster.

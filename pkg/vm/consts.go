@@ -51,4 +51,14 @@ const (
 
 	// CloudUser is the default user created by cloud-init in the guest.
 	CloudUser = "cloud-user"
+
+	// CloudInitUserDataLimit is the maximum size of inline cloud-init
+	// userData accepted by the kubevirt.io admission webhook. Payloads
+	// larger than this are offloaded to a Secret and referenced via
+	// cloudInitNoCloud.userDataSecretRef.
+	CloudInitUserDataLimit = 2048
+
+	// CloudInitSecretKey is the key in the cloud-init Secret holding the
+	// userData payload.
+	CloudInitSecretKey = "userdata"
 )
