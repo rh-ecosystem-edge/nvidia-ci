@@ -428,9 +428,10 @@ func (b *Builder) offloadLargeUserData() error {
 			}
 		}
 
-		// Replace inline userData with the secret reference
+		// Replace inline userData with the secret reference. Newer KubeVirt
+		// (CNV 4.22+) renamed userDataSecretRef to secretRef.
 		delete(cloudInit, "userData")
-		cloudInit["userDataSecretRef"] = map[string]interface{}{
+		cloudInit["secretRef"] = map[string]interface{}{
 			"name": secretName,
 		}
 		volumes[i] = vol
