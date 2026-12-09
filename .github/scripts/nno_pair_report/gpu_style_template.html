@@ -162,8 +162,8 @@
     function pairLabel(pair) {
       const parts=driverParts(pair.driver);
       const doca=pair.docaVersion||parts?.doca;
-      const defaultDoca=report.mode==="signed" ? driverParts(pair.chosen?.pair.nno_default_ofed_version)?.doca : "";
-      return `NNO ${pair.nno||"not observed"} · ${defaultDoca?`NNO default DOCA ${defaultDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
+      const nnoDoca=report.mode==="signed" ? driverParts(pair.chosen?.pair.nno_default_ofed_version)?.doca : "";
+      return `NNO ${pair.nno||"not observed"} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
     }
     function pairDetails(parent,pair) {
       const item=add(parent,"li","","detail-item");
