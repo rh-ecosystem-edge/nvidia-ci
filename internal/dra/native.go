@@ -12,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // NativeDRADriver deploys the DRA driver using the GPU Operator's native
@@ -298,6 +299,12 @@ func CleanupNativeDRADriver(apiClient *clients.Settings, result *NativeDRAResult
 		if err := json.Unmarshal([]byte(result.ClusterPolicyDefinition), &clusterPolicy); err != nil {
 			return fmt.Errorf("failed to unmarshal saved ClusterPolicy definition: %w", err)
 		}
+
+		// Clear server-managed metadata fields that cannot be set on Create()
+		clusterPolicy.ResourceVersion = ""
+		clusterPolicy.UID = ""
+		clusterPolicy.CreationTimestamp = metav1.Time{}
+		clusterPolicy.ManagedFields = nil
 
 		clusterPolicyBuilder := nvidiagpu.NewBuilderFromDefinition(apiClient, &clusterPolicy)
 
