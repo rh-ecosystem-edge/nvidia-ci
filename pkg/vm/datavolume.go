@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -104,6 +105,37 @@ func NewDataVolumeFromHTTP(apiClient *clients.Settings, name, namespace, size, s
 	return builder
 }
 
+// NewDataVolumeFromClone creates a DataVolume builder that clones an existing
+// PVC-backed DataVolume. The source may live in a different namespace; with
+// WaitForFirstConsumer storage the clone populates once a VM consumes the
+// new DataVolume.
+func NewDataVolumeFromClone(apiClient *clients.Settings, name, namespace, size, storageClass,
+	sourceName, sourceNamespace string) *DataVolumeBuilder {
+	builder := NewDataVolumeBuilder(apiClient, name, namespace, size, storageClass)
+	if builder.errorMsg != "" {
+		return builder
+	}
+
+	// Replace the upload source with a PVC clone source
+	if err := unstructured.SetNestedField(builder.Definition.Object,
+		map[string]interface{}{
+			"name":      sourceName,
+			"namespace": sourceNamespace,
+		}, "spec", "source", "pvc"); err != nil {
+		builder.errorMsg = fmt.Sprintf("failed to set clone source: %v", err)
+		return builder
+	}
+	unstructured.RemoveNestedField(builder.Definition.Object, "spec", "source", "upload")
+
+	return builder
+}
+
+// GetDataVolume fetches an existing DataVolume.
+func GetDataVolume(apiClient *clients.Settings, name, namespace string) (*unstructured.Unstructured, error) {
+	return apiClient.Resource(dataVolumeGVR).Namespace(namespace).
+		Get(context.TODO(), name, metav1.GetOptions{})
+}
+
 // Create creates the DataVolume on the cluster.
 func (b *DataVolumeBuilder) Create() (*DataVolumeBuilder, error) {
 	if valid, err := b.validate(); !valid {
@@ -121,14 +153,20 @@ func (b *DataVolumeBuilder) Create() (*DataVolumeBuilder, error) {
 	return b, nil
 }
 
-// Delete removes the DataVolume from the cluster.
+// Delete removes the DataVolume from the cluster. It is idempotent:
+// deleting a DataVolume that does not exist is not an error.
 func (b *DataVolumeBuilder) Delete() error {
 	if valid, err := b.validate(); !valid {
 		return err
 	}
 
-	return b.apiClient.Resource(dataVolumeGVR).Namespace(b.Definition.GetNamespace()).
+	err := b.apiClient.Resource(dataVolumeGVR).Namespace(b.Definition.GetNamespace()).
 		Delete(context.TODO(), b.Definition.GetName(), metav1.DeleteOptions{})
+	if err != nil && apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	return err
 }
 
 // Exists checks whether the DataVolume exists on the cluster.

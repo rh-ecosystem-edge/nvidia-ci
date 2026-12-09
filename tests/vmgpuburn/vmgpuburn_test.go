@@ -40,6 +40,10 @@ const (
 
 	// sshConnectTimeout is per-connection timeout for SSH attempts.
 	sshConnectTimeout = 10 * time.Second
+
+	// vmCloneRunningTimeout bounds the wait for the VM to reach Running,
+	// including the DataVolume clone population (WFSC) and first boot.
+	vmCloneRunningTimeout = 10 * time.Minute
 )
 
 var (
@@ -63,6 +67,7 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 	var vmBuilder *vm.Builder
 	var sshPort int
 	var nodeIP string
+	var dataVolumeName string
 
 	BeforeAll(func() {
 		By("Verifying CNV is installed")
@@ -81,11 +86,15 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 			"no nvidia.com GPU resource found on any node - sandbox device plugin may not be running")
 
 		By("Determining the DataVolume for the guest image")
-		dataVolumeName := os.Getenv("VMGPUBURN_DATAVOLUME")
-		if dataVolumeName == "" {
-			dataVolumeName = "a2-guest" // default from the PoC
+		goldenDataVolumeName := os.Getenv("VMGPUBURN_DATAVOLUME")
+		if goldenDataVolumeName == "" {
+			goldenDataVolumeName = "a2-guest" // default from the PoC
 		}
-		glog.V(gpuparams.GpuLogLevel).Infof("Using DataVolume: %s", dataVolumeName)
+		sourceNamespace := os.Getenv("VMGPUBURN_SOURCE_NAMESPACE")
+		if sourceNamespace == "" {
+			sourceNamespace = "virtual-machines"
+		}
+		glog.V(gpuparams.GpuLogLevel).Infof("Using DataVolume: %s/%s", sourceNamespace, goldenDataVolumeName)
 
 		By("Determining the SSH public key")
 		sshPublicKey := os.Getenv("VMGPUBURN_SSH_PUBLIC_KEY")
@@ -101,6 +110,10 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 		By("Creating the test namespace")
 		err = createTestNamespace()
 		Expect(err).ToNot(HaveOccurred(), "error creating test namespace: %v", err)
+
+		By("Cloning the guest image DataVolume into the test namespace")
+		dataVolumeName, err = cloneGuestDataVolume(goldenDataVolumeName, sourceNamespace)
+		Expect(err).ToNot(HaveOccurred(), "error cloning guest DataVolume: %v", err)
 
 		By("Creating the VM with GPU passthrough and driver installation")
 		vmBuilder = vm.NewBuilder(inittools.APIClient, "gpuburn-vm", vmNamespace).
@@ -124,7 +137,7 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 
 		By("Waiting for the VM to be Running and Ready")
 		err = vm.WaitUntilVMIRunning(inittools.APIClient, "gpuburn-vm", vmNamespace,
-			vm.VMIRunningInterval, vm.VMIRunningTimeout)
+			vm.VMIRunningInterval, vmCloneRunningTimeout)
 		Expect(err).ToNot(HaveOccurred(), "VM did not become Running: %v", err)
 
 		By("Creating a NodePort service for SSH access")
@@ -144,6 +157,9 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 			err := vmBuilder.Delete()
 			Expect(err).ToNot(HaveOccurred(), "error deleting VM: %v", err)
 		}
+
+		By("Cleaning up the clone DataVolume")
+		cleanupCloneDataVolume()
 
 		By("Cleaning up the SSH service")
 		deleteSSHNodePort()
@@ -275,6 +291,40 @@ func createSSHNodePort() (int, error) {
 func deleteSSHNodePort() {
 	_ = inittools.APIClient.Resource(serviceGVR).Namespace(vmNamespace).
 		Delete(context.TODO(), sshNodePortServiceName, metav1.DeleteOptions{})
+}
+
+// cloneGuestDataVolume clones the golden guest-image DataVolume from
+// sourceNamespace into the test namespace and returns the clone's name.
+// The clone inherits the golden DataVolume's storage class and size so it
+// works on any cluster where the golden image was uploaded.
+func cloneGuestDataVolume(goldenName, sourceNamespace string) (string, error) {
+	golden, err := vm.GetDataVolume(inittools.APIClient, goldenName, sourceNamespace)
+	if err != nil {
+		return "", fmt.Errorf("golden DataVolume %s/%s not found (upload it first): %w",
+			sourceNamespace, goldenName, err)
+	}
+
+	storageClass, _, _ := unstructured.NestedString(golden.Object,
+		"spec", "pvc", "storageClassName")
+	size, _, _ := unstructured.NestedString(golden.Object,
+		"spec", "pvc", "resources", "requests", "storage")
+
+	cloneName := "gpuburn-vm-root"
+	builder := vm.NewDataVolumeFromClone(inittools.APIClient, cloneName, vmNamespace,
+		size, storageClass, goldenName, sourceNamespace)
+
+	if _, err := builder.Create(); err != nil {
+		return "", fmt.Errorf("failed to create clone DataVolume: %w", err)
+	}
+
+	return cloneName, nil
+}
+
+// cleanupCloneDataVolume removes the cloned guest-image DataVolume (if any).
+func cleanupCloneDataVolume() {
+	builder := vm.NewDataVolumeFromClone(inittools.APIClient, "gpuburn-vm-root", vmNamespace,
+		"", "", "unused", "unused")
+	_ = builder.Delete()
 }
 
 // createTestNamespace creates the test namespace (idempotent) and labels it
