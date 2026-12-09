@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
@@ -290,8 +291,15 @@ func CleanupNativeDRADriver(apiClient *clients.Settings, result *NativeDRAResult
 	if result.ClusterPolicyExisted && result.ClusterPolicyDefinition != "" {
 		glog.V(gpuparams.GpuLogLevel).Infof("Restoring ClusterPolicy from saved definition")
 
-		clusterPolicyBuilder := nvidiagpu.NewBuilderFromObjectString(
-			apiClient, result.ClusterPolicyDefinition)
+		// Unmarshal the saved definition directly into a ClusterPolicy struct
+		// (NewBuilderFromObjectString expects alm-examples array format,
+		// which is incompatible with a single saved object)
+		var clusterPolicy nvidiagpuv1.ClusterPolicy
+		if err := json.Unmarshal([]byte(result.ClusterPolicyDefinition), &clusterPolicy); err != nil {
+			return fmt.Errorf("failed to unmarshal saved ClusterPolicy definition: %w", err)
+		}
+
+		clusterPolicyBuilder := nvidiagpu.NewBuilderFromDefinition(apiClient, &clusterPolicy)
 
 		if !clusterPolicyBuilder.Exists() {
 			_, err := clusterPolicyBuilder.Create()
