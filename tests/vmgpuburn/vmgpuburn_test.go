@@ -175,6 +175,9 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 
 		By("Waiting for NVIDIA driver to be installed (cloud-init runcmd)")
 		driverReady := waitForNvidiaSMI(nodeIP, sshPort)
+		if !driverReady {
+			gatherGuestDiagnostics(nodeIP, sshPort)
+		}
 		Expect(driverReady).To(BeTrue(), "NVIDIA driver did not become available within timeout - check cloud-init logs in the guest")
 
 		By("Copying gpu_burn and compare.ptx into the guest")
@@ -483,7 +486,7 @@ sudo reboot
 func waitForNvidiaSMI(host string, port int) bool {
 	// After the driver install + reboot, SSH will drop and come back.
 	// Wait for SSH to be available again, then check for nvidia-smi.
-	for i := 0; i < 60; i++ {
+	for i := 0; i < 120; i++ {
 		output, err := runInGuest(host, port, "nvidia-smi", 10*time.Second)
 		if err == nil && strings.Contains(output, "NVIDIA") {
 			return true
@@ -491,6 +494,31 @@ func waitForNvidiaSMI(host string, port int) bool {
 		time.Sleep(15 * time.Second)
 	}
 	return false
+}
+
+// gatherGuestDiagnostics collects cloud-init and driver state from the guest
+// to diagnose driver-installation failures. Output goes to the GinkgoWriter
+// so it appears in the failure report. Best-effort: failures to collect
+// are ignored.
+func gatherGuestDiagnostics(host string, port int) {
+	commands := []string{
+		"cloud-init status --long 2>&1 || true",
+		"sudo tail -n 150 /var/log/cloud-init-output.log 2>&1 || true",
+		"rpm -qa 2>/dev/null | grep -i nvidia | head -20 || true",
+		"lsmod | grep -E 'nvidia|nouveau' || true",
+		"uptime",
+	}
+
+	fmt.Fprintln(GinkgoWriter, "=== guest diagnostics after driver wait failure ===")
+	for _, cmd := range commands {
+		output, err := runInGuest(host, port, cmd, 30*time.Second)
+		if err != nil {
+			fmt.Fprintf(GinkgoWriter, "--- [%s] collection failed: %v\n", cmd, err)
+			continue
+		}
+		fmt.Fprintf(GinkgoWriter, "--- [%s]:\n%s\n", cmd, output)
+	}
+	fmt.Fprintln(GinkgoWriter, "=== end guest diagnostics ===")
 }
 
 // copyGPUBurnToGuest copies the gpu_burn binary and compare.ptx from the
