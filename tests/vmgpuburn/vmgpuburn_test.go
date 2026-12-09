@@ -18,6 +18,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/vm"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -95,6 +96,10 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 			}
 			sshPublicKey = strings.TrimSpace(string(keyData))
 		}
+
+		By("Creating the test namespace")
+		err = createTestNamespace()
+		Expect(err).ToNot(HaveOccurred(), "error creating test namespace: %v", err)
 
 		By("Creating the VM with GPU passthrough and driver installation")
 		vmBuilder = vm.NewBuilder(inittools.APIClient, "gpuburn-vm", vmNamespace).
@@ -269,6 +274,31 @@ func createSSHNodePort() (int, error) {
 func deleteSSHNodePort() {
 	_ = inittools.APIClient.Resource(serviceGVR).Namespace(vmNamespace).
 		Delete(context.TODO(), sshNodePortServiceName, metav1.DeleteOptions{})
+}
+
+// createTestNamespace creates the test namespace (idempotent) and labels it
+// privileged so the VM pod can run.
+func createTestNamespace() error {
+	ns := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "v1",
+			"kind":       "Namespace",
+			"metadata": map[string]interface{}{
+				"name": vmNamespace,
+				"labels": map[string]interface{}{
+					"pod-security.kubernetes.io/enforce": "privileged",
+				},
+			},
+		},
+	}
+
+	_, err := inittools.APIClient.Resource(nsGVR).
+		Create(context.TODO(), ns, metav1.CreateOptions{})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("failed to create namespace %s: %w", vmNamespace, err)
+	}
+
+	return nil
 }
 
 // deleteTestNamespace removes the test namespace.

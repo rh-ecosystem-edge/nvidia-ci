@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -349,14 +350,20 @@ func (b *Builder) Create() (*Builder, error) {
 	return b, nil
 }
 
-// Delete removes the VirtualMachine from the cluster.
+// Delete removes the VirtualMachine from the cluster. It is idempotent:
+// deleting a VM that does not exist is not an error.
 func (b *Builder) Delete() error {
 	if valid, err := b.validate(); !valid {
 		return err
 	}
 
-	return b.apiClient.Resource(vmGVR).Namespace(b.Definition.GetNamespace()).
+	err := b.apiClient.Resource(vmGVR).Namespace(b.Definition.GetNamespace()).
 		Delete(context.TODO(), b.Definition.GetName(), metav1.DeleteOptions{})
+	if err != nil && apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	return err
 }
 
 // Exists checks whether the VirtualMachine exists on the cluster.
