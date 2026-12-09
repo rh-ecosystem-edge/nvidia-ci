@@ -170,6 +170,22 @@ var _ = Describe("EnvPrep", Label(tsparams.EnvPrepLabelSuite), func() {
 				nodeNames, err)
 		})
 
+		// This It switches the cluster to VM passthrough mode: the GPU
+		// operator's sandboxWorkloads is enabled (binding GPUs to vfio-pci)
+		// and the CNV HyperConverged CR is patched with permittedHostDevices
+		// so kubevirt can consume the sandbox device-plugin resources.
+		// After this step, GPUs are NOT available to container workloads —
+		// they are reserved for virtual machines.
+		It("Enable VM passthrough mode (GPUs reserved for VMs)", Label("vm-passthrough"), func() {
+
+			By("Switch to VM passthrough mode (ClusterPolicy + HCO)")
+			pciInfo, err := cnv.EnableVMPassthrough(inittools.APIClient, glog.Level(cnv.LogLevel))
+			Expect(err).ToNot(HaveOccurred(), "failed to enable VM passthrough: %v", err)
+
+			glog.V(cnv.LogLevel).Infof("VM passthrough active: PCI selector=%s, resource=%s",
+				pciInfo.VendorDeviceID, pciInfo.ResourceName)
+		})
+
 		// This It configures node-local VM disk storage via the HostPath
 		// Provisioner (cloud-backed PVCs cannot be mounted by VMs running on
 		// bare-metal workers), and validates the full provisioning path with a
