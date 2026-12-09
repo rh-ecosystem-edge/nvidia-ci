@@ -31,7 +31,7 @@ const (
 	sshNodePortServiceName = "vm-gpuburn-ssh"
 
 	// gpuBurnCommand is the command executed in the guest to run the burn.
-	gpuBurnCommand = "/usr/local/bin/gpu_burn 60"
+	gpuBurnCommand = "cd /tmp && ./gpu_burn 60"
 
 	// gpuBurnTimeout bounds the wait for the burn to complete in the guest.
 	gpuBurnTimeout = 3 * time.Minute
@@ -96,7 +96,7 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 			sshPublicKey = strings.TrimSpace(string(keyData))
 		}
 
-		By("Creating the VM with GPU passthrough")
+		By("Creating the VM with GPU passthrough and driver installation")
 		vmBuilder = vm.NewBuilder(inittools.APIClient, "gpuburn-vm", vmNamespace).
 			WithGPUs(vm.GPUSpec{
 				DeviceName: gpuResourceName,
@@ -106,6 +106,11 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 			WithRootDiskPVC(dataVolumeName).
 			WithMemory("8Gi").
 			WithCores(4)
+
+		// Add driver installation via cloud-init runcmd (the base RHEL image
+		// does not have the NVIDIA driver — this installs it at first boot)
+		driverInstallScript := buildDriverInstallScript()
+		vmBuilder.WithCloudInitRuncmd(driverInstallScript)
 
 		created, err := vmBuilder.Create()
 		Expect(err).ToNot(HaveOccurred(), "error creating VM: %v", err)
@@ -145,6 +150,14 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 		By("Waiting for SSH to become available")
 		sshReady := waitForSSH(nodeIP, sshPort)
 		Expect(sshReady).To(BeTrue(), "SSH did not become available within timeout")
+
+		By("Waiting for NVIDIA driver to be installed (cloud-init runcmd)")
+		driverReady := waitForNvidiaSMI(nodeIP, sshPort)
+		Expect(driverReady).To(BeTrue(), "NVIDIA driver did not become available within timeout - check cloud-init logs in the guest")
+
+		By("Copying gpu_burn and compare.ptx into the guest")
+		err := copyGPUBurnToGuest(nodeIP, sshPort)
+		Expect(err).ToNot(HaveOccurred(), "failed to copy gpu_burn to guest: %v", err)
 
 		By("Running gpu_burn inside the guest VM")
 		output, err := runInGuest(nodeIP, sshPort, gpuBurnCommand, gpuBurnTimeout)
@@ -320,4 +333,153 @@ func runInGuest(host string, port int, command string, timeout time.Duration) (s
 	}
 
 	return string(output), nil
+}
+
+// buildDriverInstallScript returns a shell script that installs the NVIDIA
+// driver in the guest VM. The script uses the repo-file approach with
+// module_hotfixes=1 and the 535 driver branch (compatible with the CS9 kernel).
+// It also blacklists nouveau and triggers a reboot.
+func buildDriverInstallScript() string {
+	return `bash -c '
+# Repo files (module_hotfixes=1 is critical for modular filtering)
+sudo tee /etc/yum.repos.d/cs9.repo >/dev/null <<REPOS
+[cs9-base]
+name=CentOS Stream 9 Base
+baseurl=https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/
+enabled=1
+gpgcheck=0
+module_hotfixes=1
+
+[cs9-app]
+name=CentOS Stream 9 AppStream
+baseurl=https://mirror.stream.centos.org/9-stream/AppStream/x86_64/os/
+enabled=1
+gpgcheck=0
+module_hotfixes=1
+REPOS
+
+sudo tee /etc/yum.repos.d/nvidia.repo >/dev/null <<NVIDIA
+[cuda-rhel9-x86_64]
+name=NVIDIA CUDA RHEL9
+baseurl=https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/
+enabled=1
+gpgcheck=0
+module_hotfixes=1
+NVIDIA
+
+# Install EPEL (for dkms)
+sudo dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm >/dev/null 2>&1
+
+# Install kernel + devel + build tools
+sudo dnf install -y kernel kernel-devel gcc make dkms >/dev/null 2>&1
+
+# Enable the 535 driver branch (compatible with the CS9 kernel)
+sudo dnf module reset nvidia-driver -y >/dev/null 2>&1
+sudo dnf module enable nvidia-driver:535-dkms -y >/dev/null 2>&1
+
+# Install the driver
+sudo dnf install -y nvidia-driver >/dev/null 2>&1
+
+# Install CUDA runtime libs
+sudo dnf install -y cuda-libraries-12-2 cuda-cudart-12-2 libcublas-12-2 >/dev/null 2>&1
+
+# Blacklist nouveau
+echo "blacklist nouveau" | sudo tee /etc/modprobe.d/blacklist-nouveau.conf >/dev/null
+echo "options nouveau modeset=0" | sudo tee -a /etc/modprobe.d/blacklist-nouveau.conf >/dev/null
+
+# Rebuild initramfs and reboot
+sudo dracut --force >/dev/null 2>&1
+sudo reboot
+'`
+}
+
+// waitForNvidiaSMI polls until nvidia-smi is available in the guest.
+// The driver installation via cloud-init takes 5-10 minutes including reboot.
+func waitForNvidiaSMI(host string, port int) bool {
+	// After the driver install + reboot, SSH will drop and come back.
+	// Wait for SSH to be available again, then check for nvidia-smi.
+	for i := 0; i < 60; i++ {
+		output, err := runInGuest(host, port, "nvidia-smi", 10*time.Second)
+		if err == nil && strings.Contains(output, "NVIDIA") {
+			return true
+		}
+		time.Sleep(15 * time.Second)
+	}
+	return false
+}
+
+// copyGPUBurnToGuest copies the gpu_burn binary and compare.ptx from the
+// test runner to the guest VM via SCP.
+func copyGPUBurnToGuest(host string, port int) error {
+	// Extract gpu_burn and compare.ptx from the container image
+	gpuBurnPath, comparePtxPath, err := extractGPUBurnFiles()
+	if err != nil {
+		return fmt.Errorf("failed to extract gpu_burn files: %w", err)
+	}
+
+	// SCP both files to the guest
+	scpArgs := []string{
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		"-i", os.Getenv("HOME") + "/.ssh/id_rsa",
+		"-P", fmt.Sprintf("%d", port),
+		gpuBurnPath, comparePtxPath,
+		fmt.Sprintf("cloud-user@%s:/tmp/", host),
+	}
+
+	cmd := exec.Command("scp", scpArgs...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("SCP failed: %w (output: %s)", err, string(output))
+	}
+
+	// Make gpu_burn executable
+	_, err = runInGuest(host, port, "chmod +x /tmp/gpu_burn", 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("failed to chmod gpu_burn: %w", err)
+	}
+
+	return nil
+}
+
+// extractGPUBurnFiles extracts the gpu_burn binary and compare.ptx from the
+// container image into a temporary directory on the test runner.
+func extractGPUBurnFiles() (gpuBurnPath, comparePtxPath string, err error) {
+	tmpDir := "/tmp/nvidia-ci-gpuburn"
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return "", "", fmt.Errorf("failed to create temp dir: %w", err)
+	}
+
+	gpuBurnPath = tmpDir + "/gpu_burn"
+	comparePtxPath = tmpDir + "/compare.ptx"
+
+	// Check if files already exist (from a previous run)
+	if _, err := os.Stat(gpuBurnPath); err == nil {
+		if _, err := os.Stat(comparePtxPath); err == nil {
+			return gpuBurnPath, comparePtxPath, nil
+		}
+	}
+
+	// Extract from the container image using podman
+	cid, err := exec.Command("podman", "create", "--rm",
+		"quay.io/wabouham/gpu_burn_amd64:ubi9").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create container: %w", err)
+	}
+	containerID := strings.TrimSpace(string(cid))
+	defer func() { _ = exec.Command("podman", "rm", containerID).Run() }()
+
+	// Extract gpu_burn
+	cmd := exec.Command("podman", "cp", containerID+":/app/gpu_burn", gpuBurnPath)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return "", "", fmt.Errorf("failed to extract gpu_burn: %w (output: %s)", err, string(output))
+	}
+
+	// Extract compare.ptx
+	cmd = exec.Command("podman", "cp", containerID+":/app/compare.ptx", comparePtxPath)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return "", "", fmt.Errorf("failed to extract compare.ptx: %w (output: %s)", err, string(output))
+	}
+
+	return gpuBurnPath, comparePtxPath, nil
 }
