@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -23,8 +24,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 )
 
@@ -32,10 +36,17 @@ const (
 	thanosQuerierInClusterURL = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
 	thanosQuerierRouteName    = "thanos-querier"
 	monitoringNamespace       = "openshift-monitoring"
-	saName                    = "dcgm-metrics-test-reader"
-	crbName                   = "dcgm-metrics-test-monitoring-view"
-	tokenExpirationSeconds    = int64(3600)
-	tempExposureQuery         = `{__name__=~"DCGM_FI_DEV_GPU_TEMP.*"}`
+	dashboardConfigNamespace  = "openshift-config-managed"
+	dcgmDashboardConfigMap    = "nvidia-dcgm-exporter-dashboard"
+	dcgmDashboardDataKey      = "dcgm-exporter-dashboard.json"
+	consoleDashboardLabelKey  = "console.openshift.io/dashboard"
+	consoleDashboardLabel     = consoleDashboardLabelKey + "=true"
+	// Official Grafana dashboard JSON used by NVIDIA OpenShift docs.
+	dcgmDashboardJSONURL   = "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/main/grafana/dcgm-exporter-dashboard.json"
+	saName                 = "dcgm-metrics-test-reader"
+	crbName                = "dcgm-metrics-test-monitoring-view"
+	tokenExpirationSeconds = int64(3600)
+	tempExposureQuery      = `{__name__=~"DCGM_FI_DEV_GPU_TEMP.*"}`
 	// timestamp() returns the scrape/sample time as the numeric value, which is
 	// stable across instant-query evaluations; Value[0] alone is not.
 	tempTimestampQuery = `timestamp({__name__=~"DCGM_FI_DEV_GPU_TEMP.*"})`
@@ -44,6 +55,21 @@ const (
 	shortBurnTimeSeconds    = 120
 	shortBurnPollSeconds    = 10
 	pollIntervalStepSeconds = 5
+
+	dcgmExporterDaemonSet        = "nvidia-dcgm-exporter"
+	dcgmExporterDSReadyInterval  = 10 * time.Second
+	dcgmExporterDSReadyTimeout   = 5 * time.Minute
+	dcgmSanityCheckConfigMapName = "dcgm-sanity-check"
+	dcgmSanityCheckMetricsCSV    = "" +
+		"DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).\n" +
+		"DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).\n"
+	// Exact names from the custom ConfigMap (avoid UTIL.* / TEMP.* matching
+	// leftover default-suffixed series still present in Prometheus after phase 1).
+	dcgmSanityUtilMetric         = "DCGM_FI_DEV_GPU_UTIL"
+	dcgmSanityTempMetric         = "DCGM_FI_DEV_GPU_TEMP"
+	dcgmSanityTempTimestampQuery = "timestamp(" + dcgmSanityTempMetric + ")"
+	// Bound wait for custom collectors to show up in Thanos after exporter rollout.
+	dcgmCustomMetricsAppearTimeout = 2 * time.Minute
 )
 
 // Key DCGM metric selectors. Match legacy names, unit-suffixed names
@@ -55,6 +81,12 @@ var dcgmMetrics = []string{
 	`{__name__=~"DCGM_FI_DEV_(POWER_USAGE.*|BOARD_POWER_WATTS)"}`,
 	`{__name__=~"DCGM_FI_DEV_FB_USED.*"}`,
 	`{__name__=~"DCGM_FI_DEV_FB_FREE.*"}`,
+}
+
+// dcgmSanityMetrics are exact Thanos selectors for the custom dcgm-sanity-check ConfigMap.
+var dcgmSanityMetrics = []string{
+	dcgmSanityUtilMetric,
+	dcgmSanityTempMetric,
 }
 
 // ANSI color constants for console output highlighting
@@ -113,21 +145,42 @@ const (
 	WorkloadFailed
 )
 
-// TestDCGMMetrics probes DCGM exporter metrics via the OpenShift Thanos Querier.
-// Basic ClusterPolicy/RBAC/exporter checks run once. When workloadStatus is set
-// (e.g. gpu-burn), metric queries and printouts continue while the workload is
-// Running (bounded by maxMetricQueryRounds). Succeeded ends monitoring normally;
-// lookup errors and Failed fail the test. Success still requires every DCGM
-// metric family to have a valid sample, an advancing GPU temperature timestamp,
-// and at least one metrics round while the workload was Running. burnTimeSec
-// selects the poll interval from the gpu-burn workload duration.
-func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec int) {
+// EnsureDCGMMetricsPrerequisites checks ClusterPolicy DCGM settings and ensures
+// the NVIDIA DCGM console dashboard ConfigMap exists. Call before starting a
+// workload so setup failures do not leave gpu-burn running.
+func EnsureDCGMMetricsPrerequisites() {
 	ginkgo.By("Checking ClusterPolicy dcgmExporter and serviceMonitor are enabled")
 	requireDCGMExporterServiceMonitorEnabled()
 
+	ginkgo.By("Checking NVIDIA DCGM console dashboard ConfigMap is present")
+	requireNVIDIADCGMDashboard()
+}
+
+// DefaultMetricSelectors returns the full default Thanos metric family selectors.
+func DefaultMetricSelectors() []string {
+	return append([]string(nil), dcgmMetrics...)
+}
+
+// SanityCheckMetricSelectors returns selectors for the custom dcgm-sanity-check ConfigMap.
+func SanityCheckMetricSelectors() []string {
+	return append([]string(nil), dcgmSanityMetrics...)
+}
+
+// RunDefaultThenCustomMetricsPhases runs two separable phases in one testcase:
+//  1. default exporter collectors + one gpu-burn instance + Thanos polling
+//  2. custom dcgm-sanity-check ConfigMap + second gpu-burn + Thanos polling
+//
+// startBurn/stopBurn manage distinct gpu-burn instances per phase. Custom-config
+// cleanup is registered with DeferCleanup. Phases can later be split into separate Its.
+func RunDefaultThenCustomMetricsPhases(
+	workloadStatus func() (WorkloadStatus, error),
+	burnTimeSec int,
+	startBurn, stopBurn func(),
+) {
+	EnsureDCGMMetricsPrerequisites()
+
 	ginkgo.By("Setting up metrics RBAC and waiting for DCGM exporter")
 	ginkgo.DeferCleanup(cleanupMetricsRBAC)
-
 	gomega.Expect(createMetricsRBAC()).ToNot(gomega.HaveOccurred(),
 		"failed to create DCGM metrics RBAC resources")
 	bearerToken, err := createMetricsBearerToken()
@@ -139,16 +192,70 @@ func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec 
 
 	thanosURL := resolveThanosQuerierURL()
 	glog.V(gpuparams.GpuLogLevel).Infof("Using Thanos Querier URL: %s", thanosURL)
-
 	thanosClient, err := newThanosHTTPClient(thanosURL)
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to build TLS-verifying HTTP client for Thanos Querier")
-
 	pollInterval := metricsPollInterval(burnTimeSec)
-	glog.V(gpuparams.Gpu10LogLevel).Infof(
-		"DCGM metrics poll interval %s (burnTime=%ds)", pollInterval, burnTimeSec)
 
-	observedMetrics := make(map[string]bool, len(dcgmMetrics))
+	ginkgo.By("Phase 1: default DCGM exporter metrics with gpu-burn")
+	EnsureDefaultDCGMExporterMetricsConfig()
+	startBurn()
+	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
+		DefaultMetricSelectors(), tempTimestampQuery, "default")
+	stopBurn()
+
+	ginkgo.By("Phase 2: custom dcgm-sanity-check ConfigMap with gpu-burn")
+	ginkgo.DeferCleanup(CleanupSanityCheckMetricsConfig)
+	ApplySanityCheckMetricsConfig()
+	// Prefer waiting for exact custom series over a fixed sleep: regex selectors
+	// would otherwise also match leftover default-suffixed series from phase 1.
+	waitForMetricsPresent(thanosClient, thanosURL, bearerToken, pollInterval,
+		SanityCheckMetricSelectors(), "custom-config")
+	startBurn()
+	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
+		SanityCheckMetricSelectors(), dcgmSanityTempTimestampQuery, "custom-config")
+	stopBurn()
+}
+
+// TestDCGMMetrics runs only the default-metrics phase (prereqs + RBAC + poll).
+// Prefer RunDefaultThenCustomMetricsPhases when both default and custom ConfigMap
+// coverage are required in one Ordered testcase.
+func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec int) {
+	EnsureDCGMMetricsPrerequisites()
+
+	ginkgo.By("Setting up metrics RBAC and waiting for DCGM exporter")
+	ginkgo.DeferCleanup(cleanupMetricsRBAC)
+	gomega.Expect(createMetricsRBAC()).ToNot(gomega.HaveOccurred(),
+		"failed to create DCGM metrics RBAC resources")
+	bearerToken, err := createMetricsBearerToken()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to obtain bearer token for Thanos queries")
+	gomega.Expect(bearerToken).ToNot(gomega.BeEmpty(),
+		"TokenRequest returned an empty bearer token")
+	waitForDCGMExporterReady()
+
+	thanosURL := resolveThanosQuerierURL()
+	thanosClient, err := newThanosHTTPClient(thanosURL)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to build TLS-verifying HTTP client for Thanos Querier")
+	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken,
+		metricsPollInterval(burnTimeSec), DefaultMetricSelectors(), tempTimestampQuery, "default")
+}
+
+func pollDCGMMetrics(
+	workloadStatus func() (WorkloadStatus, error),
+	thanosClient *http.Client,
+	thanosURL, bearerToken string,
+	pollInterval time.Duration,
+	metricSelectors []string,
+	tempFreshnessQuery string,
+	phase string,
+) {
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"DCGM metrics phase=%s poll interval %s (%d selectors)",
+		phase, pollInterval, len(metricSelectors))
+
+	observedMetrics := make(map[string]bool, len(metricSelectors))
 	var prevTempTimestamp float64
 	havePrevTemp := false
 	stableTempSeriesKey := ""
@@ -158,9 +265,9 @@ func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec 
 
 	for round := 1; round <= maxMetricQueryRounds; round++ {
 		roundsCompleted = round
-		ginkgo.By(fmt.Sprintf("DCGM metrics check round %d/%d", round, maxMetricQueryRounds))
+		ginkgo.By(fmt.Sprintf("DCGM metrics phase=%s round %d/%d", phase, round, maxMetricQueryRounds))
 
-		for _, metric := range dcgmMetrics {
+		for _, metric := range metricSelectors {
 			result, err := queryThanos(thanosClient, thanosURL, bearerToken, metric)
 			if err != nil {
 				glog.V(gpuparams.GpuLogLevel).Infof(
@@ -198,37 +305,40 @@ func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec 
 		}
 
 		if compareTempFreshness(
-			thanosClient, thanosURL, bearerToken, &stableTempSeriesKey, &prevTempTimestamp, &havePrevTemp) {
+			thanosClient, thanosURL, bearerToken, tempFreshnessQuery,
+			&stableTempSeriesKey, &prevTempTimestamp, &havePrevTemp) {
 			tempTimestampAdvanced = true
 		}
 
-		successMet := len(observedMetrics) == len(dcgmMetrics) && tempTimestampAdvanced
+		successMet := len(observedMetrics) == len(metricSelectors) && tempTimestampAdvanced
 		workloadRunning := false
 		stopAfterRound := false
 
 		if workloadStatus != nil {
 			status, statusErr := workloadStatus()
 			gomega.Expect(statusErr).ToNot(gomega.HaveOccurred(),
-				"failed to determine GPU workload status during DCGM metrics round %d", round)
+				"failed to determine GPU workload status during DCGM metrics phase=%s round %d",
+				phase, round)
 			switch status {
 			case WorkloadRunning:
 				workloadRunning = true
 				roundsWhileRunning++
 			case WorkloadCompleted:
 				glog.V(gpuparams.Gpu10LogLevel).Infof(
-					"GPU workload Succeeded after %d metrics round(s) (%d while Running); successMet=%v",
-					roundsCompleted, roundsWhileRunning, successMet)
+					"GPU workload Succeeded after %d metrics round(s) (%d while Running); phase=%s successMet=%v",
+					roundsCompleted, roundsWhileRunning, phase, successMet)
 				gomega.Expect(roundsWhileRunning).To(gomega.BeNumerically(">=", 1),
 					"GPU workload completed without any metrics round while Running; "+
-						"need concurrent load for DCGM monitoring")
+						"need concurrent load for DCGM monitoring (phase=%s)", phase)
 				stopAfterRound = true
 			case WorkloadFailed:
 				ginkgo.Fail(fmt.Sprintf(
-					"GPU workload Failed during DCGM metrics round %d (rounds while Running=%d)",
-					round, roundsWhileRunning))
+					"GPU workload Failed during DCGM metrics phase=%s round %d (rounds while Running=%d)",
+					phase, round, roundsWhileRunning))
 			default:
-				ginkgo.Fail(fmt.Sprintf("unexpected GPU workload status %v during DCGM metrics round %d",
-					status, round))
+				ginkgo.Fail(fmt.Sprintf(
+					"unexpected GPU workload status %v during DCGM metrics phase=%s round %d",
+					status, phase, round))
 			}
 		} else if successMet {
 			stopAfterRound = true
@@ -240,36 +350,36 @@ func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec 
 
 		if workloadRunning {
 			glog.V(gpuparams.Gpu10LogLevel).Infof(
-				"GPU workload still running; next metrics round in %s", pollInterval)
+				"GPU workload still running; next metrics round in %s (phase=%s)", pollInterval, phase)
 		} else {
 			glog.V(gpuparams.Gpu10LogLevel).Infof(
-				"Waiting %s before metrics retry (%d/%d families observed, temp advanced=%v)",
-				pollInterval, len(observedMetrics), len(dcgmMetrics), tempTimestampAdvanced)
+				"Waiting %s before metrics retry (phase=%s, %d/%d families observed, temp advanced=%v)",
+				pollInterval, phase, len(observedMetrics), len(metricSelectors), tempTimestampAdvanced)
 		}
 		time.Sleep(pollInterval)
 	}
 
-	missing := missingMetricObservations(observedMetrics)
+	missing := missingMetricObservations(observedMetrics, metricSelectors)
 	gomega.Expect(missing).To(gomega.BeEmpty(),
-		"DCGM Thanos queries exhausted %d rounds without valid samples for all metric families; missing: %v",
-		roundsCompleted, missing)
+		"DCGM Thanos queries phase=%s exhausted %d rounds without valid samples for all metric families; missing: %v",
+		phase, roundsCompleted, missing)
 	gomega.Expect(tempTimestampAdvanced).To(gomega.BeTrue(),
-		"DCGM Thanos queries exhausted %d rounds without an advancing GPU temperature timestamp",
-		roundsCompleted)
+		"DCGM Thanos queries phase=%s exhausted %d rounds without an advancing GPU temperature timestamp",
+		phase, roundsCompleted)
 	if workloadStatus != nil {
 		gomega.Expect(roundsWhileRunning).To(gomega.BeNumerically(">=", 1),
-			"DCGM metrics completed without observing the GPU workload in Running phase")
+			"DCGM metrics phase=%s completed without observing the GPU workload in Running phase", phase)
 	}
 
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s",
 		colorLog(colorGreen+colorBold,
-			fmt.Sprintf("GPU temperature exposure pipeline works: all %d metric families observed with advancing temp sample across %d round(s) (%d while Running)",
-				len(dcgmMetrics), roundsCompleted, roundsWhileRunning)))
+			fmt.Sprintf("DCGM metrics phase=%s OK: all %d metric families observed with advancing temp sample across %d round(s) (%d while Running)",
+				phase, len(metricSelectors), roundsCompleted, roundsWhileRunning)))
 }
 
-func missingMetricObservations(observed map[string]bool) []string {
-	missing := make([]string, 0, len(dcgmMetrics))
-	for _, metric := range dcgmMetrics {
+func missingMetricObservations(observed map[string]bool, metricSelectors []string) []string {
+	missing := make([]string, 0, len(metricSelectors))
+	for _, metric := range metricSelectors {
 		if !observed[metric] {
 			missing = append(missing, metric)
 		}
@@ -277,17 +387,169 @@ func missingMetricObservations(observed map[string]bool) []string {
 	return missing
 }
 
-// compareTempFreshness queries timestamp(DCGM temp) and compares the numeric
+// waitForMetricsPresent polls Thanos until every selector returns at least one
+// valid sample, or fails after dcgmCustomMetricsAppearTimeout. Used between
+// phases so custom collectors are visible before starting the next gpu-burn.
+func waitForMetricsPresent(
+	thanosClient *http.Client,
+	thanosURL, bearerToken string,
+	pollInterval time.Duration,
+	metricSelectors []string,
+	phase string,
+) {
+	ginkgo.By(fmt.Sprintf("Waiting for DCGM metrics to appear in Thanos (phase=%s)", phase))
+	deadline := time.Now().Add(dcgmCustomMetricsAppearTimeout)
+	for {
+		missing := make([]string, 0, len(metricSelectors))
+		for _, metric := range metricSelectors {
+			result, err := queryThanos(thanosClient, thanosURL, bearerToken, metric)
+			if err != nil || result == nil || len(result.Data.Result) == 0 {
+				missing = append(missing, metric)
+				continue
+			}
+			valid := false
+			for _, ts := range result.Data.Result {
+				if hasValidPromSample(ts) {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				missing = append(missing, metric)
+			}
+		}
+		if len(missing) == 0 {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"All %d metric selectors present in Thanos for phase=%s", len(metricSelectors), phase)
+			return
+		}
+		if time.Now().After(deadline) {
+			ginkgo.Fail(fmt.Sprintf(
+				"timed out after %s waiting for DCGM metrics phase=%s; still missing: %v",
+				dcgmCustomMetricsAppearTimeout, phase, missing))
+		}
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Waiting %s for DCGM metrics phase=%s; still missing: %v",
+			pollInterval, phase, missing)
+		time.Sleep(pollInterval)
+	}
+}
+
+// EnsureDefaultDCGMExporterMetricsConfig clears ClusterPolicy dcgmExporter.config.name
+// so the exporter uses its image-bundled default collectors, then waits for rollout.
+func EnsureDefaultDCGMExporterMetricsConfig() {
+	ginkgo.By("Ensuring ClusterPolicy dcgmExporter uses default metrics (no custom ConfigMap)")
+	setDCGMExporterMetricsConfigName("")
+	waitForDCGMExporterDaemonSetReady()
+	waitForDCGMExporterReady()
+}
+
+// ApplySanityCheckMetricsConfig creates dcgm-sanity-check, points ClusterPolicy at it,
+// and waits for the exporter DaemonSet to roll out.
+func ApplySanityCheckMetricsConfig() {
+	ginkgo.By(fmt.Sprintf("Creating ConfigMap %s/%s",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName))
+	ensureSanityCheckMetricsConfigMap()
+
+	ginkgo.By(fmt.Sprintf("Patching ClusterPolicy dcgmExporter.config.name=%s",
+		dcgmSanityCheckConfigMapName))
+	setDCGMExporterMetricsConfigName(dcgmSanityCheckConfigMapName)
+	waitForDCGMExporterDaemonSetReady()
+	waitForDCGMExporterReady()
+}
+
+// CleanupSanityCheckMetricsConfig restores default exporter metrics config and
+// deletes the sanity-check ConfigMap. Safe to call when nothing was applied.
+func CleanupSanityCheckMetricsConfig() {
+	ginkgo.By("Cleaning up custom DCGM metrics ConfigMap and ClusterPolicy reference")
+	setDCGMExporterMetricsConfigName("")
+	waitForDCGMExporterDaemonSetReady()
+
+	err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+		Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+			"failed to delete ConfigMap %s/%s: %v",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+	}
+	waitForDCGMExporterReady()
+}
+
+func ensureSanityCheckMetricsConfigMap() {
+	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
+	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
+	if apierrors.IsNotFound(getErr) {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      dcgmSanityCheckConfigMapName,
+				Namespace: nvidiagpu.NvidiaGPUNamespace,
+			},
+			Data: map[string]string{
+				"dcgm-metrics.csv": dcgmSanityCheckMetricsCSV,
+			},
+		}
+		_, err := cmClient.Create(context.TODO(), cm, metav1.CreateOptions{})
+		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+			"failed to create ConfigMap %s/%s: %v",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+		return
+	}
+	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
+		"failed to get ConfigMap %s/%s: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
+
+	if existing.Data == nil {
+		existing.Data = map[string]string{}
+	}
+	existing.Data["dcgm-metrics.csv"] = dcgmSanityCheckMetricsCSV
+	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to update ConfigMap %s/%s: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+}
+
+func setDCGMExporterMetricsConfigName(name string) {
+	cp, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to pull ClusterPolicy %q", nvidiagpu.ClusterPolicyName)
+	gomega.Expect(cp.Definition).ToNot(gomega.BeNil(), "ClusterPolicy definition is nil")
+
+	if cp.Definition.Spec.DCGMExporter.MetricsConfig == nil {
+		cp.Definition.Spec.DCGMExporter.MetricsConfig = &nvidiagpuv1.DCGMExporterMetricsConfig{}
+	}
+	cp.Definition.Spec.DCGMExporter.MetricsConfig.Name = name
+
+	_, err = cp.Update(false)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to update ClusterPolicy dcgmExporter.config.name to %q: %v", name, err)
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"ClusterPolicy dcgmExporter.config.name set to %q", name)
+}
+
+func waitForDCGMExporterDaemonSetReady() {
+	ginkgo.By(fmt.Sprintf("Waiting for DaemonSet %s/%s to be ready",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet))
+	err := wait.DaemonSetReady(inittools.APIClient, dcgmExporterDaemonSet, nvidiagpu.NvidiaGPUNamespace,
+		dcgmExporterDSReadyInterval, dcgmExporterDSReadyTimeout)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"DaemonSet %s/%s did not become ready: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, err)
+}
+
+// compareTempFreshness queries timestamp(<temp metric>) and compares the numeric
 // sample value for one stable GPU series across rounds. Instant-vector Value[0]
 // is evaluation time and is intentionally not used for freshness.
 func compareTempFreshness(
 	client *http.Client,
-	thanosURL, bearerToken string,
+	thanosURL, bearerToken, tempFreshnessQuery string,
 	stableSeriesKey *string,
 	prevTimestamp *float64,
 	havePrev *bool,
 ) bool {
-	result, err := queryThanos(client, thanosURL, bearerToken, tempTimestampQuery)
+	if tempFreshnessQuery == "" {
+		tempFreshnessQuery = tempTimestampQuery
+	}
+	result, err := queryThanos(client, thanosURL, bearerToken, tempFreshnessQuery)
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Thanos timestamp() query failed (missing freshness observation): %v", err)
@@ -386,6 +648,136 @@ func tempSeriesKey(labels map[string]string) string {
 		return "__name__=" + name
 	}
 	return fmt.Sprintf("%v", labels)
+}
+
+// requireNVIDIADCGMDashboard ensures the official NVIDIA DCGM OpenShift console
+// dashboard ConfigMap exists (creating it when absent), is labeled for the
+// console, and has non-empty dashboard JSON data.
+func requireNVIDIADCGMDashboard() {
+	matched := findNVIDIADCGMDashboard()
+	if matched == nil || !dashboardConfigMapPopulated(matched) {
+		ginkgo.By(fmt.Sprintf("Creating NVIDIA DCGM dashboard ConfigMap %s/%s",
+			dashboardConfigNamespace, dcgmDashboardConfigMap))
+		ensureNVIDIADCGMDashboardConfigMap()
+		matched = findNVIDIADCGMDashboard()
+	}
+
+	gomega.Expect(matched).ToNot(gomega.BeNil(),
+		"NVIDIA DCGM dashboard ConfigMap %q not found with label %s after ensure "+
+			"(expected in namespace %q)",
+		dcgmDashboardConfigMap, consoleDashboardLabel, dashboardConfigNamespace)
+	gomega.Expect(dashboardConfigMapPopulated(matched)).To(gomega.BeTrue(),
+		"DCGM dashboard ConfigMap %s/%s has no non-empty data keys",
+		matched.Namespace, matched.Name)
+
+	populatedKeys := 0
+	for key, val := range matched.Data {
+		if strings.TrimSpace(val) != "" {
+			populatedKeys++
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"DCGM dashboard ConfigMap %s/%s has non-empty key %q (%d bytes)",
+				matched.Namespace, matched.Name, key, len(val))
+		}
+	}
+	glog.V(gpuparams.Gpu10LogLevel).Infof("%s",
+		colorLog(colorGreen+colorBold,
+			fmt.Sprintf("NVIDIA DCGM console dashboard ConfigMap present: %s/%s (%d populated key(s))",
+				matched.Namespace, matched.Name, populatedKeys)))
+}
+
+func findNVIDIADCGMDashboard() *corev1.ConfigMap {
+	cms, err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(metav1.NamespaceAll).List(
+		context.TODO(), metav1.ListOptions{LabelSelector: consoleDashboardLabel})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to list ConfigMaps with label %s", consoleDashboardLabel)
+
+	for i := range cms.Items {
+		cm := &cms.Items[i]
+		nameLower := strings.ToLower(cm.Name)
+		if cm.Name == dcgmDashboardConfigMap || strings.Contains(nameLower, "dcgm") {
+			return cm
+		}
+	}
+	return nil
+}
+
+func dashboardConfigMapPopulated(cm *corev1.ConfigMap) bool {
+	if cm == nil || len(cm.Data) == 0 {
+		return false
+	}
+	for _, val := range cm.Data {
+		if strings.TrimSpace(val) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureNVIDIADCGMDashboardConfigMap creates or updates the official dashboard
+// ConfigMap in openshift-config-managed per NVIDIA OpenShift docs.
+func ensureNVIDIADCGMDashboardConfigMap() {
+	dashboardJSON, err := fetchDCGMDashboardJSON()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to download NVIDIA DCGM dashboard JSON from %s: %v", dcgmDashboardJSONURL, err)
+	gomega.Expect(strings.TrimSpace(dashboardJSON)).ToNot(gomega.BeEmpty(),
+		"downloaded NVIDIA DCGM dashboard JSON from %s is empty", dcgmDashboardJSONURL)
+
+	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(dashboardConfigNamespace)
+	existing, getErr := cmClient.Get(context.TODO(), dcgmDashboardConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(getErr) {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      dcgmDashboardConfigMap,
+				Namespace: dashboardConfigNamespace,
+				Labels: map[string]string{
+					consoleDashboardLabelKey: "true",
+				},
+			},
+			Data: map[string]string{
+				dcgmDashboardDataKey: dashboardJSON,
+			},
+		}
+		_, err = cmClient.Create(context.TODO(), cm, metav1.CreateOptions{})
+		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+			"failed to create ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, err)
+		glog.V(gpuparams.Gpu10LogLevel).Infof(
+			"Created DCGM dashboard ConfigMap %s/%s", dashboardConfigNamespace, dcgmDashboardConfigMap)
+		return
+	}
+	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
+		"failed to get ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, getErr)
+
+	if existing.Data == nil {
+		existing.Data = map[string]string{}
+	}
+	existing.Data[dcgmDashboardDataKey] = dashboardJSON
+	if existing.Labels == nil {
+		existing.Labels = map[string]string{}
+	}
+	existing.Labels[consoleDashboardLabelKey] = "true"
+	_, err = cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to update ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, err)
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"Updated DCGM dashboard ConfigMap %s/%s", dashboardConfigNamespace, dcgmDashboardConfigMap)
+}
+
+func fetchDCGMDashboardJSON() (string, error) {
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Get(dcgmDashboardJSONURL)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
 }
 
 // requireDCGMExporterServiceMonitorEnabled fails the test unless ClusterPolicy has

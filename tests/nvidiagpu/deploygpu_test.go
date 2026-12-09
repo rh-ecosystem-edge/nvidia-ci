@@ -244,6 +244,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			// must keep the GPU Operator for a later Ordered sibling. Include LabelSuite
 			// ("gpu") so TEST_LABELS=gpu and nvidia-ci:gpu (substring) retain the operator
 			// until DCGM finishes; dcgm-monitoring covers standalone DCGM selection.
+			// Empty/unset TEST_LABELS is handled in ShouldKeepOperator (keep for full suite).
 			labelsToCheck = []string{tsparams.LabelSuite, "operator-upgrade", "single-mig", "mixed-mig",
 				"time-slicing", "dcgm-monitoring", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
@@ -360,6 +361,11 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
+			// Register before fallible cleanup so a failed Expect still deletes the
+			// MachineSet (retain labels are honored inside cleanupScaledGPUMachineSet).
+			if cleanupAfterTest {
+				defer cleanupScaledGPUMachineSet()
+			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
@@ -367,7 +373,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			// Cleanup GPU Operator Resources, if requested
 			if cleanupAfterTest {
 				cleanupGPUOperatorResources()
-				cleanupScaledGPUMachineSet()
 			}
 		})
 
@@ -1712,12 +1717,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		// Shares nvidia-ci:gpu with the Deploy DTK It so both run under the same
 		// label filter; dcgm-monitoring remains available for standalone selection.
+		// Two phases (default collectors, then custom ConfigMap) share this It today
+		// and can be split into separate Its later via the exported helpers.
 		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
 			burnTimeSec := mig.ReadBurnTime()
-			defer stopDCGMGPUBurn()
-			startDCGMGPUBurn()
-			// Polls and prints metrics for the full gpu-burn lifetime.
-			dcgm.TestDCGMMetrics(dcgmGPUBurnWorkloadStatus, burnTimeSec)
+			DeferCleanup(stopDCGMGPUBurn)
+			dcgm.RunDefaultThenCustomMetricsPhases(
+				dcgmGPUBurnWorkloadStatus, burnTimeSec, startDCGMGPUBurn, stopDCGMGPUBurn)
 		})
 	})
 })
@@ -1882,11 +1888,14 @@ var machineSetRetainLabels = []string{
 
 // cleanupScaledGPUMachineSet deletes the MachineSet created by Deploy when
 // cleanupAfterTest is set and no retain/chain label is in the filter.
+// Uses AnyLabelInFilter (not ShouldKeepOperator) so an empty/unset TEST_LABELS
+// filter still deletes the MachineSet after the suite; only explicit chain
+// labels retain it.
 func cleanupScaledGPUMachineSet() {
 	if scaledGPUMachineSet == nil {
 		return
 	}
-	if mig.ShouldKeepOperator(machineSetRetainLabels) {
+	if mig.AnyLabelInFilter(machineSetRetainLabels...) {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Retaining GPU MachineSet %s for chained label filter", scaledGPUMachineSet.Definition.Name)
 		return
