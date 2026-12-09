@@ -1,11 +1,4 @@
 {
-  "openshift_support": {
-    "5.0": {
-      "gpu_operator_versions": [">=26.7"]
-    },
-    "5.1": {
-      "gpu_operator_versions": [">=26.7"]
-    }
-  },
-  "allowed_ocp_versions": ">=4.20"
+  "openshift_support": {},
+  "allowed_ocp_versions": ">=4.20,<5.0"
 }
