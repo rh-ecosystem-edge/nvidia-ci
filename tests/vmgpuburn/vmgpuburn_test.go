@@ -423,8 +423,15 @@ func runInGuest(host string, port int, command string, timeout time.Duration) (s
 // installs the NVIDIA driver in the guest VM. The shell script is base64-
 // encoded so it embeds safely in the cloud-init YAML (multi-line plain
 // scalars would produce invalid YAML). The script uses the repo-file approach
-// with module_hotfixes=1 and the 535 driver branch (compatible with the CS9
-// kernel). It also blacklists nouveau and triggers a reboot.
+// with the 535 driver branch (compatible with the CS9 kernel; 620 fails to
+// build there due to the dma_buf_invalidate_mappings API removal).
+//
+// NOTE on module_hotfixes: it must be set on the CS9 repos (so the CS9
+// kernel/build packages bypass the NVIDIA module's filtering) but NOT on the
+// NVIDIA repo — with hotfixes on the NVIDIA repo, dnf ignores the enabled
+// nvidia-driver:535-dkms stream and installs the latest (620) open-dkms
+// driver instead, which does not build on the CS9 kernel.
+// It also blacklists nouveau and triggers a reboot.
 func buildDriverInstallScript() string {
 	script := `#!/bin/bash
 # Repo files (module_hotfixes=1 is critical for modular filtering)
@@ -450,7 +457,6 @@ name=NVIDIA CUDA RHEL9
 baseurl=https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/
 enabled=1
 gpgcheck=0
-module_hotfixes=1
 NVIDIA
 
 # Install EPEL (for dkms)
