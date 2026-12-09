@@ -469,18 +469,26 @@ sudo dnf install -y kernel kernel-devel gcc make dkms >/dev/null 2>&1
 sudo dnf module reset nvidia-driver -y >/dev/null 2>&1
 sudo dnf module enable nvidia-driver:535-dkms -y >/dev/null 2>&1
 
-# Install the driver
-sudo dnf install -y nvidia-driver >/dev/null 2>&1
+# Install the driver; nvidia-driver-cuda provides nvidia-smi (the default
+# module profile does NOT include it)
+sudo dnf install -y nvidia-driver nvidia-driver-cuda >/dev/null 2>&1
 
 # Install CUDA runtime libs
 sudo dnf install -y cuda-libraries-12-2 cuda-cudart-12-2 libcublas-12-2 >/dev/null 2>&1
+
+# Build the module for the newly installed kernel. dkms.service is disabled
+# on this image, and the running kernel (RHEL 9.8) has no matching
+# kernel-devel, so the RPM scriptlet cannot build it - build explicitly for
+# the kernel that will boot after the reboot.
+KVER=$(rpm -q --qf '%{EVR}.%{ARCH}\n' kernel | sort -V | tail -1)
+sudo dkms autoinstall -k "$KVER" >/dev/null 2>&1
 
 # Blacklist nouveau
 echo "blacklist nouveau" | sudo tee /etc/modprobe.d/blacklist-nouveau.conf >/dev/null
 echo "options nouveau modeset=0" | sudo tee -a /etc/modprobe.d/blacklist-nouveau.conf >/dev/null
 
 # Rebuild initramfs and reboot
-sudo dracut --force >/dev/null 2>&1
+sudo dracut --force --kver "$KVER" >/dev/null 2>&1
 sudo reboot
 `
 	encoded := base64.StdEncoding.EncodeToString([]byte(script))
