@@ -12,6 +12,9 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	apiwait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
 )
@@ -21,6 +24,23 @@ import (
 var operatorNamespaceLabels = map[string]string{
 	"openshift.io/cluster-monitoring": "true",
 }
+
+var (
+	// clusterRoleGVR identifies the rbac.authorization.k8s.io/v1 clusterroles.
+	clusterRoleGVR = schema.GroupVersionResource{
+		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles",
+	}
+
+	// clusterRoleBindingGVR identifies the rbac.authorization.k8s.io/v1
+	// clusterrolebindings.
+	clusterRoleBindingGVR = schema.GroupVersionResource{
+		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings",
+	}
+)
+
+// migrationOperatorRBACSelector matches the cluster-scoped RBAC created by the
+// kubevirt-migration-operator deployed by CNV 4.22+.
+const migrationOperatorRBACSelector = "app.kubernetes.io/managed-by=kubevirt-migration-operator"
 
 // EnsureCNVIsInstalled ensures that OpenShift Virtualization (CNV) is installed on the
 // cluster: it installs the kubevirt-hyperconverged operator via OLM (creating the
@@ -252,6 +272,44 @@ func CleanupCNVResources(apiClient *clients.Settings) error {
 	})
 	if err != nil {
 		return fmt.Errorf("error deleting namespace %s: %w", OperatorNamespace, err)
+	}
+
+	// CNV 4.22 deploys the kubevirt-migration-operator alongside HCO. Its
+	// cluster-scoped RBAC (ClusterRoles and a ClusterRoleBinding) survives the
+	// namespace deletion above, and on a re-install the fresh migration operator
+	// treats the leftovers as orphan objects: it never reconciles its
+	// MigController (no conditions), and HCO aggregates that as Available=False
+	// forever. Deleting the stale RBAC here breaks that failure mode; the
+	// freshly installed operator recreates what it needs.
+	err = retryCleanupStep("migration-operator RBAC", func() error {
+		return deleteMigrationOperatorRBAC(apiClient)
+	})
+	if err != nil {
+		return fmt.Errorf("error deleting migration-operator RBAC: %w", err)
+	}
+
+	return nil
+}
+
+// deleteMigrationOperatorRBAC removes the cluster-scoped RBAC labeled as
+// managed-by the kubevirt-migration-operator (see CleanupCNVResources for why
+// this is required for re-installs). Deleting objects that no longer exist is
+// not an error.
+func deleteMigrationOperatorRBAC(apiClient *clients.Settings) error {
+	for _, gvr := range []schema.GroupVersionResource{clusterRoleGVR, clusterRoleBindingGVR} {
+		list, err := apiClient.Resource(gvr).List(context.TODO(),
+			metav1.ListOptions{LabelSelector: migrationOperatorRBACSelector})
+		if err != nil {
+			return fmt.Errorf("failed to list %s: %w", gvr.Resource, err)
+		}
+
+		for i := range list.Items {
+			name := list.Items[i].GetName()
+			err := apiClient.Resource(gvr).Delete(context.TODO(), name, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("failed to delete %s %s: %w", gvr.Resource, name, err)
+			}
+		}
 	}
 
 	return nil
