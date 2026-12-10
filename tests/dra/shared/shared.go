@@ -26,15 +26,12 @@ const (
 )
 
 // VerifyDRAPrerequisites checks that all prerequisites for DRA driver installation are met.
+// For the native path (NVIDIADriver/GPUCluster), only the GPU Operator and the
+// DRA API need to be present - the ClusterPolicy readiness check is Helm-path
+// only (the native path replaces ClusterPolicy for DRA mode).
 func VerifyDRAPrerequisites(apiClient *clients.Settings) error {
-	glog.V(gpuparams.GpuLogLevel).Infof("Verifying GPU Operator ClusterPolicy is ready")
-	err := wait.ClusterPolicyReady(apiClient, nvidiagpu.ClusterPolicyName, 1*time.Second, 1*time.Second)
-	if err != nil {
-		return fmt.Errorf("GPU Operator prerequisite check failed: %w", err)
-	}
-
 	glog.V(gpuparams.GpuLogLevel).Infof("Verifying DRA API is available")
-	err = VerifyDRAAPIAvailable(apiClient)
+	err := VerifyDRAAPIAvailable(apiClient)
 	if err != nil {
 		return fmt.Errorf("DRA API prerequisite check failed: %w", err)
 	}

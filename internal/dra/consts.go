@@ -1,5 +1,7 @@
 package dra
 
+import "github.com/rh-ecosystem-edge/nvidia-ci/internal/draconsts"
+
 const (
 	// Driver Helm chart constants
 	DriverReleaseName = "nvidia-dra-driver-gpu"
@@ -16,15 +18,10 @@ const (
 	APIGroup              = "resource.k8s.io"
 	DeviceClassesResource = "deviceclasses"
 
-	// GPUDriverName is the DRA driver name for whole-GPU allocation, used both as
-	// the DeviceClass name and as the ResourceSlice.Spec.Driver value.
-	GPUDriverName = "gpu.nvidia.com"
-
-	// VFIODeviceClassName selects the same underlying devices as GPUDriverName,
-	// filtered to those tagged for VFIO passthrough.
-	VFIODeviceClassName = "vfio.gpu.nvidia.com"
-
-	// UUIDAttributeName is the per-device attribute key the driver publishes on
-	// each ResourceSlice device, sourced from NVML.
-	UUIDAttributeName = "uuid"
+	// DRA driver API naming constants are defined in internal/draconsts (leaf
+	// package) and aliased here so existing references keep working while
+	// internal/wait can use them without an import cycle with this package.
+	GPUDriverName       = draconsts.GPUDriverName
+	VFIODeviceClassName = draconsts.VFIODeviceClassName
+	UUIDAttributeName   = draconsts.UUIDAttributeName
 )

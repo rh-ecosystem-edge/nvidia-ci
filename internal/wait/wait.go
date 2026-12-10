@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/golang/glog"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/dra"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/draconsts"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
@@ -357,7 +357,7 @@ func GPUResourceSliceUUIDsMatch(apiClient *clients.Settings, nodeName string, ex
 func gpuResourceSliceUUIDs(ctx context.Context, apiClient *clients.Settings, nodeName string) (map[string]bool, error) {
 	fieldSelector := fmt.Sprintf("%s=%s,%s=%s",
 		resourcev1.ResourceSliceSelectorNodeName, nodeName,
-		resourcev1.ResourceSliceSelectorDriver, dra.GPUDriverName)
+		resourcev1.ResourceSliceSelectorDriver, draconsts.GPUDriverName)
 
 	slicesList, err := apiClient.K8sClient.ResourceV1().ResourceSlices().List(ctx, metav1.ListOptions{
 		FieldSelector: fieldSelector,
@@ -367,7 +367,7 @@ func gpuResourceSliceUUIDs(ctx context.Context, apiClient *clients.Settings, nod
 	}
 
 	if len(slicesList.Items) == 0 {
-		return nil, fmt.Errorf("no ResourceSlice found for driver '%s' on node '%s'", dra.GPUDriverName, nodeName)
+		return nil, fmt.Errorf("no ResourceSlice found for driver '%s' on node '%s'", draconsts.GPUDriverName, nodeName)
 	}
 
 	type poolSlices struct {
@@ -404,10 +404,10 @@ func gpuResourceSliceUUIDs(ctx context.Context, apiClient *clients.Settings, nod
 
 		for _, slice := range pool.slices {
 			for _, device := range slice.Spec.Devices {
-				attr, ok := device.Attributes[resourcev1.QualifiedName(dra.UUIDAttributeName)]
+				attr, ok := device.Attributes[resourcev1.QualifiedName(draconsts.UUIDAttributeName)]
 				if !ok || attr.StringValue == nil {
 					return nil, fmt.Errorf("device '%s' in ResourceSlice '%s' has no '%s' string attribute",
-						device.Name, slice.Name, dra.UUIDAttributeName)
+						device.Name, slice.Name, draconsts.UUIDAttributeName)
 				}
 
 				uuids[*attr.StringValue] = true
