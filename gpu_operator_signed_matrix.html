@@ -44,7 +44,7 @@
 
 <div class="toc">
     <div class="ocp-version-header">OpenShift Versions</div>
-    <a href="#ocp-5.1">5.1</a>, <a href="#ocp-5.0">5.0</a>, <a href="#ocp-4.22">4.22</a>, <a href="#ocp-4.21">4.21</a>, <a href="#ocp-4.20">4.20</a>, <a href="#ocp-4.18">4.18</a>, <a href="#ocp-4.16">4.16</a>, <a href="#ocp-4.13">4.13</a>, <a href="#ocp-4.12">4.12</a>
+    <a href="#ocp-5.1">5.1</a>, <a href="#ocp-5.0">5.0</a>, <a href="#ocp-4.22">4.22</a>, <a href="#ocp-4.21">4.21</a>, <a href="#ocp-4.20">4.20</a>, <a href="#ocp-4.18">4.18</a>, <a href="#ocp-4.16">4.16</a>, <a href="#ocp-4.14">4.14</a>, <a href="#ocp-4.13">4.13</a>, <a href="#ocp-4.12">4.12</a>
 </div>
       <a id="ocp-5.1"></a>
   <div class="ocp-version-container">
@@ -343,9 +343,17 @@
   </div>
   <div class="history-bar-inner history-bar-outer">
     <div style="margin-top: 5px;">
-      <strong>Last Bundle Job Date:</strong> 2026-11-17 01:16:54 UTC
+      <strong>Last Bundle Job Date:</strong> 2026-12-10 03:24:34 UTC
     </div>
     
+    <div class='history-square history-success'
+         data-url='https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/910/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-master-signed/2130848438231764992/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e'
+         onclick='window.open(this.dataset.url, "_blank")'>
+         <span class="history-square-tooltip">
+          Status: SUCCESS | Timestamp: 2026-12-10 03:24:34 UTC
+         </span>
+    </div>
+        
     <div class='history-square history-failure'
          data-url='https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/837/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-master-signed/2122486443937894400'
          onclick='window.open(this.dataset.url, "_blank")'>
@@ -1015,9 +1023,17 @@
   </div>
   <div class="history-bar-inner history-bar-outer">
     <div style="margin-top: 5px;">
-      <strong>Last Bundle Job Date:</strong> 2026-12-09 03:33:03 UTC
+      <strong>Last Bundle Job Date:</strong> 2026-12-10 03:26:13 UTC
     </div>
     
+    <div class='history-square history-success'
+         data-url='https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/910/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-master-signed/2130848438198210560/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e'
+         onclick='window.open(this.dataset.url, "_blank")'>
+         <span class="history-square-tooltip">
+          Status: SUCCESS | Timestamp: 2026-12-10 03:26:13 UTC
+         </span>
+    </div>
+        
     <div class='history-square history-success'
          data-url='https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/904/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-master-signed/2130485482805530624/artifacts/nvidia-gpu-operator-e2e-master-signed/gpu-operator-e2e'
          onclick='window.open(this.dataset.url, "_blank")'>
@@ -1608,6 +1624,33 @@
       </tbody>
     </table>
     
+  </div>  <a id="ocp-4.14"></a>
+  <div class="ocp-version-container">
+    <div class="ocp-version-header">
+      OpenShift 4.14
+    </div>
+    
+  <div class="section-label">Notes</div>
+  <div class="note-items">
+    <ul>
+      <li class="note-item">On Red Hat OpenShift 4.14 with GPU Operator v26.3, ClusterPolicy may intermittently report Ready before GPU resources are registered. Fixed in GPU Operator v26.7+. See <a href="https://redhat.atlassian.net/browse/NVIDIA-1794" target="_blank" rel="noopener noreferrer">NVIDIA-1794</a> (<a href="https://github.com/NVIDIA/gpu-operator/issues/1567" target="_blank" rel="noopener noreferrer">NVIDIA/gpu-operator#1567</a>) for details.</li>
+    </ul>
+  </div>
+    
+    <div class="section-label">From operator catalog</div>
+    <table id="table-4.14-regular">
+      <thead>
+        <tr>
+          <th>OpenShift</th>
+          <th>NVIDIA GPU Operator</th>
+          <th>Driver branch</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+      </tbody>
+    </table>
+    
   </div>  <a id="ocp-4.13"></a>
   <div class="ocp-version-container">
     <div class="ocp-version-header">
@@ -1664,7 +1707,7 @@
     </table>
     
   </div>  <div class="last-updated">
-    Last updated: 2026-12-09 06:14:15 UTC
+    Last updated: 2026-12-10 04:30:09 UTC
   </div>
 </body>
 </html>
