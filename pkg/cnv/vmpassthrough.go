@@ -338,7 +338,7 @@ func patchHCOPermittedDevices(apiClient *clients.Settings, pciSelector, resource
 	// Build the new permittedHostDevices entry
 	newDevice := map[string]interface{}{
 		"pciDeviceSelector":        pciSelector,
-		"resourceName":            resourceName,
+		"resourceName":             resourceName,
 		"externalResourceProvider": true,
 	}
 

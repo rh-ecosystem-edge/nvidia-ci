@@ -279,6 +279,74 @@ func (b *Builder) WithCloudInitRuncmd(command string) *Builder {
 	return b
 }
 
+// WithDRAGPU attaches a GPU to the VM through a DRA ResourceClaim instead of
+// the sandbox device plugin. claimName is the local alias of the claim listed
+// in spec.template.spec.resourceClaims, requestName is the device request name
+// inside the ResourceClaim generated from templateName. Requires the
+// GPUsWithDRA/HostDevicesWithDRA KubeVirt feature gates (see
+// cnv.EnsureKubevirtDRAFeatureGates).
+func (b *Builder) WithDRAGPU(claimName, requestName, templateName string) *Builder {
+	if b.errorMsg != "" {
+		return b
+	}
+	if claimName == "" || requestName == "" || templateName == "" {
+		b.errorMsg = "DRA GPU requires claimName, requestName and templateName"
+		return b
+	}
+
+	// spec.template.spec.resourceClaims
+	claimRefs := map[string]interface{}{
+		"name":                      claimName,
+		"resourceClaimTemplateName": templateName,
+	}
+	existingClaims, found, err := unstructured.NestedSlice(b.Definition.Object,
+		"spec", "template", "spec", "resourceClaims")
+	if err != nil {
+		b.errorMsg = fmt.Sprintf("failed to read resourceClaims: %v", err)
+		return b
+	}
+	if !found {
+		existingClaims = []interface{}{}
+	}
+	if err := unstructured.SetNestedSlice(b.Definition.Object,
+		append(existingClaims, claimRefs), "spec", "template", "spec", "resourceClaims"); err != nil {
+		b.errorMsg = fmt.Sprintf("failed to set resourceClaims: %v", err)
+		return b
+	}
+
+	// spec.template.spec.domain.devices.gpus entry referencing the claim
+	devicesPath := []string{"spec", "template", "spec", "domain", "devices"}
+	devices, found, err := unstructured.NestedMap(b.Definition.Object, devicesPath...)
+	if err != nil || !found {
+		b.errorMsg = fmt.Sprintf("failed to get domain devices: %v", err)
+		return b
+	}
+
+	gpus, found, err := unstructured.NestedSlice(b.Definition.Object,
+		append(devicesPath, "gpus")...)
+	if err != nil {
+		b.errorMsg = fmt.Sprintf("failed to read domain devices gpus: %v", err)
+		return b
+	}
+	if !found {
+		gpus = []interface{}{}
+	}
+
+	gpus = append(gpus, map[string]interface{}{
+		"name":        fmt.Sprintf("gpu%d", len(gpus)),
+		"claimName":   claimName,
+		"requestName": requestName,
+	})
+	devices["gpus"] = gpus
+
+	if err := unstructured.SetNestedMap(b.Definition.Object, devices, devicesPath...); err != nil {
+		b.errorMsg = fmt.Sprintf("failed to set domain devices: %v", err)
+		return b
+	}
+
+	return b
+}
+
 // WithRootDiskPVC sets the PVC name for the VM's root disk.
 func (b *Builder) WithRootDiskPVC(pvcName string) *Builder {
 	if b.errorMsg != "" {

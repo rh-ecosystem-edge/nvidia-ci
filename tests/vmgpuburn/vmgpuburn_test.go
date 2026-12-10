@@ -12,10 +12,10 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/cnv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/cnv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/vm"
@@ -108,11 +108,11 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 		}
 
 		By("Creating the test namespace")
-		err = createTestNamespace()
+		err = createTestNamespaceFor(legacyVMParams)
 		Expect(err).ToNot(HaveOccurred(), "error creating test namespace: %v", err)
 
 		By("Cloning the guest image DataVolume into the test namespace")
-		dataVolumeName, err = cloneGuestDataVolume(goldenDataVolumeName, sourceNamespace)
+		dataVolumeName, err = cloneGuestDataVolumeFor(legacyVMParams, goldenDataVolumeName, sourceNamespace)
 		Expect(err).ToNot(HaveOccurred(), "error cloning guest DataVolume: %v", err)
 
 		By("Creating the VM with GPU passthrough and driver installation")
@@ -141,7 +141,7 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 		Expect(err).ToNot(HaveOccurred(), "VM did not become Running: %v", err)
 
 		By("Creating a NodePort service for SSH access")
-		sshPort, err = createSSHNodePort()
+		sshPort, err = createSSHNodePortFor(legacyVMParams)
 		Expect(err).ToNot(HaveOccurred(), "error creating SSH NodePort: %v", err)
 
 		By("Determining the node IP for SSH access")
@@ -159,13 +159,13 @@ var _ = Describe("VM GPUBurn", Ordered, Label(tsparams.VMGPUBurnLabelSuite), fun
 		}
 
 		By("Cleaning up the clone DataVolume")
-		cleanupCloneDataVolume()
+		cleanupCloneDataVolumeFor(legacyVMParams)
 
 		By("Cleaning up the SSH service")
-		deleteSSHNodePort()
+		deleteSSHNodePortFor(legacyVMParams)
 
 		By("Cleaning up the test namespace")
-		deleteTestNamespace()
+		deleteTestNamespaceFor(legacyVMParams)
 	})
 
 	It("Should run gpu_burn inside the VM and verify GPUs are functional", Label("nvidia-ci:vm-gpuburn"), func() {
@@ -226,6 +226,27 @@ func getGPUResourceName() string {
 	return ""
 }
 
+// vmTestParams names the resources a single gpuburn VM spec uses, so the
+// shared helpers can serve both the device-plugin and the DRA variants.
+type vmTestParams struct {
+	// Namespace hosts the test VM.
+	Namespace string
+	// VMName is the VM object name (also its pod selector value).
+	VMName string
+	// ServiceName is the SSH NodePort service name.
+	ServiceName string
+	// CloneDVName is the DataVolume cloned from the golden guest image.
+	CloneDVName string
+}
+
+// legacyVMParams are the resource names of the device-plugin gpuburn spec.
+var legacyVMParams = vmTestParams{
+	Namespace:   vmNamespace,
+	VMName:      "gpuburn-vm",
+	ServiceName: sshNodePortServiceName,
+	CloneDVName: "gpuburn-vm-root",
+}
+
 // checkNodeWithGPULabel returns true if at least one node has the NFD
 // GPU label.
 func checkNodeWithGPULabel() (bool, error) {
@@ -238,21 +259,21 @@ func checkNodeWithGPULabel() (bool, error) {
 	return len(nodeList) > 0, nil
 }
 
-// createSSHNodePort creates a NodePort service for SSH access to the test VM
-// and returns the assigned NodePort.
-func createSSHNodePort() (int, error) {
+// createSSHNodePortFor creates a NodePort service for SSH access to the test
+// VM and returns the assigned NodePort.
+func createSSHNodePortFor(p vmTestParams) (int, error) {
 	svc := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "v1",
 			"kind":       "Service",
 			"metadata": map[string]interface{}{
-				"name":      sshNodePortServiceName,
-				"namespace": vmNamespace,
+				"name":      p.ServiceName,
+				"namespace": p.Namespace,
 			},
 			"spec": map[string]interface{}{
 				"type": "NodePort",
 				"selector": map[string]interface{}{
-					"kubevirt.io/domain": "gpuburn-vm",
+					"kubevirt.io/domain": p.VMName,
 				},
 				"ports": []interface{}{
 					map[string]interface{}{
@@ -265,7 +286,7 @@ func createSSHNodePort() (int, error) {
 		},
 	}
 
-	created, err := inittools.APIClient.Resource(serviceGVR).Namespace(vmNamespace).
+	created, err := inittools.APIClient.Resource(serviceGVR).Namespace(p.Namespace).
 		Create(context.TODO(), svc, metav1.CreateOptions{})
 	if err != nil {
 		return 0, fmt.Errorf("failed to create SSH NodePort service: %w", err)
@@ -290,17 +311,17 @@ func createSSHNodePort() (int, error) {
 	return int(nodePort), nil
 }
 
-// deleteSSHNodePort removes the SSH NodePort service.
-func deleteSSHNodePort() {
-	_ = inittools.APIClient.Resource(serviceGVR).Namespace(vmNamespace).
-		Delete(context.TODO(), sshNodePortServiceName, metav1.DeleteOptions{})
+// deleteSSHNodePortFor removes the SSH NodePort service.
+func deleteSSHNodePortFor(p vmTestParams) {
+	_ = inittools.APIClient.Resource(serviceGVR).Namespace(p.Namespace).
+		Delete(context.TODO(), p.ServiceName, metav1.DeleteOptions{})
 }
 
-// cloneGuestDataVolume clones the golden guest-image DataVolume from
+// cloneGuestDataVolumeFor clones the golden guest-image DataVolume from
 // sourceNamespace into the test namespace and returns the clone's name.
 // The clone inherits the golden DataVolume's storage class and size so it
 // works on any cluster where the golden image was uploaded.
-func cloneGuestDataVolume(goldenName, sourceNamespace string) (string, error) {
+func cloneGuestDataVolumeFor(p vmTestParams, goldenName, sourceNamespace string) (string, error) {
 	golden, err := vm.GetDataVolume(inittools.APIClient, goldenName, sourceNamespace)
 	if err != nil {
 		return "", fmt.Errorf("golden DataVolume %s/%s not found (upload it first): %w",
@@ -312,33 +333,32 @@ func cloneGuestDataVolume(goldenName, sourceNamespace string) (string, error) {
 	size, _, _ := unstructured.NestedString(golden.Object,
 		"spec", "pvc", "resources", "requests", "storage")
 
-	cloneName := "gpuburn-vm-root"
-	builder := vm.NewDataVolumeFromClone(inittools.APIClient, cloneName, vmNamespace,
+	builder := vm.NewDataVolumeFromClone(inittools.APIClient, p.CloneDVName, p.Namespace,
 		size, storageClass, goldenName, sourceNamespace)
 
 	if _, err := builder.Create(); err != nil {
 		return "", fmt.Errorf("failed to create clone DataVolume: %w", err)
 	}
 
-	return cloneName, nil
+	return p.CloneDVName, nil
 }
 
-// cleanupCloneDataVolume removes the cloned guest-image DataVolume (if any).
-func cleanupCloneDataVolume() {
-	builder := vm.NewDataVolumeFromClone(inittools.APIClient, "gpuburn-vm-root", vmNamespace,
+// cleanupCloneDataVolumeFor removes the cloned guest-image DataVolume (if any).
+func cleanupCloneDataVolumeFor(p vmTestParams) {
+	builder := vm.NewDataVolumeFromClone(inittools.APIClient, p.CloneDVName, p.Namespace,
 		"", "", "unused", "unused")
 	_ = builder.Delete()
 }
 
-// createTestNamespace creates the test namespace (idempotent) and labels it
+// createTestNamespaceFor creates the test namespace (idempotent) and labels it
 // privileged so the VM pod can run.
-func createTestNamespace() error {
+func createTestNamespaceFor(p vmTestParams) error {
 	ns := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "v1",
 			"kind":       "Namespace",
 			"metadata": map[string]interface{}{
-				"name": vmNamespace,
+				"name": p.Namespace,
 				"labels": map[string]interface{}{
 					"pod-security.kubernetes.io/enforce": "privileged",
 				},
@@ -349,16 +369,16 @@ func createTestNamespace() error {
 	_, err := inittools.APIClient.Resource(nsGVR).
 		Create(context.TODO(), ns, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("failed to create namespace %s: %w", vmNamespace, err)
+		return fmt.Errorf("failed to create namespace %s: %w", p.Namespace, err)
 	}
 
 	return nil
 }
 
-// deleteTestNamespace removes the test namespace.
-func deleteTestNamespace() {
+// deleteTestNamespaceFor removes the test namespace.
+func deleteTestNamespaceFor(p vmTestParams) {
 	_ = inittools.APIClient.Resource(nsGVR).
-		Delete(context.TODO(), vmNamespace, metav1.DeleteOptions{})
+		Delete(context.TODO(), p.Namespace, metav1.DeleteOptions{})
 }
 
 // getNodeIP returns the internal IP of the first node.
