@@ -41,6 +41,7 @@ type StepResult struct {
 	Status               string                `json:"status"`
 	OCPVersion           string                `json:"ocp_version,omitempty"`
 	NNOCSVVersion        string                `json:"nno_csv_version,omitempty"`
+	DefaultOFEDVersion   string                `json:"nno_default_ofed_version,omitempty"`
 	ConfiguredOFEDDriver *StepOFEDDriver       `json:"configured_ofed_driver,omitempty"`
 	Checks               map[string]string     `json:"checks"`
 	Metrics              map[string]float64    `json:"metrics"`

@@ -156,12 +156,14 @@
       const runs=[...entries];
       runs.sort((a,b)=>resultTime(b).localeCompare(resultTime(a))||b.build.run.build_id.localeCompare(a.build.run.build_id));
       if(!byPatch.has(ocp)) byPatch.set(ocp,[]);
-      byPatch.get(ocp).push({nno,driver,validation,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen:runs.length?displayRun(runs):null});
+      const chosen=displayRun(runs);
+      byPatch.get(ocp).push({nno,driver,validation,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen});
     }
     function pairLabel(pair) {
       const parts=driverParts(pair.driver);
       const doca=pair.docaVersion||parts?.doca;
-      return `NNO ${pair.nno||"not observed"} · ${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
+      const nnoDoca=report.mode==="signed" ? driverParts(pair.chosen?.pair.nno_default_ofed_version)?.doca : "";
+      return `NNO ${pair.nno||"not observed"} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
     }
     function pairDetails(parent,pair) {
       const item=add(parent,"li","","detail-item");

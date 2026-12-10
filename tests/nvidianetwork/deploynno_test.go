@@ -105,6 +105,7 @@ var (
 	nnoStepChecks        = map[string]string{}
 	nnoStepMetrics       = map[string]float64{}
 	nnoStepOFEDVersion   string
+	nnoStepDefaultOFED   string
 	nnoStepOFEDRepo      string
 	nnoStepOFEDImage     string
 	nnoStepOFEDImageID   string
@@ -587,6 +588,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			nnoStepChecks = map[string]string{}
 			nnoStepMetrics = map[string]float64{}
 			nnoStepOFEDVersion = ""
+			nnoStepDefaultOFED = ""
 			nnoStepOFEDRepo = ""
 			nnoStepOFEDImage = ""
 			nnoStepOFEDImageID = ""
@@ -971,6 +973,11 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(networkparams.LogLevel).Infof("Creating NicClusterPolicy from CSV almExamples")
 			nicClusterPolicyBuilder := nvidianetwork.NewNicClusterPolicyBuilderFromObjectString(inittools.APIClient,
 				almExamples)
+			if nvidiaNetworkConfig.UsePrecompiledOFED && nicClusterPolicyBuilder.Definition != nil {
+				if driver := nicClusterPolicyBuilder.Definition.Spec.OFEDDriver; driver != nil {
+					nnoStepDefaultOFED = driver.Version
+				}
+			}
 
 			// 03-27-2025:  Need to only update if these values are provided to override versions from CSV alm-examples
 			By("Check if NicClusterPolicy ofed driver version and repository need to be updated from values in env vars")

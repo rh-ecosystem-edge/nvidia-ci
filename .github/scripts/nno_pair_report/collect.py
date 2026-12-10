@@ -172,6 +172,8 @@ def normalize_manifest(data: Any, path: str) -> dict[str, Any]:
             "status": status,
             "nno_requested": nno_requested,
             "nno_observed": nno_observed,
+            **({"nno_default_ofed_version": pair["nno_default_ofed_version"]}
+               if pair.get("nno_default_ofed_version") else {}),
             "driver_requested": driver_requested,
             "driver_observed": driver_observed,
             "checks": checks,
@@ -296,6 +298,7 @@ def _step_pair(
 
     statuses: list[str] = []
     notes: list[str] = []
+    default_ofed_versions: set[str] = set()
     no_precompiled_match = False
     completed_at: datetime | None = None
     for path, result in matching:
@@ -318,6 +321,9 @@ def _step_pair(
             else:
                 pair["nno_observed"] = nno_version
                 pair["nno_requested"] = nno_version
+        default_ofed = result.get("nno_default_ofed_version")
+        if family == "precompiled" and isinstance(default_ofed, str) and default_ofed.strip():
+            default_ofed_versions.add(default_ofed.strip())
 
         result_checks = result.get("checks", {})
         if isinstance(result_checks, dict):
@@ -403,6 +409,8 @@ def _step_pair(
         selection_error = str(selection.get("error") or "").strip() if isinstance(selection, dict) else ""
         notes.extend(note for note in (skip_reason, selection_error) if note)
 
+    if len(default_ofed_versions) == 1:
+        pair["nno_default_ofed_version"] = default_ofed_versions.pop()
     if no_precompiled_match:
         pair["status"] = "skipped"
         pair["checks"] = {
@@ -795,6 +803,38 @@ def merge_builds(existing: dict[str, Any], incoming: list[dict[str, Any]]) -> di
     return {"schema_version": 1, "builds": [merged[key] for key in sorted(merged)]}
 
 
+def backfill_nno_default_ofed(history: dict[str, Any], baseline: dict[str, Any]) -> None:
+    """Read the signed deployment log for older artifacts missing the CSV default."""
+    field = "nno_default_ofed_version"
+    cached = {
+        (build["build_path"], pair["id"], pair.get("stages", {}).get("deploy", {}).get("attempt")): pair[field]
+        for build in baseline.get("builds", []) for pair in build["pairs"] if field in pair
+    }
+    for build in history["builds"]:
+        identity = source_identity(build["build_path"] + "/")
+        if not identity or not signed.is_signed_job(identity["job_name"]):
+            continue
+        workflow = "nno-signed-auto" if identity["job_name"] == signed.AUTOMATIC_JOB else "nno-signed"
+        log_path = f"{identity['build_path']}/artifacts/{workflow}/{signed.STAGES['deploy']}/build-log.txt"
+        for pair in build["pairs"]:
+            deploy = pair.get("stages", {}).get("deploy", {})
+            if field in pair or not deploy.get("attempt") or not pair["nno_observed"]:
+                continue
+            key = (build["build_path"], pair["id"], deploy["attempt"])
+            if key in cached:
+                pair[field] = cached[key]
+                continue
+            if deploy.get("status") not in {"passed", "failed"}:
+                continue
+            try:
+                log = gcs_utils.fetch_gcs_file_content(log_path)
+            except requests.RequestException as error:
+                if not isinstance(error, requests.HTTPError) or not _is_not_found(error):
+                    print(f"Could not read NNO default OFED from {log_path}: {error}", file=sys.stderr)
+                continue
+            pair[field] = signed.default_ofed_from_deploy_log(log)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Collect NNO pair results")
     parser.add_argument("--input-dir", type=Path, help="Local Prow artifact tree containing step results")
@@ -808,17 +848,20 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Report JSON output path")
     parser.add_argument("--summary-output", type=Path, help="JSON summary of artifacts fetched in this run")
     args = parser.parse_args()
-    if not args.input_dir and not args.pr and not args.periodic_job and not args.indexed_presubmit_job:
+    remote_requested = bool(args.pr or args.periodic_job or args.indexed_presubmit_job)
+    if not args.input_dir and not remote_requested:
         parser.error("provide --input-dir, --pr, --periodic-job or --indexed-presubmit-job")
     existing = json.loads(args.baseline.read_text()) if args.baseline and args.baseline.exists() else {}
     incoming = []
     if args.input_dir:
         incoming.extend(load_local(args.input_dir))
-    if args.pr or args.periodic_job or args.indexed_presubmit_job:
+    if remote_requested:
         incoming.extend(load_gcs(args.pr, args.periodic_job, presubmit_job=args.presubmit_job,
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,
                                  baseline=existing, lookback_hours=args.lookback_hours))
     result = merge_builds(existing, incoming)
+    if remote_requested:
+        backfill_nno_default_ofed(result, existing)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     if args.summary_output:

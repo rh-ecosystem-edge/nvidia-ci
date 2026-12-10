@@ -265,7 +265,10 @@
       detail.hidden=false;
       const tag=driverTagParts(pair.driver_requested.version);
       const doca=pair.driver_requested.doca_version||tag?.doca;
-      $("detail-heading").textContent=doca ? `NNO ${pair.nno_requested} · DOCA ${doca} · ${mode === "signed" ? "signed " : ""}driver ${tag?.driver||pair.driver_requested.version}` : `NNO ${pair.nno_requested} · ${mode === "signed" ? "signed " : ""}driver image ${pair.driver_requested.version}`;
+      const nnoDoca=mode==="signed" ? driverTagParts(pair.nno_default_ofed_version)?.doca : "";
+      const signed=mode==="signed" ? "signed " : "";
+      const driverLabel=doca ? `DOCA ${doca} · ${signed}driver ${tag?.driver||pair.driver_requested.version}` : `${signed}driver image ${pair.driver_requested.version}`;
+      $("detail-heading").textContent=`NNO ${pair.nno_requested} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${driverLabel}`;
       $("detail-driver").textContent=`Installed OFED: ${pair.driver_observed.ofed_version||"not recorded"}`;
       const source=$("detail-source"); source.replaceChildren();
       addText(source,"span","Result from ");
@@ -372,19 +375,21 @@
           for(const key of keys) {
             const [,nno,driver]=JSON.parse(key), runs=cells.get(key), tag=driverTagParts(driver), chosen=runs && displayRun(runs);
             const doca=configured.get(key)[0].pair.driver_requested.doca_version||tag?.doca||"";
+            const nnoDoca=mode==="signed" ? driverTagParts(chosen?.pair.nno_default_ofed_version)?.doca : "";
+            const docaLabel=doca?`DOCA ${doca}`:nnoDoca?`NNO DOCA ${nnoDoca}`:"";
             const recentFailure=!!runs && chosen!==runs[0] && runs[0].pair.status==="failed";
             const row=addText(list,runs?"button":"div","",`pair-row${runs?"":" no-result"}`);
             row.dataset.status=chosen?.pair.status||"none";
             row.dataset.recentFailure=String(recentFailure);
-            row.dataset.search=[`openshift ${ocp}`,`nno ${nno}`,doca?`doca ${doca}`:"",`driver ${driver}`,tag?.driver||"",configured.get(key)[0].pair.image_target||"",row.dataset.status].join(" ").toLowerCase();
+            row.dataset.search=[`openshift ${ocp}`,`nno ${nno}`,docaLabel,`driver ${driver}`,tag?.driver||"",configured.get(key)[0].pair.image_target||"",row.dataset.status].join(" ").toLowerCase();
             if(runs) {
               row.type="button"; row.dataset.key=key; row.setAttribute("aria-expanded","false"); row.setAttribute("aria-controls","selection-detail");
               const reason=failedCheckSummary(chosen.pair.status==="failed"?chosen.pair:runs[0].pair);
-              row.setAttribute("aria-label",`OpenShift ${ocp}, NNO ${nno}, ${doca?`DOCA ${doca}, `:""}driver image ${driver}${chosen.pair.image_target?`, ${chosen.pair.image_target}`:""}, result ${chosen.pair.status}${recentFailure?", newest attempt failed":""}${reason?`, failed check: ${reason}`:""}, ${runs.length} executions. Show details`);
+              row.setAttribute("aria-label",`OpenShift ${ocp}, NNO ${nno}, ${docaLabel?`${docaLabel}, `:""}driver image ${driver}${chosen.pair.image_target?`, ${chosen.pair.image_target}`:""}, result ${chosen.pair.status}${recentFailure?", newest attempt failed":""}${reason?`, failed check: ${reason}`:""}, ${runs.length} executions. Show details`);
               row.addEventListener("click",()=>selectedKey===key && !$("selection-detail").hidden ? hideDetails() : showDetails(key,cells,true));
             }
             const nnoValue=addText(row,"span",nno||"Not observed"); nnoValue.dataset.label="NNO";
-            const docaValue=addText(row,"span",doca); docaValue.dataset.label="DOCA";
+            const docaValue=addText(row,"span",doca||(nnoDoca?`NNO ${nnoDoca}`:"")); docaValue.dataset.label="DOCA";
             const driverValue=addText(row,"span",tag?.driver||driver,"driver-tag"); driverValue.dataset.label="Driver image version"; driverValue.title=configured.get(key)[0].pair.driver_requested.image||driver;
             if(mode==="signed") addText(driverValue,"small",validationLabel(configured.get(key)[0].pair.validation));
             if(configured.get(key)[0].pair.image_target) addText(driverValue,"small",configured.get(key)[0].pair.image_target);
