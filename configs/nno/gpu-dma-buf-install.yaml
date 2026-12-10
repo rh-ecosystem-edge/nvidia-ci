@@ -1,0 +1,31 @@
+version: 1
+run:
+  suites:
+  - nvidiagpu
+  labelFilter: nvidia-ci,gpu
+  trace: true
+  verbose: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+gpu:
+  install:
+    source: catalog
+    catalogSource: certified-operators
+  driver:
+    usePrecompiled: true
+  cleanupAfterTest: false
+  clusterPolicyPatch:
+  - op: add
+    path: "/spec/driver/enabled"
+    value: true
+  - op: add
+    path: "/spec/driver/rdma"
+    value:
+      enabled: false
+  - op: add
+    path: "/spec/driver/kernelModuleType"
+    value: open
+replay:
+  requireSecureBoot: true
