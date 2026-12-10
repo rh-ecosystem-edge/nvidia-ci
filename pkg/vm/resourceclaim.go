@@ -94,6 +94,52 @@ func (b *ResourceClaimTemplateBuilder) RequestName() string {
 	return "gpu"
 }
 
+// WithVfioAPIDevice attaches an opaque VfioDeviceConfig to the claim, asking
+// the DRA driver to mount the VFIO control device (/dev/vfio/vfio) into the
+// consuming pod. KubeVirt's virt-launcher requires it: without it libvirt
+// fails with "unsupported configuration: VFIO PCI device assignment is not
+// supported by the host" because it cannot open the VFIO API control device.
+//
+// Required with the dra-driver-nvidia-gpu < v0.6.0 bundled by GPU Operator
+// 26.7, where iommu.enableAPIDevice defaults to false; from v0.6.0 the driver
+// defaults it to true for VfioDeviceConfig and this method becomes redundant
+// but harmless.
+func (b *ResourceClaimTemplateBuilder) WithVfioAPIDevice() *ResourceClaimTemplateBuilder {
+	if b.errorMsg != "" {
+		return b
+	}
+
+	configEntry := map[string]interface{}{
+		"opaque": map[string]interface{}{
+			"driver": "gpu.nvidia.com",
+			"parameters": map[string]interface{}{
+				"apiVersion": "resource.nvidia.com/v1beta1",
+				"kind":       "VfioDeviceConfig",
+				"iommu": map[string]interface{}{
+					"backendPolicy":   "LegacyOnly",
+					"enableAPIDevice": true,
+				},
+			},
+		},
+	}
+
+	devices, found, err := unstructured.NestedMap(b.Definition.Object,
+		"spec", "spec", "devices")
+	if err != nil || !found {
+		b.errorMsg = fmt.Sprintf("failed to read template devices: %v", err)
+		return b
+	}
+	devices["config"] = []interface{}{configEntry}
+
+	if err := unstructured.SetNestedMap(b.Definition.Object, devices,
+		"spec", "spec", "devices"); err != nil {
+		b.errorMsg = fmt.Sprintf("failed to set template devices config: %v", err)
+		return b
+	}
+
+	return b
+}
+
 // Create creates the ResourceClaimTemplate on the cluster.
 func (b *ResourceClaimTemplateBuilder) Create() (*ResourceClaimTemplateBuilder, error) {
 	if valid, err := b.validate(); !valid {

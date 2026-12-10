@@ -185,7 +185,8 @@ var _ = Describe("VM GPUBurn via DRA", Ordered, Label(draVMLabelSuite), func() {
 
 		By("Creating the ResourceClaimTemplate for one VFIO GPU")
 		rct := vm.NewGPUDRAResourceClaimTemplate(inittools.APIClient,
-			draClaimTemplateName, draVMParams.Namespace, draconsts.VFIODeviceClassName, 1)
+			draClaimTemplateName, draVMParams.Namespace, draconsts.VFIODeviceClassName, 1).
+			WithVfioAPIDevice()
 		_, err = rct.Create()
 		Expect(err).ToNot(HaveOccurred(), "error creating ResourceClaimTemplate: %v", err)
 
