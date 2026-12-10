@@ -835,7 +835,9 @@ func AnyLabelInFilter(labels ...string) bool {
 	return false
 }
 
-// ShouldKeepOperator checks if the operator should be kept based on test labels and upgrade channel
+// ShouldKeepOperator checks if the operator should be kept based on test labels and upgrade channel.
+// An empty/unset Ginkgo label filter (no TEST_LABELS) selects the full Ordered suite, including
+// later siblings such as DCGM, so the operator is retained until suite teardown.
 func ShouldKeepOperator(labelsToCheck []string) bool {
 	glog.V(gpuparams.Gpu100LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "ShouldKeepOperator"))
 
@@ -849,7 +851,12 @@ func ShouldKeepOperator(labelsToCheck []string) bool {
 	glog.V(gpuparams.Gpu100LogLevel).Infof("Current test labels from Ginkgo: %v", currentLabels)
 	glog.V(gpuparams.Gpu100LogLevel).Infof("CurrentSpecReport: %v", currentLabels)
 
-	// Check if test has any of these labels
+	// No filter means every labeled It in the suite can run (including DCGM after Deploy).
+	if filterQuery == "" {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"No Ginkgo label filter set; keeping operator for Ordered suite siblings")
+		return true
+	}
 
 	for _, label := range labelsToCheck {
 		glog.V(gpuparams.Gpu100LogLevel).Infof("Checking if label %s is present in Ginkgo label filter", label)
