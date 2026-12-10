@@ -444,15 +444,16 @@ func applyPassthroughSupport(gpuCluster *unstructured.Unstructured) error {
 	//     claims on the vfio.gpu.nvidia.com DeviceClass allocatable
 	//   - DeviceMetadata: expose the VFIO API device and per-device PCI
 	//     metadata required by KubeVirt's virt-launcher
-	featureGates, _, _ := unstructured.NestedStringMap(gpuCluster.Object,
+	// The map values are booleans (map[string]bool in the CRD).
+	featureGates, _, _ := unstructured.NestedMap(gpuCluster.Object,
 		"spec", "draDriver", "featureGates")
 	if featureGates == nil {
-		featureGates = map[string]string{}
+		featureGates = map[string]interface{}{}
 	}
-	featureGates["PassthroughSupport"] = "true"
-	featureGates["DeviceMetadata"] = "true"
+	featureGates["PassthroughSupport"] = true
+	featureGates["DeviceMetadata"] = true
 
-	if err := unstructured.SetNestedStringMap(gpuCluster.Object, featureGates,
+	if err := unstructured.SetNestedMap(gpuCluster.Object, featureGates,
 		"spec", "draDriver", "featureGates"); err != nil {
 		return fmt.Errorf("failed to set draDriver featureGates: %w", err)
 	}
