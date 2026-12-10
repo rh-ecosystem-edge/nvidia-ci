@@ -13,7 +13,32 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+// NativeDRAOption customizes a native DRA deployment.
+type NativeDRAOption func(*nativeDRAOptions)
+
+// nativeDRAOptions holds the configurable aspects of a native DRA deployment.
+type nativeDRAOptions struct {
+	// passthroughSupport configures the DRA driver for VFIO GPU passthrough.
+	passthroughSupport bool
+}
+
+// WithPassthroughSupport configures the DRA driver for VFIO GPU passthrough
+// to virtual machines (KubeVirt): it enables the driver's PassthroughSupport
+// and DeviceMetadata feature gates - with which the driver advertises every
+// eligible GPU as a "vfio" device in addition to its "gpu" device, so claims
+// on the vfio.gpu.nvidia.com DeviceClass can allocate - and disables DCGM
+// and DCGM-exporter, which keep open handles on the GPUs and would block the
+// driver's rebind of an allocated GPU to vfio-pci during claim preparation.
+//
+// The KubeVirt GPUsWithDRA/HostDevicesWithDRA feature gates must also be
+// enabled for VMs to consume such claims (see
+// cnv.EnsureKubevirtDRAFeatureGates).
+func WithPassthroughSupport() NativeDRAOption {
+	return func(o *nativeDRAOptions) { o.passthroughSupport = true }
+}
 
 // NativeDRADriver deploys the DRA driver using the GPU Operator's native
 // NVIDIADriver/GPUCluster workflow (GPU Operator >= 26.7.0), instead of the
@@ -82,13 +107,13 @@ type NativeDRAResult struct {
 
 // DeployNativeDRADriver deploys the DRA driver using the GPU Operator's native
 // NVIDIADriver/GPUCluster workflow. It:
-//   1. Patches ClusterPolicy with useNvidiaDriverCRD=true (prerequisite for
-//      NVIDIADriver reconciliation)
-//   2. Creates NVIDIADriver from the GPU Operator CSV's alm-examples
-//   3. Waits for NVIDIADriver to become ready
-//   4. Deletes the ClusterPolicy (mutually exclusive with GPUCluster)
-//   5. Creates GPUCluster from the alm-examples
-//   6. Waits for GPUCluster to become ready
+//  1. Patches ClusterPolicy with useNvidiaDriverCRD=true (prerequisite for
+//     NVIDIADriver reconciliation)
+//  2. Creates NVIDIADriver from the GPU Operator CSV's alm-examples
+//  3. Waits for NVIDIADriver to become ready
+//  4. Deletes the ClusterPolicy (mutually exclusive with GPUCluster)
+//  5. Creates GPUCluster from the alm-examples
+//  6. Waits for GPUCluster to become ready
 //
 // Prerequisites:
 //   - GPU Operator >= 26.7.0 installed (OLM, from the certified catalog)
@@ -96,10 +121,16 @@ type NativeDRAResult struct {
 //
 // The function records whether it deleted a pre-existing ClusterPolicy and
 // saves its definition, so CleanupNativeDRADriver can restore it.
-func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*NativeDRAResult, error) {
+func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level,
+	opts ...NativeDRAOption) (*NativeDRAResult, error) {
 	result := &NativeDRAResult{
 		NVIDIADriverName: "",
 		GPUClusterName:   nvidiagpu.GPUClusterName,
+	}
+
+	options := &nativeDRAOptions{}
+	for _, opt := range opts {
+		opt(options)
 	}
 
 	// Check that the GPUCluster CRD is served (GPU Operator >= 26.7.0)
@@ -227,6 +258,13 @@ func DeployNativeDRADriver(apiClient *clients.Settings, logLevel glog.Level) (*N
 	gpuClusterBuilder.Definition.SetLabels(gpuClusterLabels)
 
 	gpuClusterPreExisted := gpuClusterBuilder.Exists()
+
+	if options.passthroughSupport {
+		glog.V(logLevel).Infof("Configuring GPUCluster for VFIO passthrough support")
+		if err := applyPassthroughSupport(gpuClusterBuilder.Definition); err != nil {
+			return result, fmt.Errorf("failed to configure passthrough support: %w", err)
+		}
+	}
 
 	_, err = gpuClusterBuilder.Create()
 	if err != nil {
@@ -381,4 +419,43 @@ func ensureUseNvidiaDriverCRD(apiClient *clients.Settings) (existed bool, origin
 	}
 
 	return true, originalJSON, nil
+}
+
+// applyPassthroughSupport configures a GPUCluster definition for VFIO GPU
+// passthrough (see WithPassthroughSupport). It is applied before the
+// GPUCluster is created; DCGM/DCGM-exporter are disabled and the driver's
+// passthrough feature gates are merged into any existing featureGates map.
+func applyPassthroughSupport(gpuCluster *unstructured.Unstructured) error {
+	// DCGM and DCGM-exporter must not run on nodes serving VFIO claims: they
+	// hold open handles on the GPUs, which blocks the rebind to vfio-pci
+	// during claim preparation.
+	if err := unstructured.SetNestedField(gpuCluster.Object, false, "spec", "dcgm", "enabled"); err != nil {
+		return fmt.Errorf("failed to disable dcgm: %w", err)
+	}
+	if err := unstructured.SetNestedField(gpuCluster.Object, false, "spec", "dcgmExporter", "enabled"); err != nil {
+		return fmt.Errorf("failed to disable dcgmExporter: %w", err)
+	}
+
+	// Merge the passthrough feature gates into the existing featureGates map
+	// (rendered as the FEATURE_GATES environment variable on the DRA driver
+	// containers by the GPU Operator):
+	//   - PassthroughSupport: advertise every eligible GPU as a "vfio" device
+	//     in the node ResourceSlice, in addition to its "gpu" device, making
+	//     claims on the vfio.gpu.nvidia.com DeviceClass allocatable
+	//   - DeviceMetadata: expose the VFIO API device and per-device PCI
+	//     metadata required by KubeVirt's virt-launcher
+	featureGates, _, _ := unstructured.NestedStringMap(gpuCluster.Object,
+		"spec", "draDriver", "featureGates")
+	if featureGates == nil {
+		featureGates = map[string]string{}
+	}
+	featureGates["PassthroughSupport"] = "true"
+	featureGates["DeviceMetadata"] = "true"
+
+	if err := unstructured.SetNestedStringMap(gpuCluster.Object, featureGates,
+		"spec", "draDriver", "featureGates"); err != nil {
+		return fmt.Errorf("failed to set draDriver featureGates: %w", err)
+	}
+
+	return nil
 }

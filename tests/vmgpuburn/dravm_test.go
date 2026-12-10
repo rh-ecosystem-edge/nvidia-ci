@@ -17,6 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/cnv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/vm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -42,6 +43,13 @@ var deviceClassGVR = schema.GroupVersionResource{
 	Resource: "deviceclasses",
 }
 
+// resourceSliceGVR identifies the resource.k8s.io/v1 resourceslices resource.
+var resourceSliceGVR = schema.GroupVersionResource{
+	Group:    "resource.k8s.io",
+	Version:  "v1",
+	Resource: "resourceslices",
+}
+
 // draVMParams are the resource names of the DRA gpuburn spec.
 var draVMParams = vmTestParams{
 	Namespace:   "vm-gpuburn-dra-test",
@@ -56,6 +64,46 @@ func vmDeviceClassExists(className string) bool {
 	_, err := inittools.APIClient.Resource(deviceClassGVR).
 		Get(context.Background(), className, metav1.GetOptions{})
 	return err == nil
+}
+
+// countVfioDevices returns how many type=vfio devices the gpu.nvidia.com
+// driver currently advertises across all ResourceSlices. Such devices only
+// exist once the DRA driver runs with the PassthroughSupport feature gate.
+func countVfioDevices() int {
+	slices, err := inittools.APIClient.Resource(resourceSliceGVR).
+		List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return 0
+	}
+
+	count := 0
+	for i := range slices.Items {
+		devices, found, _ := unstructured.NestedSlice(slices.Items[i].Object,
+			"spec", "devices")
+		if !found {
+			continue
+		}
+		for _, d := range devices {
+			device, ok := d.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			attributes, ok := device["attributes"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			for _, key := range []string{"type", "gpu.nvidia.com/type"} {
+				if attr, ok := attributes[key].(map[string]interface{}); ok {
+					if s, _ := attr["string"].(string); s == "vfio" {
+						count++
+						break
+					}
+				}
+			}
+		}
+	}
+
+	return count
 }
 
 var _ = Describe("VM GPUBurn via DRA", Ordered, Label(draVMLabelSuite), func() {
@@ -80,8 +128,9 @@ var _ = Describe("VM GPUBurn via DRA", Ordered, Label(draVMLabelSuite), func() {
 		err = cnv.EnsureKubevirtDRAFeatureGates(inittools.APIClient, glog.Level(gpuparams.GpuLogLevel))
 		Expect(err).ToNot(HaveOccurred(), "error enabling KubeVirt DRA feature gates: %v", err)
 
-		By("Deploying the native DRA driver (NVIDIADriver/GPUCluster)")
-		nativeResult, err := dra.DeployNativeDRADriver(inittools.APIClient, glog.Level(gpuparams.GpuLogLevel))
+		By("Deploying the native DRA driver (NVIDIADriver/GPUCluster) with VFIO passthrough support")
+		nativeResult, err := dra.DeployNativeDRADriver(inittools.APIClient, glog.Level(gpuparams.GpuLogLevel),
+			dra.WithPassthroughSupport())
 		Expect(err).ToNot(HaveOccurred(), "failed to deploy native DRA driver: %v", err)
 
 		DeferCleanup(func() error {
@@ -94,6 +143,16 @@ var _ = Describe("VM GPUBurn via DRA", Ordered, Label(draVMLabelSuite), func() {
 			WithArguments(draconsts.VFIODeviceClassName).
 			WithTimeout(5*60*time.Second).WithPolling(15*time.Second).
 			Should(BeTrue(), "vfio.gpu.nvidia.com DeviceClass was not published by the DRA driver")
+
+		By("Verifying VFIO passthrough devices are advertised in the ResourceSlices")
+		// With PassthroughSupport the driver only re-discovers devices when the
+		// kubelet plugin restarts, which the operator performs after the
+		// featureGates change - hence the generous timeout here.
+		Eventually(countVfioDevices).
+			WithTimeout(10*time.Minute).WithPolling(20*time.Second).
+			Should(BeNumerically(">=", 1),
+				"no type=vfio devices were advertised - claims on the "+
+					draconsts.VFIODeviceClassName+" DeviceClass cannot allocate")
 
 		By("Determining the DataVolume for the guest image")
 		goldenDataVolumeName := os.Getenv("VMGPUBURN_DATAVOLUME")
