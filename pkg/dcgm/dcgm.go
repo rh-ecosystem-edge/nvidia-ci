@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	apiwait "k8s.io/apimachinery/pkg/util/wait"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 
@@ -56,9 +57,11 @@ const (
 	shortBurnPollSeconds    = 10
 	pollIntervalStepSeconds = 5
 
-	dcgmExporterDaemonSet        = "nvidia-dcgm-exporter"
-	dcgmExporterDSReadyInterval  = 10 * time.Second
-	dcgmExporterDSReadyTimeout   = 5 * time.Minute
+	dcgmExporterDaemonSet       = "nvidia-dcgm-exporter"
+	dcgmExporterDSReadyInterval = 10 * time.Second
+	dcgmExporterDSReadyTimeout  = 5 * time.Minute
+	// Volume name used by GPU Operator TransformDCGMExporter for custom metrics.
+	dcgmMetricsConfigVolumeName  = "metrics-config"
 	dcgmSanityCheckConfigMapName = "dcgm-sanity-check"
 	dcgmSanityCheckMetricsCSV    = "" +
 		"DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).\n" +
@@ -170,8 +173,9 @@ func SanityCheckMetricSelectors() []string {
 //  1. default exporter collectors + one gpu-burn instance + Thanos polling
 //  2. custom dcgm-sanity-check ConfigMap + second gpu-burn + Thanos polling
 //
-// startBurn/stopBurn manage distinct gpu-burn instances per phase. Custom-config
-// cleanup is registered with DeferCleanup. Phases can later be split into separate Its.
+// startBurn/stopBurn manage distinct gpu-burn instances per phase. The pre-test
+// dcgmExporter.config.name is captured and restored via DeferCleanup (along with
+// sanity ConfigMap deletion). Phases can later be split into separate Its.
 func RunDefaultThenCustomMetricsPhases(
 	workloadStatus func() (WorkloadStatus, error),
 	burnTimeSec int,
@@ -198,6 +202,12 @@ func RunDefaultThenCustomMetricsPhases(
 	pollInterval := metricsPollInterval(burnTimeSec)
 
 	ginkgo.By("Phase 1: default DCGM exporter metrics with gpu-burn")
+	// Capture the pre-test exporter metrics ConfigMap name and restore it after
+	// both phases (success or failure) instead of always clearing to default.
+	originalMetricsConfigName := currentDCGMExporterMetricsConfigName()
+	ginkgo.DeferCleanup(func() {
+		CleanupSanityCheckMetricsConfig(originalMetricsConfigName)
+	})
 	EnsureDefaultDCGMExporterMetricsConfig()
 	startBurn()
 	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
@@ -205,7 +215,6 @@ func RunDefaultThenCustomMetricsPhases(
 	stopBurn()
 
 	ginkgo.By("Phase 2: custom dcgm-sanity-check ConfigMap with gpu-burn")
-	ginkgo.DeferCleanup(CleanupSanityCheckMetricsConfig)
 	ApplySanityCheckMetricsConfig()
 	// Prefer waiting for exact custom series over a fixed sleep: regex selectors
 	// would otherwise also match leftover default-suffixed series from phase 1.
@@ -440,6 +449,7 @@ func waitForMetricsPresent(
 func EnsureDefaultDCGMExporterMetricsConfig() {
 	ginkgo.By("Ensuring ClusterPolicy dcgmExporter uses default metrics (no custom ConfigMap)")
 	setDCGMExporterMetricsConfigName("")
+	waitForDCGMExporterDaemonSetMetricsConfig("")
 	waitForDCGMExporterDaemonSetReady()
 	waitForDCGMExporterReady()
 }
@@ -454,15 +464,22 @@ func ApplySanityCheckMetricsConfig() {
 	ginkgo.By(fmt.Sprintf("Patching ClusterPolicy dcgmExporter.config.name=%s",
 		dcgmSanityCheckConfigMapName))
 	setDCGMExporterMetricsConfigName(dcgmSanityCheckConfigMapName)
+	waitForDCGMExporterDaemonSetMetricsConfig(dcgmSanityCheckConfigMapName)
 	waitForDCGMExporterDaemonSetReady()
 	waitForDCGMExporterReady()
 }
 
-// CleanupSanityCheckMetricsConfig restores default exporter metrics config and
-// deletes the sanity-check ConfigMap. Safe to call when nothing was applied.
-func CleanupSanityCheckMetricsConfig() {
-	ginkgo.By("Cleaning up custom DCGM metrics ConfigMap and ClusterPolicy reference")
-	setDCGMExporterMetricsConfigName("")
+// CleanupSanityCheckMetricsConfig restores ClusterPolicy dcgmExporter.config.name
+// to restoreConfigName and deletes the sanity-check ConfigMap. Safe to call when
+// nothing was applied (ConfigMap NotFound is ignored).
+func CleanupSanityCheckMetricsConfig(restoreConfigName string) {
+	ginkgo.By(fmt.Sprintf(
+		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
+		restoreConfigName))
+	setDCGMExporterMetricsConfigName(restoreConfigName)
+	// Wait until the DaemonSet template drops the sanity ConfigMap reference (or
+	// picks up restoreConfigName) and that revision is ready before deleting the CM.
+	waitForDCGMExporterDaemonSetMetricsConfig(restoreConfigName)
 	waitForDCGMExporterDaemonSetReady()
 
 	err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
@@ -473,6 +490,20 @@ func CleanupSanityCheckMetricsConfig() {
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
 	}
 	waitForDCGMExporterReady()
+}
+
+// currentDCGMExporterMetricsConfigName returns ClusterPolicy dcgmExporter.config.name,
+// or "" when MetricsConfig is unset / empty (image-bundled defaults).
+func currentDCGMExporterMetricsConfigName() string {
+	cp, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to pull ClusterPolicy %q", nvidiagpu.ClusterPolicyName)
+	gomega.Expect(cp.Definition).ToNot(gomega.BeNil(), "ClusterPolicy definition is nil")
+
+	if cp.Definition.Spec.DCGMExporter.MetricsConfig == nil {
+		return ""
+	}
+	return cp.Definition.Spec.DCGMExporter.MetricsConfig.Name
 }
 
 func ensureSanityCheckMetricsConfigMap() {
@@ -524,6 +555,58 @@ func setDCGMExporterMetricsConfigName(name string) {
 		"failed to update ClusterPolicy dcgmExporter.config.name to %q: %v", name, err)
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
 		"ClusterPolicy dcgmExporter.config.name set to %q", name)
+}
+
+// waitForDCGMExporterDaemonSetMetricsConfig waits until the exporter DaemonSet
+// pod template reflects expectedConfigName: a metrics-config volume whose
+// ConfigMap name matches, or no metrics-config volume when expectedConfigName
+// is empty (image-bundled defaults). This must run before DaemonSetReady so we
+// do not accept a still-ready previous revision.
+func waitForDCGMExporterDaemonSetMetricsConfig(expectedConfigName string) {
+	ginkgo.By(fmt.Sprintf(
+		"Waiting for DaemonSet %s/%s template to reference metrics ConfigMap %q",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, expectedConfigName))
+
+	err := apiwait.PollUntilContextTimeout(
+		context.TODO(), dcgmExporterDSReadyInterval, dcgmExporterDSReadyTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			ds, getErr := inittools.APIClient.DaemonSets(nvidiagpu.NvidiaGPUNamespace).
+				Get(ctx, dcgmExporterDaemonSet, metav1.GetOptions{})
+			if getErr != nil {
+				glog.V(gpuparams.GpuLogLevel).Infof(
+					"DaemonSet %s/%s get error while waiting for metrics config %q: %v",
+					nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, expectedConfigName, getErr)
+				return false, nil
+			}
+			if daemonSetReflectsMetricsConfigName(ds.Spec.Template.Spec.Volumes, expectedConfigName) {
+				return true, nil
+			}
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"DaemonSet %s/%s template does not yet reference metrics ConfigMap %q",
+				nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, expectedConfigName)
+			return false, nil
+		})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"DaemonSet %s/%s did not reference metrics ConfigMap %q within %s: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, expectedConfigName,
+		dcgmExporterDSReadyTimeout, err)
+}
+
+// daemonSetReflectsMetricsConfigName reports whether volumes match the GPU
+// Operator custom-metrics mount for expectedConfigName.
+func daemonSetReflectsMetricsConfigName(volumes []corev1.Volume, expectedConfigName string) bool {
+	mountedConfigName := ""
+	for i := range volumes {
+		vol := &volumes[i]
+		if vol.Name != dcgmMetricsConfigVolumeName {
+			continue
+		}
+		if vol.ConfigMap != nil {
+			mountedConfigName = vol.ConfigMap.Name
+		}
+		break
+	}
+	return mountedConfigName == expectedConfigName
 }
 
 func waitForDCGMExporterDaemonSetReady() {
@@ -691,14 +774,41 @@ func findNVIDIADCGMDashboard() *corev1.ConfigMap {
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to list ConfigMaps with label %s", consoleDashboardLabel)
 
+	var (
+		populatedCanonical *corev1.ConfigMap
+		populatedOther     *corev1.ConfigMap
+		emptyMatch         *corev1.ConfigMap
+	)
+
 	for i := range cms.Items {
 		cm := &cms.Items[i]
 		nameLower := strings.ToLower(cm.Name)
-		if cm.Name == dcgmDashboardConfigMap || strings.Contains(nameLower, "dcgm") {
-			return cm
+		if cm.Name != dcgmDashboardConfigMap && !strings.Contains(nameLower, "dcgm") {
+			continue
+		}
+		if dashboardConfigMapPopulated(cm) {
+			if cm.Name == dcgmDashboardConfigMap && populatedCanonical == nil {
+				populatedCanonical = cm
+			} else if populatedOther == nil {
+				populatedOther = cm
+			}
+			continue
+		}
+		if emptyMatch == nil {
+			emptyMatch = cm
 		}
 	}
-	return nil
+
+	// Prefer a populated canonical dashboard, then any other populated DCGM
+	// dashboard. Keep an empty match only as a last resort so require*() can
+	// repair it — an empty hit must not hide a dashboard created during setup.
+	if populatedCanonical != nil {
+		return populatedCanonical
+	}
+	if populatedOther != nil {
+		return populatedOther
+	}
+	return emptyMatch
 }
 
 func dashboardConfigMapPopulated(cm *corev1.ConfigMap) bool {
