@@ -52,6 +52,28 @@ def test_gather_rejects_unsafe_members(tmp_path):
         assert json.load(archive.extractfile("index.json"))["steps"][0]["status"] == "invalid"
 
 
+def test_gather_reports_empty_handoff_with_capture_errors(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    artifacts = tmp_path / "install"
+    checkpoint = artifacts / "operator-yaml/run-first/nno/deploy/ready"
+    checkpoint.mkdir(parents=True)
+    entries = [{"resource": resource, "status": status} for resource, status in (
+        ("nicclusterpolicies", "NotFound"), ("daemonsets", "Forbidden"), ("pods", "Timeout"),
+    )]
+    (checkpoint / "snapshot.json").write_text(json.dumps({"entries": entries}))
+    stage(artifacts, shared, "install")
+
+    output = tmp_path / "gather"
+    gather(output, shared, ["install"])
+    with tarfile.open(output / "operator-yaml.tar.gz") as archive:
+        assert set(archive.getnames()) == {"index.json", "install/index.json"}
+        index = json.load(archive.extractfile("index.json"))
+        step_index = json.load(archive.extractfile("install/index.json"))
+    assert index["steps"][0]["status"] == "empty"
+    assert step_index["snapshots"][0]["entries"] == entries
+
+
 def test_gather_indexes_precompiled_skip_and_signed_request(tmp_path):
     shared = tmp_path / "shared"
     shared.mkdir()

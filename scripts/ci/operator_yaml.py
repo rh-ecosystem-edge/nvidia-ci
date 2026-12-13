@@ -142,11 +142,12 @@ def load_step(shared, step, skipped):
     except (OSError, tarfile.TarError, EOFError, ValueError, KeyError, TypeError):
         return {"name": step, "status": "invalid", "reason": "unreadable handoff"}, {}
 
-    entry = {"name": step, "status": "collected", "index": f"{step}/index.json"}
+    has_yaml = any(name.endswith(".yaml") for name in members)
+    entry = {"name": step, "status": "collected" if has_yaml else "empty", "index": f"{step}/index.json"}
     if incomplete:
-        entry.update(status="partial", reason="shared directory budget exceeded")
-    elif not index["snapshots"]:
-        entry.update(status="empty", reason="test produced no YAML snapshots")
+        entry.update(status="partial" if has_yaml else "empty", reason="shared directory budget exceeded")
+    elif not has_yaml:
+        entry["reason"] = "handoff contains no YAML snapshots"
     return entry, members
 
 
