@@ -1,5 +1,6 @@
 # Export GO111MODULE=on to enable project to be built from within GOPATH/src
 export GO111MODULE=on
+include versions.env
 GO_PACKAGES=$(shell go list ./... | grep -v vendor)
 .PHONY: lint \
         python-lint \
@@ -61,24 +62,38 @@ unit-test: ## Run unit tests (use TEST=path to specify)
 	go test github.com/rh-ecosystem-edge/nvidia-ci/$(TEST)
 
 get-gpu-operator-must-gather: ## Download GPU operator must-gather script
-	test -s scripts/gpu-operator-must-gather.sh || (\
-    	SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/v25.10.1/hack/must-gather.sh" && \
-    	if ! curl -SsLf -o scripts/gpu-operator-must-gather.sh $$SCRIPT_URL; then \
-    		echo "Failed to download must-gather script" >&2; \
-    		exit 1; \
-    	fi && \
-    	chmod +x scripts/gpu-operator-must-gather.sh \
-    )
+	@SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/$(GPU_OPERATOR_MUST_GATHER_VERSION)/hack/must-gather.sh" && \
+	SCRIPT_PATH="scripts/gpu-operator-must-gather.sh" && \
+	URL_FILE="$$SCRIPT_PATH.source-url" && \
+	if [ -s "$$SCRIPT_PATH" ] && [ -f "$$URL_FILE" ] && [ "$$(cat "$$URL_FILE")" = "$$SCRIPT_URL" ]; then \
+		echo "$$SCRIPT_PATH is up to date"; \
+	else \
+		echo "Downloading $$SCRIPT_PATH from $$SCRIPT_URL" && \
+		rm -f "$$URL_FILE" && \
+		if ! curl -SsLf -o "$$SCRIPT_PATH" "$$SCRIPT_URL"; then \
+			echo "Failed to download must-gather script" >&2; \
+			exit 1; \
+		fi && \
+		chmod +x "$$SCRIPT_PATH" && \
+		echo "$$SCRIPT_URL" > "$$URL_FILE"; \
+	fi
 
 get-nfd-must-gather: ## Download NFD must-gather script
-	test -s scripts/nfd-must-gather.sh || (\
-		SCRIPT_URL="https://raw.githubusercontent.com/openshift/cluster-nfd-operator/refs/heads/release-4.22/must-gather/gather" && \
-		if ! curl -SsLf -o scripts/nfd-must-gather.sh $$SCRIPT_URL; then \
+	@SCRIPT_URL="https://raw.githubusercontent.com/openshift/cluster-nfd-operator/refs/heads/$(NFD_MUST_GATHER_BRANCH)/must-gather/gather" && \
+	SCRIPT_PATH="scripts/nfd-must-gather.sh" && \
+	URL_FILE="$$SCRIPT_PATH.source-url" && \
+	if [ -s "$$SCRIPT_PATH" ] && [ -f "$$URL_FILE" ] && [ "$$(cat "$$URL_FILE")" = "$$SCRIPT_URL" ]; then \
+		echo "$$SCRIPT_PATH is up to date"; \
+	else \
+		echo "Downloading $$SCRIPT_PATH from $$SCRIPT_URL" && \
+		rm -f "$$URL_FILE" && \
+		if ! curl -SsLf -o "$$SCRIPT_PATH" "$$SCRIPT_URL"; then \
 			echo "Failed to download NFD must-gather script" >&2; \
 			exit 1; \
 		fi && \
-		chmod +x scripts/nfd-must-gather.sh \
-	)
+		chmod +x "$$SCRIPT_PATH" && \
+		echo "$$SCRIPT_URL" > "$$URL_FILE"; \
+	fi
 
 run-tests: get-gpu-operator-must-gather get-nfd-must-gather ## Run test suite
 	@echo "Executing nvidiagpu test-runner script"

@@ -5,6 +5,8 @@ venv/
 *.pyc
 .cursorrules
 scripts/gpu-operator-must-gather.sh
+scripts/gpu-operator-must-gather.sh.source-url
 scripts/nfd-must-gather.sh
+scripts/nfd-must-gather.sh.source-url
 .DS_Store
 .vscode/
