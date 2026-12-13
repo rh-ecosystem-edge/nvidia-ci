@@ -121,7 +121,12 @@ var (
 
 // nativeDRASmiExecTimeout bounds each 'nvidia-smi' pod-exec call in the native DRA It's
 // GPU-functionality validation step.
-const nativeDRASmiExecTimeout = 1 * time.Minute
+const (
+	nativeDRASmiExecTimeout = 1 * time.Minute
+	jsonPatchOpAdd          = "add"
+	jsonPatchKeyPath        = "path"
+	jsonPatchKeyValue       = "value"
+)
 
 const (
 	// nativeDRAMIGRequiredK8sMajor/Minor is the minimum Kubernetes server version required
@@ -795,10 +800,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				Expect(err).ToNot(HaveOccurred(), "Failed to determine precompiled driver image for kernel %s", kernelVersion)
 
 				precompiledOps := []map[string]interface{}{
-					{"op": "add", "path": "/spec/driver/usePrecompiled", "value": true},
-					{"op": "add", "path": "/spec/driver/repository", "value": nvidiagpu.PrecompiledDriverRepoField},
-					{"op": "add", "path": "/spec/driver/image", "value": precompiledImage},
-					{"op": "add", "path": "/spec/driver/version", "value": driverVersion},
+					{"op": jsonPatchOpAdd, jsonPatchKeyPath: "/spec/driver/usePrecompiled", jsonPatchKeyValue: true},
+					{"op": jsonPatchOpAdd, jsonPatchKeyPath: "/spec/driver/repository", jsonPatchKeyValue: nvidiagpu.PrecompiledDriverRepoField},
+					{"op": jsonPatchOpAdd, jsonPatchKeyPath: "/spec/driver/image", jsonPatchKeyValue: precompiledImage},
+					{"op": jsonPatchOpAdd, jsonPatchKeyPath: "/spec/driver/version", jsonPatchKeyValue: driverVersion},
 				}
 
 				var combinedOps []map[string]interface{}

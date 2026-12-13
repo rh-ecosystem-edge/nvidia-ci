@@ -62,7 +62,7 @@ unit-test: ## Run unit tests (use TEST=path to specify)
 
 get-gpu-operator-must-gather: ## Download GPU operator must-gather script
 	test -s scripts/gpu-operator-must-gather.sh || (\
-    	SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/v25.10.1/hack/must-gather.sh" && \
+    	SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/v26.7.3/hack/must-gather.sh" && \
     	if ! curl -SsLf -o scripts/gpu-operator-must-gather.sh $$SCRIPT_URL; then \
     		echo "Failed to download must-gather script" >&2; \
     		exit 1; \
