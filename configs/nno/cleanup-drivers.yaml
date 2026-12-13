@@ -1,0 +1,21 @@
+version: 1
+run:
+  suites:
+  - nvidianetwork
+  labelFilter: cleanup-nno-drivers
+  trace: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+nno:
+  install:
+    source: catalog
+    catalogSource: certified-operators
+  rdma:
+    namespace: default
+    linkType: ethernet
+    networkType: shared-device
+    gpuDirect: false
+  cleanupAfterTest: false
+  cleanupDriversOnly: true

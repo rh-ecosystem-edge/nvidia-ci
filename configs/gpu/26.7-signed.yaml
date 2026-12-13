@@ -1,0 +1,21 @@
+version: 1
+run:
+  suites:
+  - nvidiagpu
+  labelFilter: ''
+  trace: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+gpu:
+  install:
+    source: catalog
+    catalogSource: certified-operators
+    subscriptionChannel: v26.7
+  driver:
+    usePrecompiled: true
+    branches: all
+  cleanupAfterTest: false
+replay:
+  requireSecureBoot: true

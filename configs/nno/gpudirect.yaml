@@ -1,0 +1,21 @@
+version: 1
+run:
+  suites:
+  - nvidianetwork
+  labelFilter: rdma-shared-dev
+  trace: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+nno:
+  install:
+    source: catalog
+    catalogSource: certified-operators
+  rdma:
+    namespace: default
+    linkType: ethernet
+    networkType: shared-device
+    gpuDirect: true
+  cleanupAfterTest: false
+  profile: nno-e2e-env

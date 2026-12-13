@@ -1,0 +1,14 @@
+version: 1
+run:
+  suites:
+  - dra
+  labelFilter: dra-imex
+  trace: true
+  verbose: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+dra:
+  chart:
+    source: oci://us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/charts/dra-driver-nvidia-gpu

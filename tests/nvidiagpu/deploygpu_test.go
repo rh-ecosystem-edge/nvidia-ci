@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	nvidiagpuv1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testconfig"
 
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
@@ -523,6 +525,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 							"of custom catalogsource '%s'", DefaultSubscriptionChannel, CustomCatalogSource)
 
 					} else {
+						if os.Getenv(testconfig.ExpectedGPUCSVEnv) != "" || os.Getenv(testconfig.ExpectedGPUCatalogEnv) != "" {
+							Fail("prepared cluster does not have the GPU catalog required by the replay file")
+						}
 						Skip("gpu-operator-certified packagemanifest not found in default 'certified-operators'" +
 							"catalogsource, and flag to deploy custom GPU catalogsource is false")
 					}
@@ -537,6 +542,30 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 						DefaultSubscriptionChannel)
 				}
 
+			}
+
+			catalogImage := ""
+			channel := SubscriptionChannel
+			if channel == UndefinedValue {
+				channel = DefaultSubscriptionChannel
+			}
+			if !deployFromBundle && os.Getenv(testconfig.ObservationEnv) != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				catalogImage = olm.CatalogSnapshot(ctx, inittools.APIClient, CatalogSource, nvidiagpu.CatalogSourceNamespace)
+				cancel()
+				expectedImage, expectedCSV := os.Getenv(testconfig.ExpectedGPUCatalogEnv), os.Getenv(testconfig.ExpectedGPUCSVEnv)
+				if expectedImage != "" || expectedCSV != "" {
+					manifest, err := olm.PullPackageManifestByCatalog(
+						inittools.APIClient, nvidiagpu.Package, nvidiagpu.CatalogSourceNamespace, CatalogSource)
+					Expect(err).ToNot(HaveOccurred(), "cannot read the replay catalog")
+					csv := ""
+					for _, entry := range manifest.Object.Status.Channels {
+						if entry.Name == channel {
+							csv = entry.CurrentCSV
+						}
+					}
+					Expect(olm.CheckReplayCatalog(expectedImage, catalogImage, expectedCSV, csv)).To(Succeed())
+				}
 			}
 
 			By("Check if NVIDIA GPU Operator namespace exists, otherwise created it and label it")
@@ -689,6 +718,15 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			csvBuilder := csvBuilderList[0]
 
 			CurrentCSV = csvBuilder.Definition.Name
+			Expect(olm.CheckReplayCatalog("", "", os.Getenv(testconfig.ExpectedGPUCSVEnv), CurrentCSV)).To(Succeed())
+			observedInstall := testconfig.Observation{GPUCSV: CurrentCSV}
+			if deployFromBundle {
+				observedInstall.GPUBundle = operatorBundleImage
+			} else {
+				observedInstall.GPUCatalogImage = catalogImage
+				observedInstall.GPUChannel = channel
+			}
+			inittools.RecordReplay("gpu-install", observedInstall)
 			glog.V(gpuparams.GpuLogLevel).Infof("Deployed ClusterServiceVersion is: '%s", CurrentCSV)
 
 			CurrentCSVVersion = csvBuilder.Definition.Spec.Version.String()
@@ -760,9 +798,16 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				Expect(workerNodes).ToNot(BeEmpty(), "No GPU worker nodes found")
 
 				kernelVersion := workerNodes[0].Object.Status.NodeInfo.KernelVersion
+				inittools.RecordReplay("gpu-kernel", testconfig.Observation{GPUKernel: kernelVersion})
+				if expected := os.Getenv(testconfig.ExpectedKernelEnv); expected != "" {
+					Expect(kernelVersion).To(Equal(expected), "GPU worker kernel differs from the replay config")
+				}
 				glog.V(gpuparams.GpuLogLevel).Infof("Worker node kernel version: %s", kernelVersion)
 
 				discoveredVersions, err := nvidiagpu.DiscoverPrecompiledDriverVersion(inittools.APIClient, kernelVersion)
+				if err != nil {
+					inittools.RecordReplay("gpu-driver", testconfig.Observation{Selection: testconfig.SelectionError})
+				}
 				Expect(err).ToNot(HaveOccurred(), "Failed to discover precompiled driver version: %v", err)
 				glog.V(gpuparams.GpuLogLevel).Infof("Discovered precompiled driver versions: %v", discoveredVersions)
 
@@ -785,6 +830,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("Precompiled driver branches to test: %v", precompiledBranches)
 
 				driverVersion := precompiledBranches[0]
+				inittools.RecordReplay("gpu-driver", testconfig.Observation{Selection: testconfig.SelectionSelected, GPUBranches: precompiledBranches})
 
 				if err := inittools.GeneralConfig.WriteReport(
 					DriverBranchVersionsFile, []byte(strings.Join(precompiledBranches, "\n")+"\n")); err != nil {

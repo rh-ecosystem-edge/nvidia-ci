@@ -1,0 +1,18 @@
+version: 1
+run:
+  suites:
+  - nvidiagpu
+  labelFilter: ''
+  trace: true
+  verbose: true
+logging:
+  verbosity: 100
+reports:
+  dumpOnFailure: true
+gpu:
+  install:
+    source: catalog
+    catalogSource: certified-operators
+  driver:
+    usePrecompiled: false
+  cleanupAfterTest: false

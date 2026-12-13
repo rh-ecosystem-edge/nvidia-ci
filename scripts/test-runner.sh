@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
 
-GOPATH="${GOPATH:-~/go}"
+GOPATH="${GOPATH:-${HOME}/go}"
 PATH=$PATH:$GOPATH/bin
 TEST_DIR="./tests"
+
+test_config_command=(go run ./cmd/testconfig)
+if command -v nvidia-ci-test-config >/dev/null 2>&1; then
+    test_config_command=(nvidia-ci-test-config)
+fi
+
+if [[ -n "${TEST_CONFIG:-}" ]]; then
+    if [[ $# -ne 0 || -n "${ARGS:-}" ]]; then
+        echo "ARGS is incompatible with TEST_CONFIG; put suite flags in run.suiteFlags" >&2
+        exit 1
+    fi
+    exec "${test_config_command[@]}" run
+fi
 
 # Override REPORTS_DUMP_DIR if ARTIFACT_DIR is set
 if [[ -n "${ARTIFACT_DIR}" ]]; then
@@ -59,6 +72,7 @@ PY
     fi
     export NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH="${signed_gpu_patch}"
     export NVIDIAGPU_USE_PRECOMPILED_DRIVER=true
+    export NVIDIA_CI_LEGACY_SIGNED_GPU=true
     echo "Signed NNO GPU installation uses production precompiled drivers (version: ${NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH:-automatic kernel discovery}), open kernel modules and DMA-BUF (driver.rdma.enabled=false)"
 fi
 
@@ -108,5 +122,20 @@ cmd+=" "$feature_dirs" $@"   # + user args --xxx=yyy...
 
 
 # Execute ginkgo command
+unset NVIDIA_CI_CONFIG_OBSERVATIONS
+if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+    if replay_dir=$("${test_config_command[@]}" capture "$@"); then
+        export NVIDIA_CI_CONFIG_OBSERVATIONS="$replay_dir"
+    else
+        echo "Could not publish test config for this legacy invocation" >&2
+    fi
+fi
+
 echo $cmd
 eval $cmd
+result=$?
+if [[ -n "${replay_dir:-}" ]]; then
+    "${test_config_command[@]}" finish "$replay_dir" "$result" ||
+        echo "Could not finish publishing the legacy replay config" >&2
+fi
+exit "$result"
