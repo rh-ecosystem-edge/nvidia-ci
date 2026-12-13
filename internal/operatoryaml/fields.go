@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// Each leaf permits only scalars. Maps and arrays of objects require their own field list.
+// A nil leaf permits scalars and lists of scalars. Maps and lists of objects
+// require a nested allowlist.
 type fields map[string]fields
 
 func scalars(names ...string) fields {
@@ -18,60 +19,6 @@ func scalars(names ...string) fields {
 		result[name] = nil
 	}
 	return result
-}
-
-var (
-	identity  = scalars("name", "namespace", "generation", "resourceVersion", "creationTimestamp")
-	condition = scalars("type", "status", "reason", "observedGeneration", "lastTransitionTime")
-	component = scalars("enabled", "repository", "image", "version", "imagePullPolicy", "imagePullSecrets")
-	container = fields{"name": nil, "image": nil, "imagePullPolicy": nil,
-		"resources": {"claims": scalars("name", "request")}}
-	runtime  = scalars("name", "image", "imageID", "ready", "restartCount", "started")
-	workload = fields{"nodeName": nil, "runtimeClassName": nil, "hostNetwork": nil,
-		"imagePullSecrets": scalars("name"), "resourceClaims": scalars("name", "resourceClaimName", "resourceClaimTemplateName")}
-	claimRequests = fields{"devices": {"requests": {"name": nil, "exactly": scalars("deviceClassName", "count", "allocationMode"),
-		"firstAvailable": scalars("name", "deviceClassName", "count", "allocationMode")}}}
-	publicFields = map[string]fields{
-		"ClusterPolicy": {"spec": {"driver": {"enabled": nil, "repository": nil, "image": nil, "version": nil,
-			"imagePullSecrets": nil, "kernelModuleType": nil, "usePrecompiled": nil, "useNvidiaDriverCRD": nil,
-			"rdma": scalars("enabled", "useHostMofed"), "upgradePolicy": scalars("autoUpgrade")},
-			"daemonsets": {"rollingUpdate": scalars("maxUnavailable")}, "mig": scalars("strategy"), "migManager": {"enabled": nil,
-				"config": scalars("name", "default")}, "devicePlugin": {"enabled": nil, "image": nil,
-				"config": scalars("name", "default")}, "toolkit": component, "gfd": component,
-			"dcgm": component, "dcgmExporter": component, "operator": scalars("defaultRuntime", "runtimeClass")},
-			"status": {"state": nil, "conditions": condition}},
-		"NVIDIADriver": {"spec": {"driverType": nil, "repository": nil, "image": nil, "version": nil, "imagePullSecrets": nil,
-			"kernelModuleType": nil, "usePrecompiled": nil, "rdma": scalars("enabled", "useHostMofed")},
-			"status": {"state": nil, "conditions": condition}},
-		"GPUCluster": {"spec": {"featureGates": scalars("DynamicMIG"),
-			"draDriver": {"enabled": nil, "featureGates": scalars("DynamicMIG"), "kubeletPlugin": {"featureGates": scalars("DynamicMIG")}}},
-			"status": {"state": nil, "conditions": condition}},
-		"NicClusterPolicy":            {"spec": nicPolicyFields(), "status": nicPolicyStatus()},
-		"Subscription":                {"spec": scalars("name", "channel", "source", "sourceNamespace", "installPlanApproval"), "status": scalars("installedCSV", "currentCSV", "state")},
-		"ClusterServiceVersion":       {"spec": scalars("version", "replaces"), "status": {"phase": nil, "reason": nil, "conditions": condition}},
-		"NodeFeatureDiscovery":        {"spec": scalars("operand", "instance"), "status": {"conditions": condition}},
-		"DaemonSet":                   {"spec": {"template": {"spec": workload}}, "status": scalars("desiredNumberScheduled", "numberReady", "numberAvailable", "observedGeneration")},
-		"Pod":                         {"spec": workload, "status": {"phase": nil, "conditions": condition, "containerStatuses": runtime, "initContainerStatuses": runtime}},
-		"MacvlanNetwork":              {"spec": scalars("master", "mode", "mtu", "networkNamespace", "resourceName"), "status": {"conditions": condition}},
-		"IPoIBNetwork":                {"spec": scalars("master", "mtu", "networkNamespace"), "status": {"conditions": condition}},
-		"SriovNetwork":                {"spec": scalars("resourceName", "networkNamespace", "vlan", "vlanQoS", "spoofChk", "trust", "linkState")},
-		"NetworkAttachmentDefinition": {},
-		"ConfigMap":                   {},
-		"ResourceClaimTemplate":       {"spec": {"spec": claimRequests}},
-		"ResourceClaim":               {"spec": claimRequests, "status": {"allocation": {"devices": {"results": scalars("request", "driver", "pool", "device")}}}},
-		"ComputeDomain":               {"spec": {"numNodes": nil, "channel": {"resourceClaimTemplate": scalars("name")}}, "status": {"status": nil, "conditions": condition}},
-	}
-)
-
-func nicPolicyFields() fields {
-	return fields{"ofedDriver": {"repository": nil, "image": nil, "version": nil, "imagePullSecrets": nil,
-		"forcePrecompiled": nil, "terminationGracePeriodSeconds": nil}, "rdmaSharedDevicePlugin": component,
-		"sriovDevicePlugin": component, "ibKubernetes": component, "nicFeatureDiscovery": component,
-		"secondaryNetwork": {"multus": component, "cniPlugins": component, "ipoib": component}}
-}
-
-func nicPolicyStatus() fields {
-	return fields{"state": nil, "conditions": condition, "appliedStates": scalars("name", "state")}
 }
 
 func project(object map[string]any, allowed fields) map[string]any {
@@ -105,12 +52,6 @@ func projectValue(value any, allowed fields) any {
 	}
 	return nil
 }
-
-var (
-	ipamFields = scalars("type", "range", "subnet", "rangeStart", "rangeEnd", "gateway", "exclude", "poolName")
-	rdmaFields = fields{"configList": {"resourceName": nil, "rdmaHcaMax": nil,
-		"selectors": scalars("vendors", "deviceIDs", "drivers", "ifNames", "linkTypes", "pciAddresses")}}
-)
 
 func cniConfigFields() fields {
 	plugin := scalars("cniVersion", "name", "type", "master", "mode", "mtu", "vlan", "link_state", "spoofchk", "trust")
