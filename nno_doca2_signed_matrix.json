@@ -3189,6 +3189,7 @@
             "message_rate_mpps": 0.346095
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -3329,6 +3330,7 @@
             "message_rate_mpps": 0.179149
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -3469,6 +3471,7 @@
             "message_rate_mpps": 0.3461
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -3609,6 +3612,7 @@
             "message_rate_mpps": 0.179131
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -3749,6 +3753,7 @@
             "message_rate_mpps": 0.34609
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -3890,6 +3895,7 @@
             "message_rate_mpps": 0.179126
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -4141,6 +4147,7 @@
             "message_rate_mpps": 0.179131
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -4535,6 +4542,7 @@
             "message_rate_mpps": 0.179134
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -4675,6 +4683,7 @@
             "message_rate_mpps": 0.179135
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -5620,6 +5629,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -5750,6 +5760,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -5880,6 +5891,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -6010,6 +6022,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -6418,6 +6431,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -6554,6 +6568,7 @@
             "message_rate_mpps": 0.179137
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -6688,6 +6703,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -6818,6 +6834,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -7289,6 +7306,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -7425,6 +7443,7 @@
             "message_rate_mpps": 0.179129
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -7565,6 +7584,7 @@
             "message_rate_mpps": 0.346103
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -7705,6 +7725,7 @@
             "message_rate_mpps": 0.179136
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -7845,6 +7866,7 @@
             "message_rate_mpps": 0.179133
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -7985,6 +8007,7 @@
             "message_rate_mpps": 0.179116
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -8187,6 +8210,7 @@
             "message_rate_mpps": 0.346102
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "",
@@ -8319,6 +8343,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -8445,6 +8470,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -8692,6 +8718,7 @@
             "message_rate_mpps": 0.17912
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "",
@@ -8832,6 +8859,7 @@
             "message_rate_mpps": 0.346101
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "",
@@ -8972,6 +9000,7 @@
             "message_rate_mpps": 0.3461
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -9532,6 +9561,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -9668,6 +9698,7 @@
             "message_rate_mpps": 0.179134
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "",
@@ -9932,6 +9963,7 @@
             "message_rate_mpps": 0.179122
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -10104,6 +10136,7 @@
             "message_rate_mpps": 0.179181
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -10245,6 +10278,7 @@
             "message_rate_mpps": 0.179111
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -10386,6 +10420,7 @@
             "message_rate_mpps": 0.179143
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -10527,6 +10562,7 @@
             "message_rate_mpps": 0.179121
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -10761,6 +10797,37 @@
         "status": "success"
       },
       "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2131788819974852608/artifacts/nno-signed-auto/dpf-hypervisor-deploy-cluster/finished.json"
+    },
+    {
+      "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2132030458408472576",
+      "pairs": [],
+      "run": {
+        "build_id": "2132030458408472576",
+        "discovery": {
+          "build_id": "2132030458408472576",
+          "finished_at": "2026-12-13T08:36:50.428864+00:00",
+          "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
+          "outcome": "no_work",
+          "reason": "no_eligible_image",
+          "schema_version": 1,
+          "selected": null,
+          "started_at": "2026-12-13T08:36:35.275734+00:00"
+        },
+        "environment": "",
+        "gpu_operator_version": "",
+        "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
+        "kind": "periodic",
+        "ocp_version": "",
+        "planned_modes": [
+          "signed"
+        ],
+        "provenance": {},
+        "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2132030458408472576",
+        "source": "automatic",
+        "started_at": "2026-12-13T08:30:54Z",
+        "status": "success"
+      },
+      "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2132030458408472576/artifacts/nno-signed-auto/dpf-hypervisor-deploy-cluster/finished.json"
     },
     {
       "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.19-nno-e2e/2123937084577157120",
@@ -13446,6 +13513,7 @@
           "image_target": "rhcos4.22 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -13538,6 +13606,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -13711,6 +13780,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -13813,6 +13883,7 @@
             "message_rate_mpps": 0.179124
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -13919,6 +13990,7 @@
             "message_rate_mpps": 0.179127
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -14019,6 +14091,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -14115,6 +14188,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -14217,6 +14291,7 @@
             "message_rate_mpps": 0.179155
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.4.1-26.04-1.1.0.0-1",
           "nno_observed": "26.4.1",
           "nno_requested": "26.4.1",
           "note": "",
@@ -14323,6 +14398,7 @@
             "message_rate_mpps": 0.179128
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-0",
           "nno_observed": "26.7.0-1",
           "nno_requested": "26.7.0-1",
           "note": "",
@@ -14498,6 +14574,7 @@
           "image_target": "rhel9.8 / amd64",
           "metrics": {},
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "gpudirect: expected one coherent invocation, found 0",
@@ -14596,6 +14673,7 @@
             "message_rate_mpps": 0.179132
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -14702,6 +14780,7 @@
             "message_rate_mpps": 0.346101
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.6.0-26.10-070000-1",
           "nno_observed": "26.10.0-1",
           "nno_requested": "26.10.0-1",
           "note": "",
@@ -14808,6 +14887,7 @@
             "message_rate_mpps": 0.179133
           },
           "mode": "signed",
+          "nno_default_ofed_version": "doca3.5.0-26.07-0.7.7.0-1",
           "nno_observed": "26.7.1",
           "nno_requested": "26.7.1",
           "note": "",
@@ -14865,6 +14945,17 @@
       "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
       "ocp_version": "Unknown",
       "runs": [
+        {
+          "build_id": "2132030458408472576",
+          "failed_pairs": 0,
+          "ocp_version": "Unknown",
+          "outcome": "no_work",
+          "passed_pairs": 0,
+          "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/2132030458408472576",
+          "reason": "no_eligible_image",
+          "started_at": "2026-12-13T08:30:54Z",
+          "status": "no_work"
+        },
         {
           "build_id": "2131788819974852608",
           "failed_pairs": 0,
