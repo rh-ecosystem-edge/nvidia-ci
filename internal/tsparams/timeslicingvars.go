@@ -12,9 +12,9 @@ var (
 
 	// TimeSlicingReporterNamespacesToDump tells to the reporter from where to collect logs.
 	TimeSlicingReporterNamespacesToDump = map[string]string{
-		"openshift-nfd":       "nfd-operator",
-		"nvidia-gpu-operator": "gpu-operator",
-		"test-timeslicing":    "test-timeslicing",
+		NFDOperatorNamespace: NFDOperatorDumpLabel,
+		GPUOperatorNamespace: GPUOperatorDumpLabel,
+		"test-timeslicing":   "test-timeslicing",
 	}
 
 	// TimeSlicingReporterCRDsToDump tells to the reporter what CRs to dump.

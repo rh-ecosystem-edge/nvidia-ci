@@ -29,7 +29,10 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/msg"
 )
 
-const pollingInterval = 5 * time.Second
+const (
+	pollingInterval     = 5 * time.Second
+	hugepagesVolumeName = "hugepages"
+)
 
 // Builder provides a struct for pod object from the cluster and a pod definition.
 type Builder struct {
@@ -1013,15 +1016,15 @@ func (builder *Builder) WithHugePages() *Builder {
 
 	glog.V(100).Infof("Applying hugePages configuration to all containers in pod: %s", builder.Definition.Name)
 
-	builder.isMutationAllowed("hugepages")
+	builder.isMutationAllowed(hugepagesVolumeName)
 
 	if builder.Definition.Spec.Volumes != nil {
 		builder.Definition.Spec.Volumes = append(builder.Definition.Spec.Volumes, corev1.Volume{
-			Name: "hugepages", VolumeSource: corev1.VolumeSource{
+			Name: hugepagesVolumeName, VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "HugePages"}}})
 	} else {
 		builder.Definition.Spec.Volumes = []corev1.Volume{
-			{Name: "hugepages", VolumeSource: corev1.VolumeSource{
+			{Name: hugepagesVolumeName, VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "HugePages"}},
 			},
 		}
@@ -1031,10 +1034,10 @@ func (builder *Builder) WithHugePages() *Builder {
 		if builder.Definition.Spec.Containers[idx].VolumeMounts != nil {
 			builder.Definition.Spec.Containers[idx].VolumeMounts = append(
 				builder.Definition.Spec.Containers[idx].VolumeMounts,
-				corev1.VolumeMount{Name: "hugepages", MountPath: "/mnt/huge"})
+				corev1.VolumeMount{Name: hugepagesVolumeName, MountPath: "/mnt/huge"})
 		} else {
 			builder.Definition.Spec.Containers[idx].VolumeMounts = []corev1.VolumeMount{{
-				Name:      "hugepages",
+				Name:      hugepagesVolumeName,
 				MountPath: "/mnt/huge",
 			},
 			}

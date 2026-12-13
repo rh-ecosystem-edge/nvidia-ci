@@ -17,6 +17,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+const nvidiaGPUResourceName = "nvidia.com/gpu"
+
 // CreateDevicePluginConfigMap creates a ConfigMap with the device plugin configuration for time-slicing.
 func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int,
 	configMapName, configMapNamespace string, renameByDefault bool) (*configmap.Builder, error) {
@@ -40,7 +42,7 @@ func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int,
 				"failRequestsGreaterThanOne": false,
 				"resources": []map[string]any{
 					{
-						"name":     "nvidia.com/gpu",
+						"name":     nvidiaGPUResourceName,
 						"replicas": replicas,
 					},
 				},
@@ -151,7 +153,7 @@ func CreateTimeSlicingTestPod(podName, podNamespace, image string) *corev1.Pod {
 			},
 			Tolerations: []corev1.Toleration{
 				{
-					Key:      "nvidia.com/gpu",
+					Key:      nvidiaGPUResourceName,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -168,7 +170,7 @@ func CreateTimeSlicingTestPod(podName, podNamespace, image string) *corev1.Pod {
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							"nvidia.com/gpu": resource.MustParse("1"),
+							nvidiaGPUResourceName: resource.MustParse("1"),
 						},
 					},
 				},

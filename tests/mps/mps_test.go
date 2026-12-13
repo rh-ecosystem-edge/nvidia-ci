@@ -51,6 +51,7 @@ const (
 	GPUOperatorNamespace = "nvidia-gpu-operator"
 	LargeMPSReplicas     = 49
 	TimeStep             = "30s"
+	nvidiaSmiCmd         = "nvidia-smi"
 )
 
 var (
@@ -311,7 +312,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("Executing nvidia-smi commands on driver pod %s", driverPod.Name)
 
 				// Execute nvidia-smi
-				cmd := []string{"nvidia-smi"}
+				cmd := []string{nvidiaSmiCmd}
 				output, err := executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi output from pod %s:\n%s", driverPod.Name, output)
@@ -320,7 +321,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				parseNvidiaSmiOutput(output, driverPod.Name)
 
 				// Execute nvidia-smi pmon -c 1 -s m
-				cmd = []string{"nvidia-smi", "pmon", "-c", "1", "-s", "m"}
+				cmd = []string{nvidiaSmiCmd, "pmon", "-c", "1", "-s", "m"}
 				output, err = executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi pmon on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi pmon output from pod %s:\n%s", driverPod.Name, output)
@@ -329,7 +330,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				Expect(output).ToNot(BeEmpty(), "nvidia-smi pmon output is empty from pod %s", driverPod.Name)
 
 				// Execute nvidia-smi topo -m
-				cmd = []string{"nvidia-smi", "topo", "-m"}
+				cmd = []string{nvidiaSmiCmd, "topo", "-m"}
 				output, err = executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi topo on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi topo output from pod %s:\n%s", driverPod.Name, output)

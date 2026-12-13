@@ -29,6 +29,7 @@ COPY --chown=1001:0 vendor/ ./vendor/
 COPY --chown=1001:0 go.mod go.sum ./
 COPY --chown=1001:0 Makefile ./
 COPY --chown=1001:0 scripts/install-ginkgo.sh ./scripts/install-ginkgo.sh
+COPY --chown=1001:0 versions.env ./
 
 RUN make install-ginkgo
 

@@ -554,7 +554,7 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 	glog.V(gpuparams.Gpu10LogLevel).Infof("Cluster architecture: %v", clusterArch)
 
 	By("Checking pre-testing time-slicing status, no pids should be found")
-	cmd := []string{"nvidia-smi", "pmon", "-d", "5", "-c", "5"}
+	cmd := []string{nvidiaSmiCmd, "pmon", "-d", "5", "-c", "5"}
 	// 	# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command
 	// # Idx           #    C/G      %      %      %      %      %      %    name
 	//     0    1020701     C     19      1      -      -      -      -    gpu_burn
@@ -572,7 +572,7 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 	Expect(len(pids)).To(Equal(0), "pre-test pmon check: expected no GPU compute pids before time-slicing test, got %v", pids)
 
 	By("Checking pre-testing time-slicing status, pid status for existing pids")
-	cmd = []string{"nvidia-smi", "--query-compute-apps=pid,process_name,used_memory,timestamp,gpu_name,gpu_bus_id,gpu_serial,gpu_uuid", "--format=csv,nounits"}
+	cmd = []string{nvidiaSmiCmd, "--query-compute-apps=pid,process_name,used_memory,timestamp,gpu_name,gpu_bus_id,gpu_serial,gpu_uuid", "--format=csv,nounits"}
 	// 909847, ./gpu_burn, 36268 MiB, 2026/03/02 10:48:43.256, NVIDIA A100-PCIE-40GB, 00000000:B1:00.0, 1323720014180, GPU-ea8148c0-9fd4-3e84-18a0-19cffe1cecce
 	// 909855, ./gpu_burn, 3756 MiB, 2026/03/02 10:48:43.256, NVIDIA A100-PCIE-40GB, 00000000:B1:00.0, 1323720014180, GPU-ea8148c0-9fd4-3e84-18a0-19cffe1cecce
 
@@ -1016,7 +1016,10 @@ func CleanupWorkloadResources(burn *nvidiagpu.GPUBurnConfig) {
 	}
 }
 
-const defaultPodDeleteWait = 30 * time.Second
+const (
+	defaultPodDeleteWait = 30 * time.Second
+	nvidiaSmiCmd         = "nvidia-smi"
+)
 
 // DeletePods lists pods in namespace matching labelSelector, deletes them, then waits until they are gone.
 func DeletePods(apiClient *clients.Settings, namespace, labelSelector string) error {
@@ -2037,8 +2040,8 @@ func MonitorTimeslicingGPULoad(burn *nvidiagpu.GPUBurnConfig, podInfo TsPodInfo,
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s %v", colorLog(colorCyan+colorBold, "Monitor GPU load with nvidia-smi pmon and dmon, running pod:"), podInfo.PodName)
 	pollInterval := 10 * time.Second
 
-	pmonCmd := []string{"nvidia-smi", "pmon", "-d", "1", "-c", "1"}
-	csvCmd := []string{"nvidia-smi", "--query-compute-apps=pid,process_name,used_memory,timestamp,gpu_name,gpu_bus_id,gpu_serial,gpu_uuid", "--format=csv,nounits"}
+	pmonCmd := []string{nvidiaSmiCmd, "pmon", "-d", "1", "-c", "1"}
+	csvCmd := []string{nvidiaSmiCmd, "--query-compute-apps=pid,process_name,used_memory,timestamp,gpu_name,gpu_bus_id,gpu_serial,gpu_uuid", "--format=csv,nounits"}
 
 	// Small delay to allow getting non-zero printouts.
 	time.Sleep(pollInterval)
@@ -2122,7 +2125,7 @@ func MIGProfiles(apiClient *clients.Settings, nodeSelector map[string]string) (b
 
 	// Query MIG capabilities using nvidia-smi
 	// First, try to get MIG instance profiles directly (works even if MIG mode is not enabled)
-	cmd := []string{"nvidia-smi", "mig", "-lgip"}
+	cmd := []string{nvidiaSmiCmd, "mig", "-lgip"}
 	glog.V(gpuparams.Gpu10LogLevel).Infof("oc rsh -n %s pod/%s %v %v %v", namespace, podName, cmd[0], cmd[1], cmd[2])
 	profileOutput, err := ExecCmdInPod(apiClient, podName, namespace, cmd, 30*time.Second)
 	Expect(err).ToNot(HaveOccurred(), "Error getting MIG profiles: %v", err)

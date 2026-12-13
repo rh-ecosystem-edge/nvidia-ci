@@ -15,7 +15,12 @@ import (
 
 // github.com/rh-ecosystem-edge/nvidia-ci/tests
 
-const entrypointScript = "entrypoint.sh"
+const (
+	entrypointScript      = "entrypoint.sh"
+	nvidiaGPUResourceName = "nvidia.com/gpu"
+	entrypointPath        = "/bin/entrypoint.sh"
+	entrypointVolumeName  = "entrypoint"
+)
 
 var (
 	isFalse bool = false
@@ -98,7 +103,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 	case "gpu":
 		migResourceName = fmt.Sprintf("nvidia.com/%s", migProfile)
 	case "time-slicing":
-		migResourceName = "nvidia.com/gpu" // time-slicing uses gpu resource; pod Args forwarded by entrypoint.sh ("$@")
+		migResourceName = nvidiaGPUResourceName // time-slicing uses gpu resource; pod Args forwarded by entrypoint.sh ("$@")
 		burnContainerArgs = []string{"-m", "12%"}
 	default:
 		migResourceName = fmt.Sprintf("nvidia.com/mig-%s", migProfile)
@@ -123,7 +128,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      "nvidia.com/gpu",
+					Key:      nvidiaGPUResourceName,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -142,7 +147,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 					},
 					Name: "gpu-burn-ctr",
 					Command: []string{
-						"/bin/entrypoint.sh",
+						entrypointPath,
 					},
 					Args: burnContainerArgs,
 					Resources: corev1.ResourceRequirements{
@@ -155,8 +160,8 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 					},
 					VolumeMounts: []corev1.VolumeMount{
 						{
-							Name:      "entrypoint",
-							MountPath: "/bin/entrypoint.sh",
+							Name:      entrypointVolumeName,
+							MountPath: entrypointPath,
 							ReadOnly:  true,
 							SubPath:   entrypointScript,
 						},
@@ -165,7 +170,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 			},
 			Volumes: []corev1.Volume{
 				{
-					Name: "entrypoint",
+					Name: entrypointVolumeName,
 					VolumeSource: corev1.VolumeSource{
 						ConfigMap: configMapVolumeSource,
 					},
@@ -209,7 +214,7 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      "nvidia.com/gpu",
+					Key:      nvidiaGPUResourceName,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -228,17 +233,17 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 					},
 					Name: "gpu-burn-ctr",
 					Command: []string{
-						"/bin/entrypoint.sh",
+						entrypointPath,
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							"nvidia.com/gpu": resource.MustParse("1"),
+							nvidiaGPUResourceName: resource.MustParse("1"),
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
 						{
-							Name:      "entrypoint",
-							MountPath: "/bin/entrypoint.sh",
+							Name:      entrypointVolumeName,
+							MountPath: entrypointPath,
 							ReadOnly:  true,
 							SubPath:   entrypointScript,
 						},
@@ -247,7 +252,7 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 			},
 			Volumes: []corev1.Volume{
 				{
-					Name: "entrypoint",
+					Name: entrypointVolumeName,
 					VolumeSource: corev1.VolumeSource{
 						ConfigMap: configMapVolumeSource,
 					},
