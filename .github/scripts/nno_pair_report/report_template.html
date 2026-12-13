@@ -162,6 +162,7 @@
   </main>
   <script>
     const report = __REPORT_DATA__;
+__DRIVER_VERSION_HELPERS__
     const mode = report.mode;
     let selectedKey = null;
     const $ = id => document.getElementById(id);
@@ -194,10 +195,6 @@
     }
     function resultTime(entry) { return entry.pair.completed_at || entry.build.run.started_at; }
     function displayRun(runs) { return runs.find(item=>item.pair.status==="passed") || runs[0]; }
-    function driverTagParts(tag) {
-      const match=/^doca(\d+(?:\.\d+)+)-(.+)$/.exec(tag);
-      return match ? {doca:match[1],driver:match[2]} : null;
-    }
     function buildStatus(status) {
       return {success:"Succeeded",failure:"Failed",aborted:"Aborted",pending:"Pending",running:"Running",no_work:"No work"}[status] || "Unknown";
     }
@@ -265,7 +262,7 @@
       detail.hidden=false;
       const tag=driverTagParts(pair.driver_requested.version);
       const doca=pair.driver_requested.doca_version||tag?.doca;
-      const nnoDoca=mode==="signed" ? driverTagParts(pair.nno_default_ofed_version)?.doca : "";
+      const nnoDoca=nnoDocaVersion(mode,pair);
       const signed=mode==="signed" ? "signed " : "";
       const driverLabel=doca ? `DOCA ${doca} · ${signed}driver ${tag?.driver||pair.driver_requested.version}` : `${signed}driver image ${pair.driver_requested.version}`;
       $("detail-heading").textContent=`NNO ${pair.nno_requested} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${driverLabel}`;
@@ -375,7 +372,7 @@
           for(const key of keys) {
             const [,nno,driver]=JSON.parse(key), runs=cells.get(key), tag=driverTagParts(driver), chosen=runs && displayRun(runs);
             const doca=configured.get(key)[0].pair.driver_requested.doca_version||tag?.doca||"";
-            const nnoDoca=mode==="signed" ? driverTagParts(chosen?.pair.nno_default_ofed_version)?.doca : "";
+            const nnoDoca=nnoDocaVersion(mode,chosen?.pair);
             const docaLabel=doca?`DOCA ${doca}`:nnoDoca?`NNO DOCA ${nnoDoca}`:"";
             const recentFailure=!!runs && chosen!==runs[0] && runs[0].pair.status==="failed";
             const row=addText(list,runs?"button":"div","",`pair-row${runs?"":" no-result"}`);

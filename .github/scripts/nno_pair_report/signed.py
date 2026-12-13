@@ -32,6 +32,10 @@ def is_signed_job(job: str) -> bool:
     return job in {MANUAL_JOB, AUTOMATIC_JOB}
 
 
+def ofed_version_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def default_ofed_from_deploy_log(log: str) -> str:
     """Recover the default OFED tag from archived NNO deployment logs."""
     versions = set()
@@ -40,11 +44,11 @@ def default_ofed_from_deploy_log(log: str) -> str:
         try:
             examples, _ = decoder.raw_decode(log, match.end())
             policy = next((item for item in examples if item.get("kind") == "NicClusterPolicy"), {})
-            version = policy.get("spec", {}).get("ofedDriver", {}).get("version")
+            version = ofed_version_text(policy.get("spec", {}).get("ofedDriver", {}).get("version"))
         except (AttributeError, json.JSONDecodeError):
             continue
-        if isinstance(version, str) and version.strip():
-            versions.add(version.strip())
+        if version:
+            versions.add(version)
     return versions.pop() if len(versions) == 1 else ""
 
 
@@ -229,9 +233,8 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
         check("requested_target", "passed" if matches else "failed")
         if not matches:
             notes.append(f"{stage}: observed OCP or driver differs from requested target")
-        default_ofed = result.get("nno_default_ofed_version")
-        if stage == "deploy" and isinstance(default_ofed, str) and default_ofed.strip():
-            pair["nno_default_ofed_version"] = default_ofed.strip()
+        if stage == "deploy" and (default_ofed := ofed_version_text(result.get("nno_default_ofed_version"))):
+            pair["nno_default_ofed_version"] = default_ofed
         nno = result.get("nno_csv_version")
         if nno:
             versions.add(nno)

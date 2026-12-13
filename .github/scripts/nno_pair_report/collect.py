@@ -321,9 +321,8 @@ def _step_pair(
             else:
                 pair["nno_observed"] = nno_version
                 pair["nno_requested"] = nno_version
-        default_ofed = result.get("nno_default_ofed_version")
-        if family == "precompiled" and isinstance(default_ofed, str) and default_ofed.strip():
-            default_ofed_versions.add(default_ofed.strip())
+        if family == "precompiled" and (default_ofed := signed.ofed_version_text(result.get("nno_default_ofed_version"))):
+            default_ofed_versions.add(default_ofed)
 
         result_checks = result.get("checks", {})
         if isinstance(result_checks, dict):

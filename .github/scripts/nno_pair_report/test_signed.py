@@ -88,6 +88,9 @@ class SignedResultsTests(unittest.TestCase):
         return normalize(self.root, self.records)["pairs"][0]
 
     def test_different_invocation_ids_make_one_complete_signed_pair(self):
+        csv_version = "doca3.5.0-26.07-0.7.7.0-1"
+        self.result("deploy")["nno_default_ofed_version"] = f" {csv_version} "
+        self.result("gpudirect")["nno_default_ofed_version"] = "doca3.6.0-26.10-070000-1"
         build = normalize(self.root, self.records)
         self.assertEqual(len(build["pairs"]), 1)
         pair = build["pairs"][0]
@@ -95,6 +98,9 @@ class SignedResultsTests(unittest.TestCase):
         self.assertEqual(pair["metrics"]["bandwidth_gbps"], 93.91)
         self.assertEqual(pair["driver_observed"]["digest"], DIGEST)
         self.assertEqual(pair["driver_requested"]["kernel"], KERNEL)
+        self.assertEqual(pair["driver_requested"]["version"], VERSION)
+        self.assertEqual(pair["driver_requested"]["doca_version"], "")
+        self.assertEqual(pair["nno_default_ofed_version"], csv_version)
         self.assertNotEqual(pair["stages"]["deploy"]["attempt"], pair["stages"]["gpudirect"]["attempt"])
         self.assertEqual(build["run"]["source"], "manual")
         self.assertEqual(build["run"]["ocp_version"], "4.22.9")
@@ -105,16 +111,6 @@ class SignedResultsTests(unittest.TestCase):
         request = next(data for path, data in self.records.items() if path.endswith(signed.REQUEST))
         request["pairs"][0]["driver_requested"] = {"image": IMAGE}
         self.assertEqual(self.pair()["status"], "passed")
-
-    def test_reports_the_csv_default_separately_from_the_signed_driver(self):
-        self.result("deploy")["nno_default_ofed_version"] = "doca3.7.1-27.01-0.8.1.0-1"
-        self.result("gpudirect")["nno_default_ofed_version"] = "doca3.8.0-27.04-0.8.2.0-1"
-        pair = self.pair()
-
-        self.assertEqual(pair["nno_default_ofed_version"], "doca3.7.1-27.01-0.8.1.0-1")
-        self.assertEqual(pair["driver_requested"]["doca_version"], "")
-        self.assertEqual(pair["driver_requested"]["version"], VERSION)
-        self.assertEqual(pair["status"], "passed")
 
     def test_backfills_a_saved_build_and_reuses_the_result_after_refresh(self):
         def deploy_log(version):

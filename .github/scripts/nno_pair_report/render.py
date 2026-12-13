@@ -7,6 +7,7 @@ import html
 import json
 import re
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 
 MATRIX_OUTPUT_NAMES = {
@@ -92,8 +93,14 @@ def safe_report_data(data: dict[str, Any]) -> str:
     return safe_payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def load_template(name: str) -> str:
+    directory = Path(__file__).parent
+    helpers = (directory / "driver_versions.js").read_text().rstrip()
+    return (directory / name).read_text().replace("__DRIVER_VERSION_HELPERS__", indent(helpers, "    "))
+
+
 def render_explorer_html(data: dict[str, Any], label: str) -> str:
-    template = Path(__file__).with_name("report_template.html").read_text()
+    template = load_template("report_template.html")
     mode = data["mode"]
     other = "signed" if mode == "standard" else "standard"
     return (template.replace("__REPORT_LABEL__", html.escape(label))
@@ -111,7 +118,7 @@ def render_explorer_html(data: dict[str, Any], label: str) -> str:
 
 
 def render_matrix_html(data: dict[str, Any], label: str) -> str:
-    template = Path(__file__).with_name("gpu_style_template.html").read_text()
+    template = load_template("gpu_style_template.html")
     mode = data["mode"]
     other = "signed" if mode == "standard" else "standard"
     return (template.replace("__REPORT_LABEL__", html.escape(label))
