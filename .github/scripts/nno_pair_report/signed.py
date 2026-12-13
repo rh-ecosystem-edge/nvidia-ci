@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -18,6 +19,7 @@ STAGES = {
     "gpudirect": "nno-test-gpudirect",
 }
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+CSV_EXAMPLES_LOG = re.compile(r"almExamples block from clusterCSV\s+is\s*:\s*(?=\[)")
 DRIVER_TAG = re.compile(
     r"(?P<version>.+)-(?P<kernel>\d+\.\d+\.\d+-[A-Za-z0-9._+]+\."
     r"(?:x86_64|aarch64(?:_64k)?|ppc64le|s390x))-"
@@ -28,6 +30,26 @@ DRIVER_TAG = re.compile(
 def is_signed_job(job: str) -> bool:
     """The report supports these two production sources."""
     return job in {MANUAL_JOB, AUTOMATIC_JOB}
+
+
+def ofed_version_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def default_ofed_from_deploy_log(log: str) -> str:
+    """Recover the default OFED tag from archived NNO deployment logs."""
+    versions = set()
+    decoder = json.JSONDecoder()
+    for match in CSV_EXAMPLES_LOG.finditer(log):
+        try:
+            examples, _ = decoder.raw_decode(log, match.end())
+            policy = next((item for item in examples if item.get("kind") == "NicClusterPolicy"), {})
+            version = ofed_version_text(policy.get("spec", {}).get("ofedDriver", {}).get("version"))
+        except (AttributeError, json.JSONDecodeError):
+            continue
+        if version:
+            versions.add(version)
+    return versions.pop() if len(versions) == 1 else ""
 
 
 def timestamp(value: Any) -> str:
@@ -211,6 +233,8 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
         check("requested_target", "passed" if matches else "failed")
         if not matches:
             notes.append(f"{stage}: observed OCP or driver differs from requested target")
+        if stage == "deploy" and (default_ofed := ofed_version_text(result.get("nno_default_ofed_version"))):
+            pair["nno_default_ofed_version"] = default_ofed
         nno = result.get("nno_csv_version")
         if nno:
             versions.add(nno)
