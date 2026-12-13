@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -23,6 +24,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
@@ -182,6 +184,8 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 	instances := instancesPerGPU * effectiveGPUCount
 	glog.V(gpuparams.Gpu10LogLevel).Infof("Creating image '%s' pod with MIG profile '%s' in burn: '%s' requesting %d instances (%d per GPU x %d GPUs)",
 		burnImageName[clusterArch], useMigProfile, burn, instances, instancesPerGPU, effectiveGPUCount)
+	workloadEvidence := sync.OnceFunc(func() { captureGPUWorkload("single-mig", burn.Namespace, burn.PodName) })
+	defer workloadEvidence()
 	gpuMigPodPulled := DeployGPUWorkload(
 		burnImageName[clusterArch],
 		burn.PodName,
@@ -198,6 +202,7 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 			Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pod: %v", err)
 		}
 	}()
+	defer workloadEvidence()
 
 	// Wait for GPU Burn pod to complete
 	By(fmt.Sprintf("Wait for up to %s for gpu-burn pod with MIG to be in Running phase", nvidiagpu.BurnPodRunningTimeout))
@@ -212,6 +217,14 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 	CheckGPUBurnPodLogs(gpuBurnMigLogs, instances)
 
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorGreen+colorBold, "Single MIG Test completed"))
+}
+
+func captureGPUWorkload(spec, namespace string, podNames ...string) {
+	targets := []operatoryaml.Target{operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName)}
+	for _, name := range podNames {
+		targets = append(targets, operatoryaml.Object("", "v1", "pods", namespace, name))
+	}
+	operatoryaml.Capture(inittools.APIClient.Interface, "gpu", spec, "workload", targets...)
 }
 
 // TestMixedMIGGPUWorkload performs the GPU Burn test with mixed strategy MIG Configuration
@@ -392,12 +405,16 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	// Collect all created MIG burn pods so they can be cleaned up later
 	// Optional sleeping between pod launches to have control on the pods running at the same time or not.
 	By("Deploy gpu-burn pod with MIG configuration in test-gpu-burn namespace")
+	var workloadPods []string
+	workloadEvidence := sync.OnceFunc(func() { captureGPUWorkload("mixed-mig", burn.Namespace, workloadPods...) })
+	defer workloadEvidence()
 	var migPodInfo []MigPodInfo
 	for i, cap := range migCapabilities {
 		if cap.MixedCnt > 0 {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("Creating image '%s' pod with MIG mixed strategy in burn: '%s' requesting %d instances",
 				burnImageName[clusterArch], burn, migCapabilities[i].MixedCnt)
 			burn.PodName = fmt.Sprintf("gpu-burn-pod-%d-of-mig-%s", migCapabilities[i].MixedCnt, migCapabilities[i].MigName)
+			workloadPods = append(workloadPods, burn.PodName)
 			gpuMigPodPulled := DeployGPUWorkload(
 				burnImageName[clusterArch],
 				burn.PodName,
@@ -425,6 +442,7 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 			}
 		}
 	}()
+	defer workloadEvidence()
 
 	// Ensure all pods get into Running state, looping through the previously created & collected pods.
 	// Competed status is accepted as well in the isRunning function (because of mixed.mig.pod-delay parameter,
@@ -509,6 +527,11 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 		}
 	}()
 
+	var workloadPods []string
+	defer func() { captureGPUWorkload("time-slicing", burn.Namespace, workloadPods...) }()
+	operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "time-slicing", "before-config",
+		operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName))
+
 	By("Create time-slicing config")
 	_, err = CreateTimeSlicingConfig(inittools.APIClient, workerNodeSelector, "", MaxTsSlices)
 	Expect(err).ToNot(HaveOccurred(), "error creating time-slicing config: %v", err)
@@ -590,6 +613,7 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 	for i := 0; i < TsPodCount; i++ {
 		slices := TsInstances[i]
 		podName := fmt.Sprintf("gpu-burn-pod-%d-slice-%d", i+1, slices)
+		workloadPods = append(workloadPods, podName)
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Creating time-slicing gpu-burn pod %s requesting nvidia.com/gpu=%d",
 			podName, slices)
 		pb := DeployGPUWorkload(burnImageName[clusterArch], podName, burn.Namespace, "time-slicing", slices, burn.PodLabel)
@@ -1224,6 +1248,8 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 	if err != nil {
 		return nil, err
 	}
+	operatoryaml.Capture(apiClient.Interface, "gpu", "time-slicing", "profile",
+		operatoryaml.ConfigMap(out.Namespace, out.Name, product))
 	if err := applyDevicePluginConfigNodeLabels(apiClient, out.Data, workerNodeSelector); err != nil {
 		return nil, err
 	}

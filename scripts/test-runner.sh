@@ -107,6 +107,24 @@ fi
 cmd+=" "$feature_dirs" $@"   # + user args --xxx=yyy...
 
 
+finish_operator_yaml() {
+    local status=$1
+    printf '%s\n' "$status" > "${OPERATOR_YAML_CAPTURE_DIR}/exit-code" || echo "Operator YAML test result could not be recorded" >&2
+    python3 scripts/ci/operator_yaml.py stage || echo "Operator YAML handoff could not be staged" >&2
+    exit "$status"
+}
+
+if [[ "${OPENSHIFT_CI:-}" == true && -n "${OPERATOR_YAML_STEP:-}" && -n "${ARTIFACT_DIR:-}" && -d "${SHARED_DIR:-}" ]]; then
+    if mkdir -p "${ARTIFACT_DIR}/operator-yaml" &&
+       OPERATOR_YAML_CAPTURE_DIR=$(mktemp -d "${ARTIFACT_DIR}/operator-yaml/run-XXXXXXXX"); then
+        chmod 755 "${OPERATOR_YAML_CAPTURE_DIR}"
+        export OPERATOR_YAML_CAPTURE_DIR
+        trap 'finish_operator_yaml "$?"' EXIT
+    else
+        echo "Operator YAML capture directory could not be created" >&2
+    fi
+fi
+
 # Execute ginkgo command
 echo $cmd
 eval $cmd

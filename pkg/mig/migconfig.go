@@ -9,6 +9,7 @@ import (
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -55,6 +56,9 @@ func ReadSupportedMigProfiles(workerNodeSelector map[string]string) ([]string, e
 		}
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Reading MIG profiles from ConfigMap %s/%s",
 			nvidiagpu.NvidiaGPUNamespace, cmName)
+
+		operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "mig-profiles", "selected",
+			operatoryaml.ConfigMap(nvidiagpu.NvidiaGPUNamespace, cmName, migPartedConfigDataKey))
 
 		profiles, err := parseMigProfilesFromConfigMap(cmName)
 		if err != nil {

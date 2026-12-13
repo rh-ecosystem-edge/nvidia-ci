@@ -11,6 +11,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/helm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
@@ -148,6 +149,11 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 				return testNs.DeleteAndWait(2 * time.Minute)
 			})
 			glog.V(gpuparams.GpuLogLevel).Infof("Created test namespace: %s", names.Namespace())
+
+			defer operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "dra-allocation", "workload",
+				operatoryaml.Object("resource.k8s.io", "v1", "resourceclaimtemplates", names.Namespace(), names.ClaimTemplate()),
+				operatoryaml.Matching("resource.k8s.io", "v1", "resourceclaims", names.Namespace(), names.Pod()+"-"),
+				operatoryaml.Object("", "v1", "pods", names.Namespace(), names.Pod()))
 
 			By("Creating ResourceClaimTemplate for single GPU")
 			err = createGPUResourceClaimTemplate(names.Namespace(), names.ClaimTemplate())

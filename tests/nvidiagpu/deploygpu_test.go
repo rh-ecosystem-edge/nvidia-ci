@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"strings"
+	"sync"
 	"time"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -40,6 +41,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
@@ -539,6 +541,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			}
 
+			operatorEvidence := sync.OnceFunc(func() { captureGPUOperator("deploy") })
+			defer operatorEvidence()
+
 			By("Check if NVIDIA GPU Operator namespace exists, otherwise created it and label it")
 			nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.NvidiaGPUNamespace)
 			if nsBuilder.Exists() {
@@ -569,6 +574,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			defer func() {
 				defer GinkgoRecover()
 				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
+					operatorEvidence()
 					err := nsBuilder.Delete()
 					Expect(err).ToNot(HaveOccurred())
 				}
@@ -644,6 +650,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				defer func() {
 					defer GinkgoRecover()
 					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
+						operatorEvidence()
 						err := createdSub.Delete()
 						Expect(err).ToNot(HaveOccurred())
 					}
@@ -732,10 +739,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			defer func() {
 				defer GinkgoRecover()
 				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
+					operatorEvidence()
 					err := clusterCSV.Delete()
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			operatorEvidence()
 
 			By("Get ALM examples block form CSV")
 			almExamples, err := clusterCSV.GetAlmExamples()
@@ -825,6 +835,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			createdClusterPolicyBuilder, err := clusterPolicyBuilder.Create()
+			if err != nil {
+				captureGPU("deploy", "policy-create-failed", gpuPolicy)
+			}
 			Expect(err).ToNot(HaveOccurred(), "Error Creating ClusterPolicy from csv "+
 				"almExamples  %v ", err)
 			glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy '%s' is successfully created",
@@ -837,6 +850,14 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			policyReady := false
+			defer func() {
+				if !policyReady {
+					captureGPUState("deploy", "policy-incomplete")
+				}
+			}()
+			captureGPU("deploy", "applied", gpuPolicy)
 
 			By("Pull the ClusterPolicy just created from cluster, with updated fields")
 			pulledClusterPolicy, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
@@ -863,6 +884,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("error waiting for ClusterPolicy to be Ready:  %v ", err)
 			Expect(err).ToNot(HaveOccurred(), "error waiting for ClusterPolicy to be Ready:  %v ",
 				err)
+
+			policyReady = true
+			captureGPUState("deploy", "ready")
 
 			By("Pull the ready ClusterPolicy from cluster, with updated fields")
 			pulledReadyClusterPolicy, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
@@ -971,6 +995,11 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod image name is: '%s', in namespace '%s', requesting %d GPUs",
 				BurnImageName[clusterArchitecture], burn.Namespace, gpuCount)
 
+			workloadEvidence := sync.OnceFunc(func() {
+				captureGPU("deploy", "workload", operatoryaml.Object("", "v1", "pods", burn.Namespace, burn.PodName))
+			})
+			defer workloadEvidence()
+
 			gpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
 				BurnImageName[clusterArchitecture], "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)
 			Expect(err).ToNot(HaveOccurred(), "Error creating gpu burn pod: %v", err)
@@ -1006,6 +1035,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 			}()
 
+			defer workloadEvidence()
+
 			By(fmt.Sprintf("Wait for up to %s for gpu-burn pod to be scheduled onto a GPU node (Phase 1)", nvidiagpu.BurnPodScheduledTimeout))
 			err = gpuPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
 			Expect(err).ToNot(HaveOccurred(), "gpu-burn pod in namespace '%s' was not scheduled "+
@@ -1037,6 +1068,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Parse the gpu-burn pod logs and check for successful execution")
 			mig.CheckGPUBurnPodLogs(gpuBurnLogs, gpuCount)
+			workloadEvidence()
 
 			var failedBranches []string
 			failedBranchSet := make(map[string]bool)
@@ -1125,6 +1157,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				DeploymentName:         nvidiagpu.OperatorDeployment,
 			})
 			nativeDRAInstallResult = result
+			captureGPUOperator("native-dra")
 			Expect(err).ToNot(HaveOccurred(), "error installing GPU Operator: %v", err)
 
 			By("Verify installed GPU Operator supports native DRA (GPUCluster CRD served)")
@@ -1157,10 +1190,21 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			// native DRA installation.
 			nvidiaDriverPreExisted := nvidiaDriverBuilder.Exists()
 
+			driverTarget := operatoryaml.Object("nvidia.com", "v1alpha1", "nvidiadrivers", "", nvidiaDriverBuilder.Definition.Name)
+			clusterTarget := operatoryaml.Object(nvidiagpu.GPUClusterAPIGroup, nvidiagpu.GPUClusterAPIVersion,
+				nvidiagpu.GPUClusterResource, "", nvidiagpu.GPUClusterName)
+			ready := false
+			defer func() {
+				if !ready {
+					captureGPU("native-dra", "policy-incomplete", driverTarget, clusterTarget)
+				}
+			}()
+
 			createdNVIDIADriverBuilder, err := nvidiaDriverBuilder.Create()
 			Expect(err).ToNot(HaveOccurred(), "error creating NVIDIADriver from alm-examples: %v", err)
 
 			nvidiaDriverName := createdNVIDIADriverBuilder.Definition.Name
+			captureGPU("native-dra", "driver-applied", driverTarget)
 
 			if !nvidiaDriverPreExisted {
 				nativeDRANVIDIADriverName = nvidiaDriverName
@@ -1197,6 +1241,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			_, err = gpuClusterBuilder.Create()
 			Expect(err).ToNot(HaveOccurred(), "error creating GPUCluster from alm-examples: %v", err)
+			captureGPU("native-dra", "applied", driverTarget, clusterTarget)
 
 			if !gpuClusterPreExisted {
 				nativeDRAGPUClusterOwned = true
@@ -1207,6 +1252,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
 				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 			Expect(err).ToNot(HaveOccurred(), "error waiting for GPUCluster to be ready: %v", err)
+			ready = true
+			captureGPU("native-dra", "ready", append([]operatoryaml.Target{driverTarget, clusterTarget}, operatoryaml.DriverTargets(nvidiagpu.NvidiaGPUNamespace, nvidiagpu.DriverComponentLabelSelector)...)...)
 
 			By("Verify GPU functionality via nvidia-smi on driver pods")
 
@@ -1332,6 +1379,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				return testNs.DeleteAndWait(2 * time.Minute)
 			})
 
+			defer captureGPU("native-dra-mig", "workload",
+				operatoryaml.Object(nvidiagpu.GPUClusterAPIGroup, nvidiagpu.GPUClusterAPIVersion,
+					nvidiagpu.GPUClusterResource, "", nvidiagpu.GPUClusterName),
+				operatoryaml.Object("resource.k8s.io", "v1", "resourceclaimtemplates", nativeDRAMIGNamespace, nativeDRAMIGClaimTemplateName),
+				operatoryaml.Matching("resource.k8s.io", "v1", "resourceclaims", nativeDRAMIGNamespace, nativeDRAMIGPodName+"-"),
+				operatoryaml.Object("", "v1", "pods", nativeDRAMIGNamespace, nativeDRAMIGPodName))
+
 			By("Creating ResourceClaimTemplate requesting any available MIG device")
 
 			err = createMIGResourceClaimTemplate(nativeDRAMIGNamespace, nativeDRAMIGClaimTemplateName)
@@ -1441,6 +1495,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			glog.V(100).Infof(
 				"Pulling ClusterPolicy builder structure named '%s'", nvidiagpu.ClusterPolicyName)
+			captureGPUState("upgrade", "before-upgrade", gpuOLMTargets()...)
+			defer captureGPUState("upgrade", "after-upgrade", gpuOLMTargets()...)
 			pulledClusterPolicyBuilder, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
 
 			Expect(err).ToNot(HaveOccurred(), "error pulling ClusterPolicy builder object name '%s' "+
@@ -2027,6 +2083,9 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 
 	glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy created with driver branch %s", nextBranch)
 
+	branchSpec := fmt.Sprintf("precompiled-%d", branchIndex)
+	captureGPU(branchSpec, "applied", gpuPolicy)
+
 	By(fmt.Sprintf("Wait for ClusterPolicy to be ready with driver branch %s", nextBranch))
 
 	err = wait.ClusterPolicyReady(inittools.APIClient, nvidiagpu.ClusterPolicyName,
@@ -2049,6 +2108,8 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 
 	glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy ready with verified driver branch %s", nextBranch)
 
+	captureGPUState(branchSpec, "ready")
+
 	By(fmt.Sprintf("Delete previous gpu-burn pod before testing branch %s", nextBranch))
 
 	oldPod, _ := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
@@ -2065,6 +2126,7 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 	}
 
 	By(fmt.Sprintf("Deploy gpu-burn pod for branch %s", nextBranch))
+	defer captureGPU(branchSpec, "workload", operatoryaml.Object("", "v1", "pods", burn.Namespace, burn.PodName))
 
 	newGpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
 		BurnImageName[clusterArchitecture], "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)

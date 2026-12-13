@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
@@ -37,6 +38,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	nfd "github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
@@ -130,6 +132,7 @@ var (
 )
 
 const (
+	nnoDeployLabel                          = "deploy"
 	nvidiaNetworkLabel                      = "feature.node.kubernetes.io/pci-15b3.present"
 	networkOperatorDefaultMasterBundleImage = "registry.gitlab.com/nvidia/kubernetes/network-operator/staging/network-operator-bundle:main-latest"
 
@@ -640,7 +643,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			report := CurrentSpecReport()
 			if report.State.String() == nnoReportStatusSkipped {
 				for _, label := range report.LeafNodeLabels {
-					if label == "deploy" {
+					if label == nnoDeployLabel {
 						nnoDeploymentSkipReason = report.Failure.Message
 					}
 				}
@@ -657,7 +660,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 		})
 
-		It("Deploy NVIDIA Network Operator with DTK", Label("deploy"), func() {
+		It("Deploy NVIDIA Network Operator with DTK", Label(nnoDeployLabel), func() {
 			// Select against the installed NNO before any catalog or driver mutations.
 			if nvidiaNetworkConfig.PreparePrecompiledOnly {
 				csv, err := nnoCSV(true)
@@ -767,6 +770,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			subscriptionCreated := false
 			bundleCSVCreated := false
+			operatorEvidence := sync.OnceFunc(captureNNOOperator)
+			defer operatorEvidence()
+
 			if !nvidiaNetworkConfig.ReuseNNO {
 				By("Check if NVIDIA Network Operator namespace exists, otherwise created it and label it")
 				nsBuilder := namespace.NewBuilder(inittools.APIClient, nnoNamespace)
@@ -800,6 +806,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 
 				defer func() {
+					operatorEvidence()
 					if cleanupAfterTest && namespaceCreated {
 						err := nsBuilder.Delete()
 						Expect(err).ToNot(HaveOccurred())
@@ -861,6 +868,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					Expect(createdSub).ToNot(BeNil())
 					glog.V(networkparams.LogLevel).Infof("Using NNO subscription %s on channel %s", createdSub.Name, createdSub.Spec.Channel)
 					defer func() {
+						operatorEvidence()
 						if cleanupAfterTest && subscriptionCreated {
 							err := inittools.APIClient.Subscriptions(createdSub.Namespace).Delete(context.Background(), createdSub.Name, metav1.DeleteOptions{})
 							Expect(err).ToNot(HaveOccurred())
@@ -955,11 +963,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			nnoStepChecks["nno_deployment"] = nnoReportStatusPassed
 
 			defer func() {
+				operatorEvidence()
 				if cleanupAfterTest && (subscriptionCreated || bundleCSVCreated) {
 					err := clusterCSV.Delete()
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			operatorEvidence()
 
 			By("Get ALM examples block form CSV")
 			almExamples, err := clusterCSV.GetAlmExamples()
@@ -1188,6 +1199,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Deploy NicClusterPolicy")
 			createdNicClusterPolicyBuilder, err := nicClusterPolicyBuilder.Create()
+			if err != nil {
+				captureNNO(nnoDeployLabel, "policy-create-failed", nicPolicy)
+			}
 			Expect(err).ToNot(HaveOccurred(), "Error Creating NicClusterPolicy from csv "+
 				"almExamples  %v ", err)
 			glog.V(networkparams.LogLevel).Infof("NicClusterPolicy '%s' is successfully created",
@@ -1199,6 +1213,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			policyReady := false
+			defer func() {
+				if !policyReady {
+					captureNNOState(nnoDeployLabel, "policy-incomplete")
+				}
+			}()
+			captureNNO(nnoDeployLabel, "applied", nicPolicy)
 
 			By("Pull the NicClusterPolicy just created from cluster, with updated fields")
 			pulledNicClusterPolicy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient,
@@ -1250,6 +1272,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 			}
 
+			policyReady = true
+			captureNNOState(nnoDeployLabel, "ready")
+
 			ncpReadyJSON, err := json.MarshalIndent(pulledReadyNicClusterPolicy, "", " ")
 
 			if err == nil {
@@ -1288,6 +1313,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Deploy MacvlanNetwork")
 			createdMacvlanNetworkBuilder, err := macvlanNetworkBuilder.Create()
+			if err != nil {
+				captureNNO(nnoDeployLabel, "macvlan", nnoNetwork("macvlannetworks", macvlanNetworkName, rdmaWorkloadNamespace)...)
+			}
 			Expect(err).ToNot(HaveOccurred(), "Error Creating MacvlanNetwork from csv "+
 				"almExamples  %v ", err)
 			glog.V(networkparams.LogLevel).Infof("MacvlanNetwork '%s' is successfully created",
@@ -1299,6 +1327,8 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			defer captureNNO(nnoDeployLabel, "macvlan", nnoNetwork("macvlannetworks", macvlanNetworkName, rdmaWorkloadNamespace)...)
 
 			By("Pull the MacvlanNetwork just created from cluster, with updated fields")
 			pulledMacvlanNetwork, err := nvidianetwork.PullMacvlanNetwork(inittools.APIClient, macvlanNetworkName)
@@ -1381,6 +1411,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Deploy IPoIBNetwork")
 			createdIPoIBNetworkBuilder, err := ipoibNetworkBuilder.Create()
+			if err != nil {
+				captureNNO(nnoDeployLabel, "ipoib", nnoNetwork("ipoibnetworks", ipoibNetworkName, rdmaWorkloadNamespace)...)
+			}
 			Expect(err).ToNot(HaveOccurred(), "Error Creating IPoIBNetwork from csv "+
 				"almExamples  %v ", err)
 			glog.V(networkparams.LogLevel).Infof("IPoIBNetwork '%s' is successfully created",
@@ -1392,6 +1425,8 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 			}()
+
+			defer captureNNO(nnoDeployLabel, "ipoib", nnoNetwork("ipoibnetworks", ipoibNetworkName, rdmaWorkloadNamespace)...)
 
 			By("Pull the IPoIBNetwork just created from cluster, with updated fields")
 			pulledIPoIBNetwork, err := nvidianetwork.PullIPoIBNetwork(inittools.APIClient, ipoibNetworkName)
@@ -1444,10 +1479,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				nnoStepChecks["precompiled_selection"] = nnoReportStatusRunning
 				By("Verify the requested driver remained active after GPU Operator installation")
 				selected, err := selectPrecompiledOFEDDriver(nvidiaNetworkConfig.OfedDriverPullSpec, currentNNOCSVVersion)
+				if err != nil {
+					captureNNOState("rdma-shared-dev", "driver-incomplete")
+				}
 				Expect(err).ToNot(HaveOccurred(), "requested DOCA/OFED image no longer matches this cluster")
 				Expect(selected).ToNot(BeNil(), "requested DOCA/OFED image was not resolved")
 				err = verifyExplicitPrecompiledOFEDDriver(selected)
 				if err != nil {
+					captureNNOState("rdma-shared-dev", "driver-incomplete")
 					nnoStepChecks["requested_driver_running"] = nnoReportStatusFailed
 					Expect(err).ToNot(HaveOccurred(), "requested DOCA/OFED driver is not running for GPUDirect")
 					return
@@ -1470,17 +1509,23 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			// need to set the network name ipoibNetworkName or  macvlanNetworkName
 			workloadPodNetworkName := UndefinedValue
+			workloadNetworkResource := "macvlannetworks"
 
 			switch rdmaLinkType {
 			case "infiniband":
 				glog.V(networkparams.LogLevel).Infof("rdmaLinkType is set to infiniband, setting workload "+
 					"pod network name to ipoibnetwork cr name: '%s'", ipoibNetworkName)
 				workloadPodNetworkName = ipoibNetworkName
+				workloadNetworkResource = "ipoibnetworks"
 			case "ethernet":
 				glog.V(networkparams.LogLevel).Infof("rdmaLinkType is set to 'ethernet', setting workload "+
 					"pod network name to macvlanNetworkName cr name: '%s'", macvlanNetworkName)
 				workloadPodNetworkName = macvlanNetworkName
 			}
+
+			captureNNOState("rdma-shared-dev", "before-workload",
+				nnoNetwork(workloadNetworkResource, workloadPodNetworkName, rdmaWorkloadNamespace)...)
+			defer captureNNOPods("rdma-shared-dev", rdmaWorkloadNamespace, rdmaServerPodName, rdmaClientPodName)
 
 			rdmaServerPod := rdmatest.CreateRdmaWorkloadPod(rdmaServerPodName,
 				rdmaWorkloadNamespace, withCuda, "server", rdmaServerHostname, rdmaMlxDevice,
@@ -1599,6 +1644,10 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			rdmaServerPodName := rdmaServerPodNamePrefix + "-" + rdmaLinkType
 
 			rdmaClientPodName := rdmaClientPodNamePrefix + "-" + rdmaLinkType
+			captureNNOState("rdma-legacy-sriov", "before-workload",
+				operatoryaml.Object("sriovnetwork.openshift.io", "v1", "sriovnetworks", "openshift-sriov-network-operator", sriovNetworkName),
+				operatoryaml.Object("k8s.cni.cncf.io", "v1", "network-attachment-definitions", rdmaWorkloadNamespace, sriovNetworkName))
+			defer captureNNOPods("rdma-legacy-sriov", rdmaWorkloadNamespace, rdmaServerPodName, rdmaClientPodName)
 
 			By("Starting RDMA connectivity test with ib_write_bw testcase")
 			glog.V(networkparams.LogLevel).Infof("\nStarting RDMA Legacy SRIOV connectivity test " +
