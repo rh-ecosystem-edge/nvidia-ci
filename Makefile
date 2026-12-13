@@ -50,7 +50,7 @@ install-ginkgo: ## Install ginkgo test framework
 
 build-container-image: ## Build container image
 	@echo "Building container image"
-	podman build -t nvidiagpu:latest -f Containerfile
+	podman build --build-arg GO_TOOLSET_VERSION=$(GO_TOOLSET_VERSION) -t nvidiagpu:latest -f Containerfile
 
 install: deps-update install-ginkgo ## Install dependencies
 	@echo "Installing needed dependencies"
