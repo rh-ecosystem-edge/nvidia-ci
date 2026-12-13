@@ -1959,6 +1959,13 @@ func cleanupGPUBurnConfigmap() {
 func testPrecompiledBranch(nextBranch string, branchIndex int,
 	burn *nvidiagpu.GPUBurnConfig, clusterArchitecture string) (branchErr error) {
 
+	branchSpec := fmt.Sprintf("precompiled-%d", branchIndex)
+	defer func() {
+		if branchErr != nil {
+			captureGPUState(branchSpec, "failed")
+		}
+	}()
+
 	By("Delete ClusterPolicy to force full driver cleanup including host firmware state")
 
 	pulledCP, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
@@ -2075,13 +2082,6 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 	cpDefinition.CreationTimestamp = metav1.Time{}
 
 	newCP := nvidiagpu.NewBuilderFromDefinition(inittools.APIClient, cpDefinition)
-
-	branchSpec := fmt.Sprintf("precompiled-%d", branchIndex)
-	defer func() {
-		if branchErr != nil {
-			captureGPUState(branchSpec, "failed")
-		}
-	}()
 
 	_, err = newCP.Create()
 	if err != nil {
