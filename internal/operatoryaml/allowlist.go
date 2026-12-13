@@ -1,5 +1,10 @@
 package operatoryaml
 
+type resourceProjection struct {
+	kind    string
+	allowed fields
+}
+
 var (
 	identity  = scalars("name", "namespace", "generation", "resourceVersion", "creationTimestamp")
 	condition = scalars("type", "status", "reason", "observedGeneration", "lastTransitionTime")
@@ -198,24 +203,24 @@ var (
 		},
 	}
 
-	publicFields = map[string]fields{
-		"ClusterPolicy":               clusterPolicyFields,
-		"NVIDIADriver":                nvidiaDriverFields,
-		"GPUCluster":                  gpuClusterFields,
-		"NicClusterPolicy":            nicClusterPolicyFields,
-		"Subscription":                subscriptionFields,
-		"ClusterServiceVersion":       csvFields,
-		"NodeFeatureDiscovery":        nfdFields,
-		"DaemonSet":                   daemonSetFields,
-		"Pod":                         podFields,
-		"MacvlanNetwork":              macvlanFields,
-		"IPoIBNetwork":                ipoibFields,
-		"SriovNetwork":                sriovFields,
-		"NetworkAttachmentDefinition": {},
-		"ConfigMap":                   {},
-		"ResourceClaimTemplate":       resourceClaimTemplateFields,
-		"ResourceClaim":               resourceClaimFields,
-		"ComputeDomain":               computeDomainFields,
+	resourceProjections = map[string]resourceProjection{
+		"clusterpolicies":                {"ClusterPolicy", clusterPolicyFields},
+		"nvidiadrivers":                  {"NVIDIADriver", nvidiaDriverFields},
+		"gpuclusters":                    {"GPUCluster", gpuClusterFields},
+		"nicclusterpolicies":             {"NicClusterPolicy", nicClusterPolicyFields},
+		"subscriptions":                  {"Subscription", subscriptionFields},
+		"clusterserviceversions":         {"ClusterServiceVersion", csvFields},
+		"nodefeaturediscoveries":         {"NodeFeatureDiscovery", nfdFields},
+		"daemonsets":                     {"DaemonSet", daemonSetFields},
+		"pods":                           {"Pod", podFields},
+		"macvlannetworks":                {"MacvlanNetwork", macvlanFields},
+		"ipoibnetworks":                  {"IPoIBNetwork", ipoibFields},
+		"sriovnetworks":                  {"SriovNetwork", sriovFields},
+		"network-attachment-definitions": {"NetworkAttachmentDefinition", nil},
+		"configmaps":                     {"ConfigMap", nil},
+		"resourceclaimtemplates":         {"ResourceClaimTemplate", resourceClaimTemplateFields},
+		"resourceclaims":                 {"ResourceClaim", resourceClaimFields},
+		"computedomains":                 {"ComputeDomain", computeDomainFields},
 	}
 
 	ipamFields = scalars("type", "range", "subnet", "rangeStart", "rangeEnd", "gateway", "exclude", "poolName")

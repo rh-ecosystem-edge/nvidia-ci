@@ -1379,12 +1379,11 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				return testNs.DeleteAndWait(2 * time.Minute)
 			})
 
-			defer captureGPU("native-dra-mig", "workload",
+			targets := append([]operatoryaml.Target{
 				operatoryaml.Object(nvidiagpu.GPUClusterAPIGroup, nvidiagpu.GPUClusterAPIVersion,
 					nvidiagpu.GPUClusterResource, "", nvidiagpu.GPUClusterName),
-				operatoryaml.Object("resource.k8s.io", "v1", "resourceclaimtemplates", nativeDRAMIGNamespace, nativeDRAMIGClaimTemplateName),
-				operatoryaml.Matching("resource.k8s.io", "v1", "resourceclaims", nativeDRAMIGNamespace, nativeDRAMIGPodName+"-"),
-				operatoryaml.Object("", "v1", "pods", nativeDRAMIGNamespace, nativeDRAMIGPodName))
+			}, operatoryaml.DRAWorkloadTargets(nativeDRAMIGNamespace, nativeDRAMIGPodName, nativeDRAMIGClaimTemplateName)...)
+			defer captureGPU("native-dra-mig", "workload", targets...)
 
 			By("Creating ResourceClaimTemplate requesting any available MIG device")
 

@@ -87,7 +87,7 @@ func TestPublicWorkloadDeviceRequests(t *testing.T) {
 	if err := object.UnmarshalJSON([]byte(apiPod)); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(publicObject(object, ""))
+	data, err := json.Marshal(resourceProjections["pods"].publicObject(object, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,8 @@ mig-configs:
 		"kind": "ConfigMap", "apiVersion": "v1",
 		"data": map[string]any{"active-product": profile, "unused-product": profile},
 	}}
-	data, _, err := unstructured.NestedStringMap(publicObject(object, "active-product"), "data")
+	projection := resourceProjections["configmaps"]
+	data, _, err := unstructured.NestedStringMap(projection.publicObject(object, "active-product"), "data")
 	if err != nil || len(data) != 1 || !strings.Contains(data["active-product"], "replicas: 4") {
 		t.Fatalf("expected only the active GPU configuration, got %v (%v)", data, err)
 	}
@@ -132,7 +133,7 @@ mig-configs:
 		t.Fatalf("expected validated MIG device settings, got %s", data["active-product"])
 	}
 	object.Object["data"] = map[string]any{"active-product": strings.Replace(profile, "replicas: 4", "replicas: private-value", 1)}
-	if _, found, _ := unstructured.NestedString(publicObject(object, "active-product"), "data", "active-product"); found {
+	if _, found, _ := unstructured.NestedString(projection.publicObject(object, "active-product"), "data", "active-product"); found {
 		t.Fatal("expected the configuration to be omitted when a replica count is malformed")
 	}
 }

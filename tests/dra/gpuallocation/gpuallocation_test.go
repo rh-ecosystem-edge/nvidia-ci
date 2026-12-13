@@ -151,9 +151,7 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 			glog.V(gpuparams.GpuLogLevel).Infof("Created test namespace: %s", names.Namespace())
 
 			defer operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "dra-allocation", "workload",
-				operatoryaml.Object("resource.k8s.io", "v1", "resourceclaimtemplates", names.Namespace(), names.ClaimTemplate()),
-				operatoryaml.Matching("resource.k8s.io", "v1", "resourceclaims", names.Namespace(), names.Pod()+"-"),
-				operatoryaml.Object("", "v1", "pods", names.Namespace(), names.Pod()))
+				operatoryaml.DRAWorkloadTargets(names.Namespace(), names.Pod(), names.ClaimTemplate())...)
 
 			By("Creating ResourceClaimTemplate for single GPU")
 			err = createGPUResourceClaimTemplate(names.Namespace(), names.ClaimTemplate())

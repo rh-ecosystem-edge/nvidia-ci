@@ -64,14 +64,14 @@ func cniConfigFields() fields {
 	return chain
 }
 
-func publicObject(object unstructured.Unstructured, configKey string) map[string]any {
-	result := project(object.Object, publicFields[object.GetKind()])
+func (projection resourceProjection) publicObject(object unstructured.Unstructured, configKey string) map[string]any {
+	result := project(object.Object, projection.allowed)
 	result["apiVersion"] = object.GetAPIVersion()
-	result["kind"] = object.GetKind()
+	result["kind"] = projection.kind
 	meta, _, _ := unstructured.NestedMap(object.Object, "metadata")
 	result["metadata"] = project(meta, identity)
 
-	switch object.GetKind() {
+	switch projection.kind {
 	case "NicClusterPolicy":
 		copyConfig(object.Object, result, rdmaFields, "spec", "rdmaSharedDevicePlugin", "config")
 	case "NetworkAttachmentDefinition":

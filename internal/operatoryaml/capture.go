@@ -57,6 +57,15 @@ func ConfigMap(namespace, name, key string) Target {
 	return target
 }
 
+// DRAWorkloadTargets selects a workload pod, its claim template, and generated claims.
+func DRAWorkloadTargets(namespace, podName, templateName string) []Target {
+	return []Target{
+		Object("resource.k8s.io", "v1", "resourceclaimtemplates", namespace, templateName),
+		Matching("resource.k8s.io", "v1", "resourceclaims", namespace, podName+"-"),
+		Object("", "v1", "pods", namespace, podName),
+	}
+}
+
 type entry struct {
 	Resource  string `json:"resource"`
 	Namespace string `json:"namespace,omitempty"`
@@ -136,23 +145,13 @@ func captureTarget(ctx context.Context, client dynamic.Interface, stage string, 
 		item.Status = "Absent"
 		return []entry{item}
 	}
+	projection := resourceProjections[target.Resource.Resource]
 	entries := make([]entry, 0, len(objects))
 	for _, object := range objects {
 		object.SetAPIVersion(target.Resource.GroupVersion().String())
-		object.SetKind(resourceKinds[target.Resource.Resource])
-		entries = append(entries, writeObject(stage, object, item, target.configKey))
+		entries = append(entries, writeObject(stage, object, item, projection, target.configKey))
 	}
 	return entries
-}
-
-var resourceKinds = map[string]string{
-	"clusterpolicies": "ClusterPolicy", "nvidiadrivers": "NVIDIADriver", "gpuclusters": "GPUCluster",
-	"nicclusterpolicies": "NicClusterPolicy", "daemonsets": "DaemonSet", "pods": "Pod",
-	"subscriptions": "Subscription", "clusterserviceversions": "ClusterServiceVersion", "nodefeaturediscoveries": "NodeFeatureDiscovery",
-	"macvlannetworks": "MacvlanNetwork", "ipoibnetworks": "IPoIBNetwork", "sriovnetworks": "SriovNetwork",
-	"network-attachment-definitions": "NetworkAttachmentDefinition",
-	"configmaps":                     "ConfigMap", "resourceclaims": "ResourceClaim", "resourceclaimtemplates": "ResourceClaimTemplate",
-	"computedomains": "ComputeDomain",
 }
 
 func (target Target) read(ctx context.Context, client dynamic.Interface) ([]unstructured.Unstructured, error) {
@@ -189,10 +188,9 @@ func (target Target) read(ctx context.Context, client dynamic.Interface) ([]unst
 	return matches, nil
 }
 
-func writeObject(stage string, object unstructured.Unstructured, item entry, configKey string) entry {
+func writeObject(stage string, object unstructured.Unstructured, item entry, projection resourceProjection, configKey string) entry {
 	item.Name = object.GetName()
-	_, supported := publicFields[object.GetKind()]
-	if !supported {
+	if projection.kind == "" {
 		item.Status = "UnsupportedKind"
 		return item
 	}
@@ -200,12 +198,12 @@ func writeObject(stage string, object unstructured.Unstructured, item entry, con
 		item.Status = "InvalidName"
 		return item
 	}
-	file := strings.ToLower(object.GetKind()) + "."
+	file := strings.ToLower(projection.kind) + "."
 	if item.Namespace != "" {
 		file += item.Namespace + "."
 	}
 	file += item.Name + ".yaml"
-	data, err := yaml.Marshal(publicObject(object, configKey))
+	data, err := yaml.Marshal(projection.publicObject(object, configKey))
 	path := filepath.Join(stage, file)
 	if err != nil || os.WriteFile(path, data, 0644) != nil {
 		_ = os.Remove(path)

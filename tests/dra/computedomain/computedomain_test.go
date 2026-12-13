@@ -162,11 +162,10 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-imex"), f
 				return testNamespace.DeleteAndWait(2 * time.Minute)
 			})
 
-			defer operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "dra-compute-domain", "workload",
+			targets := append([]operatoryaml.Target{
 				operatoryaml.Object(nvidiadrav1beta1.GroupName, nvidiadrav1beta1.Version, "computedomains", names.Namespace(), names.ComputeDomain()),
-				operatoryaml.Object("resource.k8s.io", "v1", "resourceclaimtemplates", names.Namespace(), names.ClaimTemplate()),
-				operatoryaml.Matching("resource.k8s.io", "v1", "resourceclaims", names.Namespace(), names.Pod()+"-"),
-				operatoryaml.Object("", "v1", "pods", names.Namespace(), names.Pod()))
+			}, operatoryaml.DRAWorkloadTargets(names.Namespace(), names.Pod(), names.ClaimTemplate())...)
+			defer operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "dra-compute-domain", "workload", targets...)
 
 			By("Creating ComputeDomain resource")
 			computeDomain, err := createComputeDomain(inittools.APIClient, names.ComputeDomain(), names.Namespace(), names.ClaimTemplate())
