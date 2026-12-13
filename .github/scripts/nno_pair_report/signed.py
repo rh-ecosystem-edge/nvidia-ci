@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -19,7 +18,6 @@ STAGES = {
     "gpudirect": "nno-test-gpudirect",
 }
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
-CSV_EXAMPLES_LOG = re.compile(r"almExamples block from clusterCSV\s+is\s*:\s*(?=\[)")
 DRIVER_TAG = re.compile(
     r"(?P<version>.+)-(?P<kernel>\d+\.\d+\.\d+-[A-Za-z0-9._+]+\."
     r"(?:x86_64|aarch64(?:_64k)?|ppc64le|s390x))-"
@@ -34,22 +32,6 @@ def is_signed_job(job: str) -> bool:
 
 def ofed_version_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
-
-
-def default_ofed_from_deploy_log(log: str) -> str:
-    """Recover the default OFED tag from archived NNO deployment logs."""
-    versions = set()
-    decoder = json.JSONDecoder()
-    for match in CSV_EXAMPLES_LOG.finditer(log):
-        try:
-            examples, _ = decoder.raw_decode(log, match.end())
-            policy = next((item for item in examples if item.get("kind") == "NicClusterPolicy"), {})
-            version = ofed_version_text(policy.get("spec", {}).get("ofedDriver", {}).get("version"))
-        except (AttributeError, json.JSONDecodeError):
-            continue
-        if version:
-            versions.add(version)
-    return versions.pop() if len(versions) == 1 else ""
 
 
 def timestamp(value: Any) -> str:

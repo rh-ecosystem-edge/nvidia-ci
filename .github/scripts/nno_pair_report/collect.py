@@ -790,6 +790,37 @@ def _started_timestamp(value: Any) -> str:
     return ""
 
 
+def _retain_nno_default_ofed(previous: dict[str, Any], build: dict[str, Any]) -> dict[str, Any]:
+    """Preserve a published CSV version through a signed build refresh."""
+    def deploy_stage(pair: dict[str, Any]) -> dict[str, Any]:
+        return pair.get("stages", {}).get("deploy", {})
+
+    field = "nno_default_ofed_version"
+    saved_attempt = "nno_default_ofed_attempt"
+    saved_deployments = {
+        (pair["id"], attempt): pair
+        for pair in previous["pairs"]
+        if pair.get(field) and (attempt := deploy_stage(pair).get("attempt") or pair.get(saved_attempt))
+    }
+    same_ocp = build["run"]["ocp_version"] == previous["run"]["ocp_version"]
+    pairs = []
+    for pair in build["pairs"]:
+        deploy = deploy_stage(pair)
+        saved = saved_deployments.get((pair["id"], deploy.get("attempt")))
+        if saved and not pair.get(field):
+            pair = {**pair, field: saved[field]}
+        elif same_ocp and deploy.get("attempts") == [] and not pair.get(field):
+            pair = next(
+                ({**pair, field: saved[field], saved_attempt: attempt}
+                 for (pair_id, attempt), saved in saved_deployments.items()
+                 if pair_id == pair["id"]
+                 and saved["driver_requested"]["image"] == pair["driver_requested"]["image"]),
+                pair,
+            )
+        pairs.append(pair)
+    return {**build, "pairs": pairs}
+
+
 def merge_builds(existing: dict[str, Any], incoming: list[dict[str, Any]]) -> dict[str, Any]:
     """Replace a build by its immutable Prow path; keep historical builds."""
     if existing and existing.get("schema_version") != 1:
@@ -798,40 +829,11 @@ def merge_builds(existing: dict[str, Any], incoming: list[dict[str, Any]]) -> di
     incoming_by_path = {build["build_path"]: build for build in incoming}
     if len(incoming_by_path) != len(incoming):
         raise ValueError("multiple results found for one Prow build")
-    merged.update(incoming_by_path)
+    for path, build in incoming_by_path.items():
+        if path in merged and signed.is_signed_job(build["run"]["job_name"]):
+            build = _retain_nno_default_ofed(merged[path], build)
+        merged[path] = build
     return {"schema_version": 1, "builds": [merged[key] for key in sorted(merged)]}
-
-
-def backfill_nno_default_ofed(history: dict[str, Any], baseline: dict[str, Any]) -> None:
-    """Read the signed deployment log for older artifacts missing the CSV default."""
-    field = "nno_default_ofed_version"
-    cached = {
-        (build["build_path"], pair["id"], pair.get("stages", {}).get("deploy", {}).get("attempt")): pair[field]
-        for build in baseline.get("builds", []) for pair in build["pairs"] if field in pair
-    }
-    for build in history["builds"]:
-        identity = source_identity(build["build_path"] + "/")
-        if not identity or not signed.is_signed_job(identity["job_name"]):
-            continue
-        workflow = "nno-signed-auto" if identity["job_name"] == signed.AUTOMATIC_JOB else "nno-signed"
-        log_path = f"{identity['build_path']}/artifacts/{workflow}/{signed.STAGES['deploy']}/build-log.txt"
-        for pair in build["pairs"]:
-            deploy = pair.get("stages", {}).get("deploy", {})
-            if field in pair or not deploy.get("attempt") or not pair["nno_observed"]:
-                continue
-            key = (build["build_path"], pair["id"], deploy["attempt"])
-            if key in cached:
-                pair[field] = cached[key]
-                continue
-            if deploy.get("status") not in {"passed", "failed"}:
-                continue
-            try:
-                log = gcs_utils.fetch_gcs_file_content(log_path)
-            except requests.RequestException as error:
-                if not isinstance(error, requests.HTTPError) or not _is_not_found(error):
-                    print(f"Could not read NNO default OFED from {log_path}: {error}", file=sys.stderr)
-                continue
-            pair[field] = signed.default_ofed_from_deploy_log(log)
 
 
 def main() -> None:
@@ -859,8 +861,6 @@ def main() -> None:
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,
                                  baseline=existing, lookback_hours=args.lookback_hours))
     result = merge_builds(existing, incoming)
-    if remote_requested:
-        backfill_nno_default_ofed(result, existing)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     if args.summary_output:

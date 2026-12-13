@@ -112,26 +112,28 @@ class SignedResultsTests(unittest.TestCase):
         request["pairs"][0]["driver_requested"] = {"image": IMAGE}
         self.assertEqual(self.pair()["status"], "passed")
 
-    def test_backfills_a_saved_build_and_reuses_the_result_after_refresh(self):
-        def deploy_log(version):
-            examples = [{"kind": "NicNodePolicy", "spec": {"ofedDriver": {"version": "ignored"}}},
-                        {"kind": "NicClusterPolicy", "spec": {"ofedDriver": {"version": version}}}]
-            return "glog] almExamples block from clusterCSV  is : " + json.dumps(examples, indent=2) + "\n"
-
+    def test_failed_build_keeps_saved_csv_version_through_missing_deploy_artifact(self):
+        gpudirect = self.result("gpudirect")
+        gpudirect["status"] = "failed"
+        gpudirect["checks"]["rdma_gpudirect"] = "failed"
+        complete = normalize(self.root, self.records)
+        published = copy.deepcopy(complete)
+        field = "nno_default_ofed_version"
         version = "doca3.6.0-26.10-070000-1"
-        self.assertEqual(signed.default_ofed_from_deploy_log(deploy_log(version) + deploy_log("doca3.7.0-tag")), "")
-        baseline = collect.merge_builds({}, [normalize(self.root, self.records)])
-        with patch.object(collect.gcs_utils, "fetch_gcs_file_content", return_value=deploy_log(version)) as fetch:
-            collect.backfill_nno_default_ofed(baseline, {})
-        fetch.assert_called_once_with(self.root + "/artifacts/nno-signed/nno-install-signed-driver/build-log.txt")
+        published["pairs"][0][field] = version
+        baseline = collect.merge_builds({}, [published])
 
-        refreshed = collect.merge_builds(baseline, [normalize(self.root, self.records)])
-        with patch.object(collect.gcs_utils, "fetch_gcs_file_content") as fetch:
-            collect.backfill_nno_default_ofed(refreshed, baseline)
-        fetch.assert_not_called()
+        deploy = self.result("deploy")
+        missing = {path: result for path, result in self.records.items() if result is not deploy}
+        incomplete = normalize(self.root, missing)
+        refreshed = collect.merge_builds(baseline, [incomplete])
         pair = refreshed["builds"][0]["pairs"][0]
-        self.assertEqual(pair["nno_default_ofed_version"], version)
-        self.assertEqual(pair["driver_requested"]["doca_version"], "")
+        self.assertEqual(pair[field], version)
+        self.assertEqual(pair["status"], "failed")
+        self.assertEqual(pair["checks"], incomplete["pairs"][0]["checks"])
+
+        recovered = collect.merge_builds(refreshed, [complete])
+        self.assertEqual(recovered["builds"][0]["pairs"], published["pairs"])
 
     def test_automatic_selection_preserves_digest_types(self):
         root, records = artifacts(signed.AUTOMATIC_JOB)
