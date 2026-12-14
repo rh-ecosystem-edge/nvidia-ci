@@ -174,8 +174,9 @@ func SanityCheckMetricSelectors() []string {
 //  2. custom dcgm-sanity-check ConfigMap + second gpu-burn + Thanos polling
 //
 // startBurn/stopBurn manage distinct gpu-burn instances per phase. The pre-test
-// dcgmExporter.config.name is captured and restored via DeferCleanup (along with
-// sanity ConfigMap deletion). Phases can later be split into separate Its.
+// dcgmExporter.config.name is captured and restored via DeferCleanup. The sanity
+// ConfigMap is deleted only if this test created it; a pre-existing ConfigMap's
+// original data is restored instead. Phases can later be split into separate Its.
 func RunDefaultThenCustomMetricsPhases(
 	workloadStatus func() (WorkloadStatus, error),
 	burnTimeSec int,
@@ -204,9 +205,11 @@ func RunDefaultThenCustomMetricsPhases(
 	ginkgo.By("Phase 1: default DCGM exporter metrics with gpu-burn")
 	// Capture the pre-test exporter metrics ConfigMap name and restore it after
 	// both phases (success or failure) instead of always clearing to default.
-	originalMetricsConfigName := currentDCGMExporterMetricsConfigName()
+	sanityCleanup := &sanityCheckMetricsCleanup{
+		restoreConfigName: currentDCGMExporterMetricsConfigName(),
+	}
 	ginkgo.DeferCleanup(func() {
-		CleanupSanityCheckMetricsConfig(originalMetricsConfigName)
+		CleanupSanityCheckMetricsConfig(sanityCleanup)
 	})
 	EnsureDefaultDCGMExporterMetricsConfig()
 	startBurn()
@@ -215,7 +218,7 @@ func RunDefaultThenCustomMetricsPhases(
 	stopBurn()
 
 	ginkgo.By("Phase 2: custom dcgm-sanity-check ConfigMap with gpu-burn")
-	ApplySanityCheckMetricsConfig()
+	ApplySanityCheckMetricsConfig(sanityCleanup)
 	// Prefer waiting for exact custom series over a fixed sleep: regex selectors
 	// would otherwise also match leftover default-suffixed series from phase 1.
 	waitForMetricsPresent(thanosClient, thanosURL, bearerToken, pollInterval,
@@ -454,12 +457,27 @@ func EnsureDefaultDCGMExporterMetricsConfig() {
 	waitForDCGMExporterReady()
 }
 
-// ApplySanityCheckMetricsConfig creates dcgm-sanity-check, points ClusterPolicy at it,
-// and waits for the exporter DaemonSet to roll out.
-func ApplySanityCheckMetricsConfig() {
+// sanityCheckMetricsCleanup tracks ClusterPolicy restore and whether this test
+// created or only modified the dcgm-sanity-check ConfigMap.
+type sanityCheckMetricsCleanup struct {
+	restoreConfigName string
+	configMapTouched  bool
+	configMapCreated  bool
+	originalCMData    map[string]string
+}
+
+// ApplySanityCheckMetricsConfig creates or updates dcgm-sanity-check, points
+// ClusterPolicy at it, and waits for the exporter DaemonSet to roll out.
+// cleanup records ConfigMap ownership for later restore/delete.
+func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	ginkgo.By(fmt.Sprintf("Creating ConfigMap %s/%s",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName))
-	ensureSanityCheckMetricsConfigMap()
+	created, originalData := ensureSanityCheckMetricsConfigMap()
+	if cleanup != nil {
+		cleanup.configMapTouched = true
+		cleanup.configMapCreated = created
+		cleanup.originalCMData = originalData
+	}
 
 	ginkgo.By(fmt.Sprintf("Patching ClusterPolicy dcgmExporter.config.name=%s",
 		dcgmSanityCheckConfigMapName))
@@ -470,25 +488,43 @@ func ApplySanityCheckMetricsConfig() {
 }
 
 // CleanupSanityCheckMetricsConfig restores ClusterPolicy dcgmExporter.config.name
-// to restoreConfigName and deletes the sanity-check ConfigMap. Safe to call when
-// nothing was applied (ConfigMap NotFound is ignored).
-func CleanupSanityCheckMetricsConfig(restoreConfigName string) {
+// and undoes ConfigMap changes from this test: delete only if created here;
+// otherwise restore pre-existing data. If phase 2 never ran, the ConfigMap is
+// left untouched (including when restoreConfigName is dcgm-sanity-check).
+func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
+	if cleanup == nil {
+		return
+	}
+
 	ginkgo.By(fmt.Sprintf(
 		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
-		restoreConfigName))
-	setDCGMExporterMetricsConfigName(restoreConfigName)
-	// Wait until the DaemonSet template drops the sanity ConfigMap reference (or
-	// picks up restoreConfigName) and that revision is ready before deleting the CM.
-	waitForDCGMExporterDaemonSetMetricsConfig(restoreConfigName)
+		cleanup.restoreConfigName))
+	setDCGMExporterMetricsConfigName(cleanup.restoreConfigName)
+	// Wait until the DaemonSet template reflects restoreConfigName before
+	// deleting or rewriting the sanity ConfigMap.
+	waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
 	waitForDCGMExporterDaemonSetReady()
 
-	err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
-		Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-			"failed to delete ConfigMap %s/%s: %v",
-			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+	if cleanup.configMapTouched {
+		switch {
+		case cleanup.configMapCreated && cleanup.restoreConfigName == dcgmSanityCheckConfigMapName:
+			// Original ClusterPolicy pointed at this name; keep the ConfigMap.
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"Leaving ConfigMap %s/%s in place; ClusterPolicy restores to that name",
+				nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
+		case cleanup.configMapCreated:
+			err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+				Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+					"failed to delete ConfigMap %s/%s: %v",
+					nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+			}
+		default:
+			restoreSanityCheckMetricsConfigMapData(cleanup.originalCMData)
+		}
 	}
+
 	waitForDCGMExporterReady()
 }
 
@@ -506,7 +542,10 @@ func currentDCGMExporterMetricsConfigName() string {
 	return cp.Definition.Spec.DCGMExporter.MetricsConfig.Name
 }
 
-func ensureSanityCheckMetricsConfigMap() {
+// ensureSanityCheckMetricsConfigMap creates or updates the sanity ConfigMap.
+// created is true when this call created it; otherwise originalData is a copy of
+// the pre-existing ConfigMap.Data for later restore.
+func ensureSanityCheckMetricsConfigMap() (created bool, originalData map[string]string) {
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(getErr) {
@@ -523,12 +562,13 @@ func ensureSanityCheckMetricsConfigMap() {
 		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 			"failed to create ConfigMap %s/%s: %v",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
-		return
+		return true, nil
 	}
 	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
 		"failed to get ConfigMap %s/%s: %v",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
 
+	originalData = copyStringMap(existing.Data)
 	if existing.Data == nil {
 		existing.Data = map[string]string{}
 	}
@@ -537,6 +577,41 @@ func ensureSanityCheckMetricsConfigMap() {
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to update ConfigMap %s/%s: %v",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+	return false, originalData
+}
+
+func restoreSanityCheckMetricsConfigMapData(originalData map[string]string) {
+	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
+	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
+	if apierrors.IsNotFound(getErr) {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"ConfigMap %s/%s missing during restore; skipping data restore",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
+		return
+	}
+	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
+		"failed to get ConfigMap %s/%s for restore: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
+
+	existing.Data = copyStringMap(originalData)
+	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to restore ConfigMap %s/%s data: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"Restored pre-existing ConfigMap %s/%s data",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func setDCGMExporterMetricsConfigName(name string) {
