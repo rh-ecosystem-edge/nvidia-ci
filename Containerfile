@@ -1,16 +1,9 @@
 # Use /opt/app-root for OpenShift compatibility
-ARG OC_VERSION=4.22
-ARG OPERATOR_SDK_VERSION=v1.42.3
-ARG GO_TOOLSET_VERSION=1.26.10
-ARG REGCTL_VERSION=v0.12.0
+# Only GO_VERSION needs to be passed as a build arg;
+# all other tool versions are centralized in versions.env.
+ARG GO_VERSION=1.26.10
 
-FROM quay.io/openshift/origin-cli:${OC_VERSION} as oc-cli
-
-FROM quay.io/operator-framework/operator-sdk:${OPERATOR_SDK_VERSION} as operator-sdk
-
-FROM ghcr.io/regclient/regctl:${REGCTL_VERSION} as regctl
-
-FROM registry.access.redhat.com/ubi9/go-toolset:${GO_TOOLSET_VERSION} as ginkgo-builder
+FROM registry.access.redhat.com/ubi9/go-toolset:${GO_VERSION} as ginkgo-builder
 
 USER 1001
 
@@ -27,11 +20,12 @@ WORKDIR ${APP_ROOT}
 COPY --chown=1001:0 vendor/ ./vendor/
 COPY --chown=1001:0 go.mod go.sum ./
 COPY --chown=1001:0 Makefile ./
+COPY --chown=1001:0 versions.env ./
 COPY --chown=1001:0 scripts/install-ginkgo.sh ./scripts/install-ginkgo.sh
 
 RUN make install-ginkgo
 
-FROM registry.access.redhat.com/ubi9/go-toolset:${GO_TOOLSET_VERSION}
+FROM registry.access.redhat.com/ubi9/go-toolset:${GO_VERSION}
 
 LABEL org.opencontainers.image.authors="Red Hat Ecosystem Engineering"
 
@@ -42,10 +36,12 @@ ARG ARTIFACT_DIR=${WORKDIR}/test-results
 
 USER root
 
-# Copying binaries
-COPY --from=oc-cli /usr/bin/oc /usr/bin/oc
-COPY --from=operator-sdk /usr/local/bin/operator-sdk /usr/local/bin/operator-sdk
-COPY --from=regctl /regctl /usr/local/bin/regctl
+# Copy Makefile and versions.env early so install targets can use them
+COPY --chown=1001:0 Makefile ./
+COPY --chown=1001:0 versions.env ./
+
+# Install tool binaries via Makefile targets
+RUN make install-oc install-operator-sdk install-regctl
 
 # Install dependencies combined into single layer to reduce image size
 RUN dnf install -y jq gettext skopeo && \
@@ -77,6 +73,7 @@ COPY --from=ginkgo-builder --chmod=755 --chown=1001:0 "${GOPATH}/bin/ginkgo" "${
 COPY --chown=1001:0 vendor/ ./vendor/
 COPY --chown=1001:0 go.mod go.sum ./
 COPY --chown=1001:0 Makefile ./
+COPY --chown=1001:0 versions.env ./
 COPY --chown=1001:0 internal/ ./internal/
 COPY --chown=1001:0 scripts/ ./scripts/
 COPY --chown=1001:0 pkg/ ./pkg/
