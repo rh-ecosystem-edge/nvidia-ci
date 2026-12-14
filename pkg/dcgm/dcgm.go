@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	apiwait "k8s.io/apimachinery/pkg/util/wait"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -522,10 +523,33 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 			}
 		default:
 			restoreSanityCheckMetricsConfigMapData(cleanup.originalCMData)
+			// GPU Operator mounts metrics ConfigMaps with subPath, so a data-only
+			// restore is not visible to running exporter pods. When ClusterPolicy
+			// still points at dcgm-sanity-check, restart exporters to remount the
+			// restored counters.
+			if cleanup.restoreConfigName == dcgmSanityCheckConfigMapName {
+				restartDCGMExporterDaemonSet()
+				waitForDCGMExporterDaemonSetReady()
+			}
 		}
 	}
 
 	waitForDCGMExporterReady()
+}
+
+// restartDCGMExporterDaemonSet triggers a rollout restart so pods remount ConfigMap data.
+func restartDCGMExporterDaemonSet() {
+	ginkgo.By(fmt.Sprintf("Restarting DaemonSet %s/%s to remount restored metrics ConfigMap",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet))
+
+	patch := fmt.Appendf(nil,
+		`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"%s"}}}}}`,
+		time.Now().Format(time.RFC3339))
+	_, err := inittools.APIClient.DaemonSets(nvidiagpu.NvidiaGPUNamespace).Patch(
+		context.TODO(), dcgmExporterDaemonSet, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to rollout-restart DaemonSet %s/%s: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, err)
 }
 
 // currentDCGMExporterMetricsConfigName returns ClusterPolicy dcgmExporter.config.name,
