@@ -6,13 +6,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -91,42 +88,6 @@ func NodeWithLabel(apiClient *clients.Settings, nodeLabel string, nodeSelector m
 	err = fmt.Errorf("could not find one node with label '%s' set to true", nodeLabel)
 
 	return false, err
-}
-
-// NFDDeploymentsReady verifies if NFD Operator and Operand deployments are ready in the openshift-nfd namespace.
-func NFDDeploymentsReady(apiClient *clients.Settings) (bool, error) {
-	// here check if the 2 NFD deployments in openshift-nfd namespace are ready, first nfd operator
-	nfdOperatorDeployment, err1 := deployment.Pull(apiClient, global.NFDOperatorDeploymentName, global.NFDOperatorNamespace)
-
-	if err1 != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD operator deployment:  %v ", err1)
-
-		return false, err1
-	}
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Pulled NFD operator deployment is:  %v ",
-		nfdOperatorDeployment.Definition.Name)
-
-	// Check nfd-master deployment.
-	nfdMasterDeployment, err2 := deployment.Pull(apiClient, global.NFDOperandDeploymentName, global.NFDOperatorNamespace)
-
-	if err2 != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD master deployment:  %v ", err2)
-
-		return false, err2
-	}
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Pulled NFD operand master deployment:  %v ",
-		nfdMasterDeployment.Definition.Name)
-
-	if nfdOperatorDeployment.IsReady(180*time.Second) && nfdMasterDeployment.IsReady(180*time.Second) {
-		glog.V(gpuparams.GpuLogLevel).Infof("NFD operator '%s' and operand '%s' deployments are ready",
-			nfdOperatorDeployment.Definition.Name, nfdMasterDeployment.Definition.Name)
-
-		return true, nil
-	}
-
-	return false, fmt.Errorf("failed to check if NFD deployments were ready")
 }
 
 // KubernetesVersionAtLeast returns true if the cluster's Kubernetes server version is

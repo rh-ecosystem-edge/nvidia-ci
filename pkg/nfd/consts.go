@@ -13,7 +13,11 @@ func GetAllowedOSLabels() []string {
 const (
 	CustomNFDCatalogSourceDisplayName                   = "Redhat Operators Custom"
 	OSLabel                                             = "feature.node.kubernetes.io/system-os_release.ID"
+	OperatorNamespace                                   = "openshift-nfd"
+	OperatorDumpLabel                                   = "nfd-operator"
 	CatalogSourceDefault                                = "redhat-operators"
+	OperatorDeploymentName                              = "nfd-controller-manager"
+	CRDeploymentName                                    = "nfd-master"
 	OperatorGroupName                                   = "nfd-og"
 	SubscriptionName                                    = "nfd-subscription"
 	Package                                             = "nfd"

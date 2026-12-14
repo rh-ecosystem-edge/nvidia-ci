@@ -4,7 +4,7 @@ import (
 	nvidianetworkv1alpha1 "github.com/Mellanox/network-operator/api/v1alpha1"
 	"github.com/openshift-kni/k8sreporter"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 )
 
@@ -14,8 +14,8 @@ var (
 
 	// NetworkReporterNamespacesToDump tells to the reporter from where to collect logs.
 	NetworkReporterNamespacesToDump = map[string]string{
-		global.NFDOperatorNamespace: global.NFDOperatorDumpLabel,
-		nvidianetwork.Namespace:     "network-operator",
+		nfd.OperatorNamespace:   nfd.OperatorDumpLabel,
+		nvidianetwork.Namespace: "network-operator",
 	}
 
 	// NetworkReporterCRDsToDump tells to the reporter what CRs to dump.

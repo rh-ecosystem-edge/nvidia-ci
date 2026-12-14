@@ -6,6 +6,7 @@ import (
 	"github.com/openshift-kni/k8sreporter"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 )
 
 var (
@@ -14,7 +15,7 @@ var (
 
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		global.NFDOperatorNamespace: global.NFDOperatorDumpLabel,
+		nfd.OperatorNamespace:       nfd.OperatorDumpLabel,
 		global.GPUOperatorNamespace: global.GPUOperatorDumpLabel,
 		gpuparams.GPUTestNamespace:  "test-gpu-burn",
 	}

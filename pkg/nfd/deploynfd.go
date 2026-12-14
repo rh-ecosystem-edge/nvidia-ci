@@ -27,9 +27,9 @@ import (
 func CreateNFDNamespace(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Infof("Check if NFD Operator namespace exists, otherwise created it")
 
-	nfdNsBuilder := namespace.NewBuilder(apiClient, global.NFDOperatorNamespace)
+	nfdNsBuilder := namespace.NewBuilder(apiClient, OperatorNamespace)
 
-	glog.V(gpuparams.GpuLogLevel).Infof("Creating the namespace:  %v", global.NFDOperatorNamespace)
+	glog.V(gpuparams.GpuLogLevel).Infof("Creating the namespace:  %v", OperatorNamespace)
 
 	createdNfdNsBuilder, err := nfdNsBuilder.Create()
 
@@ -68,7 +68,7 @@ func CreateNFDNamespace(apiClient *clients.Settings) error {
 func CreateNFDOperatorGroup(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Infof("Create the NFD operatorgroup")
 
-	nfdOgBuilder := olm.NewOperatorGroupBuilder(apiClient, OperatorGroupName, global.NFDOperatorNamespace)
+	nfdOgBuilder := olm.NewOperatorGroupBuilder(apiClient, OperatorGroupName, OperatorNamespace)
 
 	if nfdOgBuilder.Exists() {
 		glog.V(gpuparams.GpuLogLevel).Infof("The nfdOgBuilder that exists has name:  %v",
@@ -94,7 +94,7 @@ func CreateNFDOperatorGroup(apiClient *clients.Settings) error {
 func CreateNFDSubscription(apiClient *clients.Settings, nfdCatalogSource string) error {
 	glog.V(gpuparams.GpuLogLevel).Info("Create Subscription in NFD Operator Namespace")
 
-	nfdSubBuilder := olm.NewSubscriptionBuilder(apiClient, SubscriptionName, global.NFDOperatorNamespace,
+	nfdSubBuilder := olm.NewSubscriptionBuilder(apiClient, SubscriptionName, OperatorNamespace,
 		nfdCatalogSource, global.CatalogSourceNamespace, Package)
 
 	nfdSubBuilder.WithChannel(Channel)
@@ -129,7 +129,7 @@ func CreateNFDSubscription(apiClient *clients.Settings, nfdCatalogSource string)
 func CheckNFDOperatorDeployed(apiClient *clients.Settings, waitTime time.Duration) (bool, error) {
 	glog.V(gpuparams.GpuLogLevel).Infof("Check if the NFD operator deployment is ready")
 
-	nfdOperatorDeployment, err := deployment.Pull(apiClient, global.NFDOperatorDeploymentName, global.NFDOperatorNamespace)
+	nfdOperatorDeployment, err := deployment.Pull(apiClient, OperatorDeploymentName, OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD operator "+
@@ -152,7 +152,7 @@ func CheckNFDOperatorDeployed(apiClient *clients.Settings, waitTime time.Duratio
 	glog.V(gpuparams.GpuLogLevel).Infof("Get currentCSV from NFD subscription")
 
 	nfdCurrentCSVFromSub, err := get.CurrentCSVFromSubscription(apiClient, SubscriptionName,
-		global.NFDOperatorNamespace)
+		OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("error pulling NFD currentCSV from cluster:  %v", err)
@@ -175,7 +175,7 @@ func CheckNFDOperatorDeployed(apiClient *clients.Settings, waitTime time.Duratio
 	glog.V(gpuparams.GpuLogLevel).Infof("Waiting for NFD ClusterServiceVersion to be Succeeded phase")
 
 	err = nvidiagpuwait.CSVSucceeded(
-		apiClient, nfdCurrentCSVFromSub, global.NFDOperatorNamespace, 60*time.Second, 5*time.Minute)
+		apiClient, nfdCurrentCSVFromSub, OperatorNamespace, 60*time.Second, 5*time.Minute)
 
 	glog.V(gpuparams.GpuLogLevel).Infof("error waiting for NFD ClusterServiceVersion to be "+
 		"in Succeeded phase:  %v ", err)
@@ -189,7 +189,7 @@ func CheckNFDOperatorDeployed(apiClient *clients.Settings, waitTime time.Duratio
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Pull existing CSV in NFD Operator Namespace")
 
-	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, global.NFDOperatorNamespace)
+	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("error pulling CSV %v from cluster:  %v",
@@ -221,7 +221,7 @@ func DeployCRInstance(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Infof("Get currentCSV from NFD subscription")
 
 	nfdCurrentCSVFromSub, err := get.CurrentCSVFromSubscription(apiClient, SubscriptionName,
-		global.NFDOperatorNamespace)
+		OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error from getting CurrentCSVFromSubscription:  %v ", err)
@@ -231,7 +231,7 @@ func DeployCRInstance(apiClient *clients.Settings) error {
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Pull existing CSV in NFD Operator Namespace")
 
-	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, global.NFDOperatorNamespace)
+	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error from PullClusterServiceVersion:  %v ", err)
@@ -262,9 +262,9 @@ func DeployCRInstance(apiClient *clients.Settings) error {
 		return err
 	}
 
-	glog.V(gpuparams.GpuLogLevel).Infof("Waiting for NFD CR deployment '%s' to be created", global.NFDOperandDeploymentName)
+	glog.V(gpuparams.GpuLogLevel).Infof("Waiting for NFD CR deployment '%s' to be created", CRDeploymentName)
 
-	nfdCRDeploymentCreated := nvidiagpuwait.DeploymentCreated(apiClient, global.NFDOperandDeploymentName, global.NFDOperatorNamespace,
+	nfdCRDeploymentCreated := nvidiagpuwait.DeploymentCreated(apiClient, CRDeploymentName, OperatorNamespace,
 		30*time.Second, 4*time.Minute)
 
 	if !nfdCRDeploymentCreated {
@@ -275,7 +275,7 @@ func DeployCRInstance(apiClient *clients.Settings) error {
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Check if the NFD CR deployment is ready")
 
-	nfdCRDeployment, err := deployment.Pull(apiClient, global.NFDOperandDeploymentName, global.NFDOperatorNamespace)
+	nfdCRDeployment, err := deployment.Pull(apiClient, CRDeploymentName, OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error pulling NFD CR deployment  %v ", err)
@@ -330,7 +330,7 @@ func NFDCRDeleteAndWait(apiClient *clients.Settings) error {
 	// return wait.PollImmediate(DeletionPollInterval, timeout, func() (bool, error) {
 	return wait.PollUntilContextTimeout(
 		context.TODO(), DeletionPollInterval, DeletionTimeoutDuration, false, func(ctx context.Context) (bool, error) {
-			nfdCR, err := Pull(apiClient, CRName, global.NFDOperatorNamespace)
+			nfdCR, err := Pull(apiClient, CRName, OperatorNamespace)
 
 			if err != nil {
 				glog.V(gpuparams.GpuLogLevel).Infof("NodeFeatureDiscovery pull from cluster error: %s\n", err)
@@ -345,7 +345,7 @@ func NFDCRDeleteAndWait(apiClient *clients.Settings) error {
 
 			if !nfdCR.Exists() {
 				glog.V(gpuparams.GpuLogLevel).Infof("NodeFeatureDiscovery instance '%s' in namespace '%s' does "+
-					"not exist", CRName, global.NFDOperatorNamespace)
+					"not exist", CRName, OperatorNamespace)
 
 				// this exists out of the wait.PollImmediate()
 				return true, nil
@@ -360,13 +360,13 @@ func NFDCRDeleteAndWait(apiClient *clients.Settings) error {
 
 // DeleteNFDNamespace creates and labels NFD namespace.
 func DeleteNFDNamespace(apiClient *clients.Settings) error {
-	glog.V(gpuparams.GpuLogLevel).Infof("Deleting NFD namespace '%s'", global.NFDOperatorNamespace)
+	glog.V(gpuparams.GpuLogLevel).Infof("Deleting NFD namespace '%s'", OperatorNamespace)
 
-	pulledNFDNsBuilder, err := namespace.Pull(apiClient, global.NFDOperatorNamespace)
+	pulledNFDNsBuilder, err := namespace.Pull(apiClient, OperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("error pulling NFD namespace '%s' :  %v ",
-			global.NFDOperatorNamespace, err)
+			OperatorNamespace, err)
 
 		return err
 	}
@@ -379,9 +379,9 @@ func DeleteNFDNamespace(apiClient *clients.Settings) error {
 // DeleteNFDOperatorGroup creates NFD OperatorGroup in NFD namespace.
 func DeleteNFDOperatorGroup(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Infof("Deleting NFD OperatorGroup '%s' in namespace '%s'",
-		OperatorGroupName, global.NFDOperatorNamespace)
+		OperatorGroupName, OperatorNamespace)
 
-	pulledNFDOg, err := olm.PullOperatorGroup(apiClient, OperatorGroupName, global.NFDOperatorNamespace)
+	pulledNFDOg, err := olm.PullOperatorGroup(apiClient, OperatorGroupName, OperatorNamespace)
 
 	if !pulledNFDOg.Exists() {
 		glog.V(gpuparams.GpuLogLevel).Infof("The NFD OperatorGroup %s does not exist", OperatorGroupName)
@@ -397,9 +397,9 @@ func DeleteNFDOperatorGroup(apiClient *clients.Settings) error {
 // DeleteNFDSubscription Deletes NFD Subscription in NFD namespace.
 func DeleteNFDSubscription(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Info("Deleting NFD Subscription '%s' in namespace '%s'",
-		SubscriptionName, global.NFDOperatorNamespace)
+		SubscriptionName, OperatorNamespace)
 
-	pulledNFDSub, err := olm.PullSubscription(apiClient, SubscriptionName, global.NFDOperatorNamespace)
+	pulledNFDSub, err := olm.PullSubscription(apiClient, SubscriptionName, OperatorNamespace)
 
 	if !pulledNFDSub.Exists() {
 		glog.V(gpuparams.GpuLogLevel).Infof("The NFD Subscription %s does not exist", OperatorGroupName)
@@ -417,7 +417,7 @@ func DeleteNFDCSV(apiClient *clients.Settings) error {
 	glog.V(gpuparams.GpuLogLevel).Infof("Deleting currently installed NFD CSV")
 
 	nfdCurrentCSVFromSub, err := get.CurrentCSVFromSubscription(apiClient, SubscriptionName,
-		global.NFDOperatorNamespace)
+		OperatorNamespace)
 
 	if err != nil {
 		return fmt.Errorf("error trying to get current NFD CSV from subscription '%w'", err)
@@ -427,7 +427,7 @@ func DeleteNFDCSV(apiClient *clients.Settings) error {
 		return fmt.Errorf("current NFD CSV name is empty string '%s'", nfdCurrentCSVFromSub)
 	}
 
-	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, global.NFDOperatorNamespace)
+	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, OperatorNamespace)
 
 	if err != nil {
 		return fmt.Errorf("error pulling CSV %v from cluster:  %w", nfdCurrentCSVFromSub, err)
@@ -441,9 +441,9 @@ func DeleteNFDCSV(apiClient *clients.Settings) error {
 // DeleteAnyNFDCSV Deletes all CSVs that belong to a the NFD subscription (by name) in the NFD subscription namespace.
 // Equivalent to `oc delete csv -n <namespace> -l operators.coreos.com/<name>.<namespace>`
 func DeleteAnyNFDCSV(apiClient *clients.Settings) error {
-	csvList, err := apiClient.ClusterServiceVersions(global.NFDOperatorNamespace).List(context.TODO(),
+	csvList, err := apiClient.ClusterServiceVersions(OperatorNamespace).List(context.TODO(),
 		metav1.ListOptions{
-			LabelSelector: fmt.Sprintf("operators.coreos.com/%s.%s", Package, global.NFDOperatorNamespace),
+			LabelSelector: fmt.Sprintf("operators.coreos.com/%s.%s", Package, OperatorNamespace),
 		})
 
 	if err != nil {
@@ -452,8 +452,8 @@ func DeleteAnyNFDCSV(apiClient *clients.Settings) error {
 
 	for _, csv := range csvList.Items {
 		glog.V(gpuparams.GpuLogLevel).Infof("Attempt deleting NFD CSV %s in namespace %s", csv.Name,
-			global.NFDOperatorNamespace)
-		if err := apiClient.ClusterServiceVersions(global.NFDOperatorNamespace).Delete(context.TODO(), csv.Name,
+			OperatorNamespace)
+		if err := apiClient.ClusterServiceVersions(OperatorNamespace).Delete(context.TODO(), csv.Name,
 			metav1.DeleteOptions{}); err != nil {
 			return err
 		}
@@ -471,7 +471,7 @@ func CreateNFDDeployment(apiClient *clients.Settings, catalogSource string, logL
 	time.Sleep(2 * time.Minute)
 
 	glog.V(glog.Level(logLevel)).Infof("Waiting up to %v for NFD Operator deployment to be fully created", NFDOperatorTimeout)
-	nfdDeploymentCreated := nvidiagpuwait.DeploymentCreated(apiClient, global.NFDOperatorDeploymentName, global.NFDOperatorNamespace, NFDOperatorCheckInterval, NFDOperatorTimeout)
+	nfdDeploymentCreated := nvidiagpuwait.DeploymentCreated(apiClient, OperatorDeploymentName, OperatorNamespace, NFDOperatorCheckInterval, NFDOperatorTimeout)
 	Expect(nfdDeploymentCreated).ToNot(BeFalse(), "timed out waiting for NFD operator deployment")
 
 	glog.V(glog.Level(logLevel)).Info("Checking if NFD Operator deployment is active")

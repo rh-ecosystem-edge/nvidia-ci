@@ -7,22 +7,58 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
 	. "github.com/onsi/gomega"    //nolint:staticcheck
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig" //nolint:staticcheck
 	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
 )
 
+// NFDDeploymentsReady verifies if NFD Operator and Operand deployments are ready in the openshift-nfd namespace.
+func NFDDeploymentsReady(apiClient *clients.Settings) (bool, error) {
+	// here check if the 2 NFD deployments in openshift-nfd namespace are ready, first nfd operator
+	nfdOperatorDeployment, err1 := deployment.Pull(apiClient, OperatorDeploymentName, OperatorNamespace)
+
+	if err1 != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD operator deployment:  %v ", err1)
+
+		return false, err1
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof("Pulled NFD operator deployment is:  %v ",
+		nfdOperatorDeployment.Definition.Name)
+
+	// Check nfd-master deployment.
+	nfdMasterDeployment, err2 := deployment.Pull(apiClient, CRDeploymentName, OperatorNamespace)
+
+	if err2 != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD master deployment:  %v ", err2)
+
+		return false, err2
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof("Pulled NFD operand master deployment:  %v ",
+		nfdMasterDeployment.Definition.Name)
+
+	if nfdOperatorDeployment.IsReady(180*time.Second) && nfdMasterDeployment.IsReady(180*time.Second) {
+		glog.V(gpuparams.GpuLogLevel).Infof("NFD operator '%s' and operand '%s' deployments are ready",
+			nfdOperatorDeployment.Definition.Name, nfdMasterDeployment.Definition.Name)
+
+		return true, nil
+	}
+
+	return false, fmt.Errorf("failed to check if NFD deployments were ready")
+}
+
 // EnsureNFDIsInstalled ensures that the Node Feature Discovery (NFD) operator
 // is installed on the cluster. If not, it attempts to deploy the operator and,
 // if necessary, creates a custom CatalogSource to make NFD available.
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string, level glog.Level) {
 	By("Check if NFD is installed")
-	nfdInstalled, err := check.NFDDeploymentsReady(apiClient)
+	nfdInstalled, err := NFDDeploymentsReady(apiClient)
 
 	if nfdInstalled && err == nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("The check for ready NFD deployments is: %v", nfdInstalled)

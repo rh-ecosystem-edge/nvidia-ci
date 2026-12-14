@@ -8,13 +8,9 @@ const (
 	OpenShiftVersionFile     = "ocp.version"
 	DriverBranchVersionsFile = "driver.branches"
 
-	GPUOperatorNamespace      = "nvidia-gpu-operator"
-	NFDOperatorNamespace      = "openshift-nfd"
-	NFDOperatorDeploymentName = "nfd-controller-manager"
-	NFDOperandDeploymentName  = "nfd-master"
+	GPUOperatorNamespace = "nvidia-gpu-operator"
 
 	GPUOperatorDumpLabel = "gpu-operator"
-	NFDOperatorDumpLabel = "nfd-operator"
 
 	GPUCapacityKey     = "nvidia.com/gpu"
 	GPUPresentLabel    = "nvidia.com/gpu.present"

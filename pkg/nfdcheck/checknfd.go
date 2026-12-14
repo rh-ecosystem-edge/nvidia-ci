@@ -14,6 +14,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 )
 
 func CheckNfdInstallation(apiClient *clients.Settings, label string, allowedLabelValues []string, workerLabelMap map[string]string, logLevel int) {
@@ -32,7 +33,7 @@ func CheckNfdInstallation(apiClient *clients.Settings, label string, allowedLabe
 	Expect(nfdLabelDetected).NotTo(BeFalse(), "NFD node label check failed to match label %s and label values %v on all nodes", label, allowedLabelValues)
 	glog.V(glog.Level(logLevel)).Infof("The check for NFD label returned: %v", nfdLabelDetected)
 
-	isNfdInstalled, err := check.NFDDeploymentsReady(apiClient)
+	isNfdInstalled, err := nfd.NFDDeploymentsReady(apiClient)
 	Expect(err).ToNot(HaveOccurred(), "error checking if NFD deployments are ready: %v", err)
 	glog.V(glog.Level(logLevel)).Infof("The check for NFD deployments ready returned: %v", isNfdInstalled)
 }
