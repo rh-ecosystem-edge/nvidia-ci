@@ -4,7 +4,7 @@ set -e
 
 . "$(dirname "$0")"/common.sh
 
-GOLANGCI_LINT_VERSION="2.8.0"
+GOLANGCI_LINT_VERSION="2.16.0"
 # This is required because the Openshift CI is running this test as a non-root
 # user but whitin the / directory as the home directory, therefore, the linter
 # won't have the permissions to create the `/.cache` directory.
@@ -51,7 +51,7 @@ function DownloadGolangCiLint() {
 	versionNumber="${1}"
 
 	echo "installing golangci-lint version ${versionNumber}"
-	if curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(go env GOPATH)/bin v${versionNumber}; then
+	if curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v${versionNumber}/install.sh | sh -s -- -b $(go env GOPATH)/bin v${versionNumber}; then
 		return 0
 	fi
 

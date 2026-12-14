@@ -12,9 +12,9 @@ var (
 
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	MigReporterNamespacesToDump = map[string]string{
-		"openshift-nfd":       "nfd-operator",
-		"nvidia-gpu-operator": "gpu-operator",
-		"mig-testing":         "test-gpu-burn",
+		NFDOperatorNamespace: NFDOperatorDumpLabel,
+		GPUOperatorNamespace: GPUOperatorDumpLabel,
+		"mig-testing":        "test-gpu-burn",
 	}
 
 	// ReporterCRDsToDump tells to the reporter what CRs to dump.

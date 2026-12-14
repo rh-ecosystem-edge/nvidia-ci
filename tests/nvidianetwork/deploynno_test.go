@@ -50,7 +50,7 @@ var (
 
 	WorkerNodeSelector = map[string]string{
 		inittools.GeneralConfig.WorkerLabel: "",
-		nvidiaNetworkLabel:                  "true",
+		nvidiaNetworkLabel:                  trueStr,
 	}
 
 	// NvidiaNetworkConfig provides access to general configuration parameters.
@@ -150,6 +150,8 @@ const (
 
 	mellanoxEthernetInterfaceNameDefault   = "ens1f0np0"
 	mellanoxInfinibandInterfaceNameDefault = "ibs1f1"
+
+	trueStr = "true"
 )
 
 var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
@@ -789,7 +791,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 						nsBuilder.Object.Name)
 
 					labeledNsBuilder := createdNsBuilder.WithMultipleLabels(map[string]string{
-						"openshift.io/cluster-monitoring":    "true",
+						"openshift.io/cluster-monitoring":    trueStr,
 						"pod-security.kubernetes.io/enforce": "privileged",
 					})
 
@@ -1038,10 +1040,10 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			var updatedOfedDriverEnvVars []corev1.EnvVar
 
 			newEnvVars := map[string]string{
-				"UNLOAD_STORAGE_MODULES":            "true",
-				"RESTORE_DRIVER_ON_POD_TERMINATION": "true",
-				"CREATE_IFNAMES_UDEV":               "true",
-				"ENTRYPOINT_DEBUG":                  "true",
+				"UNLOAD_STORAGE_MODULES":            trueStr,
+				"RESTORE_DRIVER_ON_POD_TERMINATION": trueStr,
+				"CREATE_IFNAMES_UDEV":               trueStr,
+				"ENTRYPOINT_DEBUG":                  trueStr,
 			}
 
 			if strings.HasPrefix(nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Version, "doca3.4.1-") {
