@@ -26,6 +26,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
@@ -67,7 +68,7 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
 
 	By("Check mig.capability on GPU nodes")
-	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, MIGCapableLabel, "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -241,7 +242,7 @@ func TestMixedMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, b
 	Expect(err).ToNot(HaveOccurred(), "error reading supported MIG config profiles: %v", err)
 
 	By("Check mig.capability on GPU nodes")
-	err = wait.NodeLabelExists(inittools.APIClient, "nvidia.com/mig.capable", "true", labels.Set(workerNodeSelector),
+	err = wait.NodeLabelExists(inittools.APIClient, MIGCapableLabel, "true", labels.Set(workerNodeSelector),
 		nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 	Expect(err).ToNot(HaveOccurred(), "Error checking MIG capability on nodes: %v", err)
 
@@ -730,7 +731,7 @@ func cleanupClusterPolicy() {
 func cleanupCSV() {
 	By("Deleting CSV")
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete CSV"))
-	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
+	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, global.GPUOperatorNamespace)
 	if err == nil && len(csvList) > 0 {
 		for _, csv := range csvList {
 			if strings.Contains(csv.Definition.Name, "gpu-operator") {
@@ -746,7 +747,7 @@ func cleanupCSV() {
 func cleanupSubscription() {
 	By("Deleting Subscription")
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete Subscription"))
-	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace)
+	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, global.GPUOperatorNamespace)
 	if err == nil && subBuilder.Exists() {
 		err := subBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting Subscription: %v", err)
@@ -758,7 +759,7 @@ func cleanupSubscription() {
 func cleanupOperatorGroup() {
 	By("Deleting OperatorGroup")
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete OperatorGroup"))
-	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.SubscriptionNamespace)
+	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, global.GPUOperatorNamespace)
 	if err == nil && ogBuilder.Exists() {
 		err := ogBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting OperatorGroup: %v", err)
@@ -770,11 +771,11 @@ func cleanupOperatorGroup() {
 func cleanupGPUOperatorNamespace() {
 	By("Deleting GPU Operator Namespace")
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete GPU Operator Namespace"))
-	nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
+	nsBuilder := namespace.NewBuilder(inittools.APIClient, global.GPUOperatorNamespace)
 	if nsBuilder.Exists() {
 		err := nsBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting namespace: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", nvidiagpu.SubscriptionNamespace)
+		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", global.GPUOperatorNamespace)
 	}
 }
 
@@ -1163,16 +1164,16 @@ func applyDevicePluginConfigNodeLabels(apiClient *clients.Settings, cmData map[s
 		if nb.Definition.Labels == nil {
 			continue
 		}
-		gpuProduct := nb.Definition.Labels[nvidiagpu.GPUProductLabelKey]
+		gpuProduct := nb.Definition.Labels[global.GPUProductLabelKey]
 		if gpuProduct == "" {
 			glog.V(gpuparams.GpuLogLevel).Infof("Node %s has no %s label; skipping %s",
-				nb.Definition.Name, nvidiagpu.GPUProductLabelKey, devicePluginConfigLabel)
+				nb.Definition.Name, global.GPUProductLabelKey, devicePluginConfigLabel)
 			continue
 		}
 		configKey := baseGPUProductName(gpuProduct)
 		if _, ok := cmData[configKey]; !ok {
 			glog.V(gpuparams.GpuLogLevel).Infof("Node %s %s=%q (base %q) has no device-plugin ConfigMap entry; skipping %s",
-				nb.Definition.Name, nvidiagpu.GPUProductLabelKey, gpuProduct, configKey, devicePluginConfigLabel)
+				nb.Definition.Name, global.GPUProductLabelKey, gpuProduct, configKey, devicePluginConfigLabel)
 			continue
 		}
 		nb = nb.WithLabel(devicePluginConfigLabel, configKey)
@@ -1180,7 +1181,7 @@ func applyDevicePluginConfigNodeLabels(apiClient *clients.Settings, cmData map[s
 			return fmt.Errorf("label node %s with %s=%s: %w", nb.Definition.Name, devicePluginConfigLabel, configKey, err)
 		}
 		glog.V(gpuparams.GpuLogLevel).Infof("Labeled node %s: %s=%s (%s=%q)",
-			nb.Definition.Name, devicePluginConfigLabel, configKey, nvidiagpu.GPUProductLabelKey, gpuProduct)
+			nb.Definition.Name, devicePluginConfigLabel, configKey, global.GPUProductLabelKey, gpuProduct)
 	}
 	return nil
 }
@@ -1194,7 +1195,7 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 		return nil, fmt.Errorf("time-slicing replicas must be > 0, got %d", replicas)
 	}
 	if len(workerNodeSelector) == 0 {
-		return nil, fmt.Errorf("workerNodeSelector must not be empty (needed to discover %s when gpuProduct is empty)", nvidiagpu.GPUProductLabelKey)
+		return nil, fmt.Errorf("workerNodeSelector must not be empty (needed to discover %s when gpuProduct is empty)", global.GPUProductLabelKey)
 	}
 
 	cpBuilder, err := nvidiagpu.Pull(apiClient, nvidiagpu.ClusterPolicyName)
@@ -1216,7 +1217,7 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 			return nil, werr
 		}
 		product = baseGPUProductName(discovered)
-		glog.V(gpuparams.GpuLogLevel).Infof("Discovered %s=%q (stable key %q)", nvidiagpu.GPUProductLabelKey, discovered, product)
+		glog.V(gpuparams.GpuLogLevel).Infof("Discovered %s=%q (stable key %q)", global.GPUProductLabelKey, discovered, product)
 	}
 	if product == "" {
 		return nil, fmt.Errorf("empty GPU product name after stripping %q suffix", gpuProductSharedSuffix)
@@ -1251,7 +1252,7 @@ func CreateTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 
 func updateTimeSlicingDevicePluginConfigMap(apiClient *clients.Settings, gpuProduct string, replicas int) (*corev1.ConfigMap, error) {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "updateTimeSlicingDevicePluginConfigMap"))
-	ns := nvidiagpu.NvidiaGPUNamespace
+	ns := global.GPUOperatorNamespace
 	data := timeSlicingDevicePluginConfigData()
 	for k, v := range tsDPCD(gpuProduct, replicas) {
 		data[k] = v
@@ -1318,7 +1319,7 @@ func captureTimeSlicingConfigSnapshot(apiClient *clients.Settings) (*timeSlicing
 		snap.gfdEnabled = &v
 	}
 
-	ns := nvidiagpu.NvidiaGPUNamespace
+	ns := global.GPUOperatorNamespace
 	existing, getErr := apiClient.ConfigMaps(ns).Get(
 		context.TODO(), timeSlicingDevicePluginConfigMapName, metav1.GetOptions{})
 	if getErr == nil {
@@ -1357,7 +1358,7 @@ func removeDevicePluginConfigNodeLabels(apiClient *clients.Settings, nodeSelecto
 
 func restoreTimeSlicingDevicePluginConfigMap(apiClient *clients.Settings, snap *timeSlicingConfigSnapshot) error {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "restoreTimeSlicingDevicePluginConfigMap"))
-	ns := nvidiagpu.NvidiaGPUNamespace
+	ns := global.GPUOperatorNamespace
 	cms := apiClient.ConfigMaps(ns)
 
 	if !snap.configMapExisted {
@@ -1440,7 +1441,7 @@ func removeTimeSlicingConfig(apiClient *clients.Settings, workerNodeSelector map
 
 func restartGPUOperatorDevicePluginDaemonsets(apiClient *clients.Settings) error {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "restartGPUOperatorDevicePluginDaemonsets"))
-	ns := nvidiagpu.NvidiaGPUNamespace
+	ns := global.GPUOperatorNamespace
 	names := []string{"nvidia-device-plugin-daemonset", "gpu-feature-discovery"}
 	patch := fmt.Appendf(nil,
 		`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"%s"}}}}}`,
@@ -2105,7 +2106,7 @@ func findDriverPodOnNode(apiClient *clients.Settings, nodeSelector map[string]st
 
 	nodeName := nodeBuilder[0].Object.Name
 
-	driverPods, err := apiClient.Pods(nvidiagpu.NvidiaGPUNamespace).List(context.TODO(), metav1.ListOptions{
+	driverPods, err := apiClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{
 		LabelSelector: "app.kubernetes.io/component=nvidia-driver",
 		FieldSelector: fmt.Sprintf("spec.nodeName=%s", nodeName),
 	})

@@ -12,10 +12,10 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,7 +27,7 @@ import (
 // rdmaTestPodNamePrefixes are the workloads created by the RDMA test cases.
 var rdmaTestPodNamePrefixes = []string{"rdma-shared-dev-", "rdma-legacy-sriov-"}
 
-var _ = Describe("NNO driver cleanup", Label(tsparams.LabelSuite), func() {
+var _ = Describe("NNO driver cleanup", Label(gpuparams.Label), func() {
 	It("Stop GPU and OFED drivers before switching images", Label("cleanup-nno-drivers"), func(ctx SpecContext) {
 		if !nvidiaNetworkConfig.CleanupDriversOnly {
 			Skip("driver cleanup requires NVIDIANETWORK_CLEANUP_DRIVERS_ONLY=true")
@@ -40,7 +40,7 @@ var _ = Describe("NNO driver cleanup", Label(tsparams.LabelSuite), func() {
 		policies := gpuPoliciesForDriverCleanup(ctx)
 		writeDriverCleanupSnapshot("gpu-policy-before-signed.yaml", policies)
 		policy := &nvidianetworkv1alpha1.NicClusterPolicy{}
-		err := inittools.APIClient.Get(ctx, goclient.ObjectKey{Name: nnoNicClusterPolicyName}, policy)
+		err := inittools.APIClient.Get(ctx, goclient.ObjectKey{Name: nvidianetwork.NicClusterPolicyName}, policy)
 		if !k8serrors.IsNotFound(err) {
 			Expect(err).NotTo(HaveOccurred(), "cannot inspect existing NicClusterPolicy")
 			writeDriverCleanupSnapshot("nic-policy-before-signed.yaml", policy)
@@ -51,7 +51,7 @@ var _ = Describe("NNO driver cleanup", Label(tsparams.LabelSuite), func() {
 		By("Disable the GPU driver and its consumers before removing OFED")
 		disableGPUDriverOperands(ctx, policies)
 		By("Delete the previous NicClusterPolicy and wait for OFED pods to terminate")
-		deleteNicClusterPolicyIfExists(ctx, nnoNicClusterPolicyName, "", 10*time.Minute)
+		deleteNicClusterPolicyIfExists(ctx, nvidianetwork.NicClusterPolicyName, "", 10*time.Minute)
 	}, SpecTimeout(30*time.Minute))
 })
 
@@ -94,7 +94,7 @@ func disableGPUDriverOperands(ctx context.Context, policies *nvidiagpuv1.Cluster
 
 func deleteRdmaTestPods(ctx context.Context, workloadNamespace string) {
 	if workloadNamespace == UndefinedValue || workloadNamespace == "" {
-		glog.V(networkparams.LogLevel).Info("RDMA workload namespace is not set, no RDMA test pods to delete")
+		glog.V(nvidianetwork.LogLevel).Info("RDMA workload namespace is not set, no RDMA test pods to delete")
 		return
 	}
 	pods, err := inittools.APIClient.Pods(workloadNamespace).List(ctx, metav1.ListOptions{})
@@ -104,7 +104,7 @@ func deleteRdmaTestPods(ctx context.Context, workloadNamespace string) {
 		if !hasAnyPrefix(pod.Name, rdmaTestPodNamePrefixes) {
 			continue
 		}
-		glog.V(networkparams.LogLevel).Infof("Deleting RDMA test pod %s in namespace %s", pod.Name, workloadNamespace)
+		glog.V(nvidianetwork.LogLevel).Infof("Deleting RDMA test pod %s in namespace %s", pod.Name, workloadNamespace)
 		err := inittools.APIClient.Pods(workloadNamespace).Delete(ctx, pod.Name, metav1.DeleteOptions{})
 		if !k8serrors.IsNotFound(err) {
 			Expect(err).NotTo(HaveOccurred(), "error deleting RDMA test pod %s", pod.Name)
@@ -133,7 +133,7 @@ func deleteNicClusterPolicyIfExists(ctx context.Context, name, driverNamespace s
 	err := inittools.APIClient.Get(ctx, goclient.ObjectKey{Name: name}, existing)
 	if !k8serrors.IsNotFound(err) {
 		Expect(err).NotTo(HaveOccurred(), "cannot inspect existing NicClusterPolicy")
-		glog.V(networkparams.LogLevel).Infof("Deleting existing NicClusterPolicy %s before recreate", name)
+		glog.V(nvidianetwork.LogLevel).Infof("Deleting existing NicClusterPolicy %s before recreate", name)
 		err = inittools.APIClient.Delete(ctx, existing)
 		if !k8serrors.IsNotFound(err) {
 			Expect(err).NotTo(HaveOccurred(), "error deleting existing NicClusterPolicy %s", name)

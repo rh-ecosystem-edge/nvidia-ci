@@ -14,6 +14,8 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -22,7 +24,7 @@ var (
 	MinBandwidth       = 10.0 // Minimum BW in Gbps
 	MinMsgRate         = 0.1  // Minimum MsgRate in Mpps
 	ValidLinkTypes     = "Ethernet,IB"
-	MacVlanNetworkName = "rdmashared-net"
+	MacVlanNetworkName = nvidianetwork.MacvlanNetworkNameDefault
 
 	RdmaSharedDeviceResourceName = map[string]corev1.ResourceName{
 		"ethernet":   "rdma/rdma_shared_device_eth",
@@ -38,7 +40,6 @@ var (
 
 const (
 	RdmaLegacySriovResourceName corev1.ResourceName = "openshift.io/sriovlegacy"
-	gpuResourceName             corev1.ResourceName = "nvidia.com/gpu"
 )
 
 // CreateRdmaWorkloadPod create RDMA worker pod.
@@ -59,12 +60,12 @@ func CreateRdmaWorkloadPod(name, namespace, withCuda, mode, hostname, device, cr
 		if withCuda == "yes" {
 			rdmaResources = corev1.ResourceRequirements{
 				Limits: corev1.ResourceList{
-					gpuResourceName:             resource.MustParse("1"),
-					RdmaLegacySriovResourceName: resource.MustParse("1"),
+					corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
+					RdmaLegacySriovResourceName:                resource.MustParse("1"),
 				},
 				Requests: corev1.ResourceList{
-					gpuResourceName:             resource.MustParse("1"),
-					RdmaLegacySriovResourceName: resource.MustParse("1"),
+					corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
+					RdmaLegacySriovResourceName:                resource.MustParse("1"),
 				},
 			}
 		} else {
@@ -81,12 +82,12 @@ func CreateRdmaWorkloadPod(name, namespace, withCuda, mode, hostname, device, cr
 		if withCuda == "yes" {
 			rdmaResources = corev1.ResourceRequirements{
 				Limits: corev1.ResourceList{
-					gpuResourceName:                        resource.MustParse("1"),
-					RdmaSharedDeviceResourceName[linkType]: resource.MustParse("1"),
+					corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
+					RdmaSharedDeviceResourceName[linkType]:     resource.MustParse("1"),
 				},
 				Requests: corev1.ResourceList{
-					gpuResourceName:                        resource.MustParse("1"),
-					RdmaSharedDeviceResourceName[linkType]: resource.MustParse("1"),
+					corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
+					RdmaSharedDeviceResourceName[linkType]:     resource.MustParse("1"),
 				},
 			}
 		} else {

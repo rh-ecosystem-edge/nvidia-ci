@@ -8,6 +8,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,10 +17,9 @@ import (
 // github.com/rh-ecosystem-edge/nvidia-ci/tests
 
 const (
-	entrypointScript      = "entrypoint.sh"
-	nvidiaGPUResourceName = "nvidia.com/gpu"
-	entrypointPath        = "/bin/entrypoint.sh"
-	entrypointVolumeName  = "entrypoint"
+	entrypointScript     = "entrypoint.sh"
+	entrypointPath       = "/bin/entrypoint.sh"
+	entrypointVolumeName = "entrypoint"
 )
 
 var (
@@ -103,7 +103,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 	case "gpu":
 		migResourceName = fmt.Sprintf("nvidia.com/%s", migProfile)
 	case "time-slicing":
-		migResourceName = nvidiaGPUResourceName // time-slicing uses gpu resource; pod Args forwarded by entrypoint.sh ("$@")
+		migResourceName = global.GPUCapacityKey // time-slicing uses gpu resource; pod Args forwarded by entrypoint.sh ("$@")
 		burnContainerArgs = []string{"-m", "12%"}
 	default:
 		migResourceName = fmt.Sprintf("nvidia.com/mig-%s", migProfile)
@@ -128,7 +128,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      nvidiaGPUResourceName,
+					Key:      global.GPUCapacityKey,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -177,7 +177,7 @@ func CreateGPUBurnPodWithParam(apiClient *clients.Settings, podName, podNamespac
 				},
 			},
 			NodeSelector: map[string]string{
-				"nvidia.com/gpu.present":         "true",
+				global.GPUPresentLabel:           "true",
 				"node-role.kubernetes.io/worker": "",
 			},
 		},
@@ -214,7 +214,7 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      nvidiaGPUResourceName,
+					Key:      global.GPUCapacityKey,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -237,7 +237,7 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							nvidiaGPUResourceName: resource.MustParse("1"),
+							corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -259,7 +259,7 @@ func CreateGPUBurnPod(apiClient *clients.Settings, podName, podNamespace string,
 				},
 			},
 			NodeSelector: map[string]string{
-				"nvidia.com/gpu.present":         "true",
+				global.GPUPresentLabel:           "true",
 				"node-role.kubernetes.io/worker": "",
 			},
 		},

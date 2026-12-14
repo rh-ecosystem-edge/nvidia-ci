@@ -15,8 +15,8 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/mps"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 
@@ -46,19 +46,17 @@ const (
 	// Number of worker pods to create
 	NumWorkerPods = 20
 	// TestDuration is how long each pod should run
-	TestDuration = "25m"
-	// GPUOperatorNamespace is the namespace where the NVIDIA GPU operator is installed
-	GPUOperatorNamespace = "nvidia-gpu-operator"
-	LargeMPSReplicas     = 49
-	TimeStep             = "30s"
-	nvidiaSmiCmd         = "nvidia-smi"
+	TestDuration     = "25m"
+	LargeMPSReplicas = 49
+	TimeStep         = "30s"
+	nvidiaSmiCmd     = "nvidia-smi"
 )
 
 var (
 	nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig
 )
 
-var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
+var _ = Describe("MPS", Ordered, Label(gpuparams.Label), func() {
 	var (
 		nsBuilder     *namespace.Builder
 		configMap     *configmap.Builder
@@ -127,16 +125,16 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				inittools.APIClient,
 				LargeMPSReplicas,
 				DevicePluginConfigMapName,
-				GPUOperatorNamespace,
+				global.GPUOperatorNamespace,
 				false,
 			)
 
 			Expect(err).ToNot(HaveOccurred(), "error creating device plugin ConfigMap: %v", err)
-			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
+			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, global.GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error updating cluster policy: %v", err)
 			Eventually(func() bool {
 
-				mpsDaemon, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{LabelSelector: "app=nvidia-device-plugin-mps-control-daemon"})
+				mpsDaemon, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{LabelSelector: mps.DevicePluginMPSControlDaemonLabel})
 
 				if err != nil {
 					glog.Errorf("Error listing NVIDIA mps pods: %v", err)
@@ -144,7 +142,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 
 				if len(mpsDaemon.Items) == 0 {
-					glog.Errorf("No NVIDIA driver pods found in namespace %s", GPUOperatorNamespace)
+					glog.Errorf("No NVIDIA driver pods found in namespace %s", global.GPUOperatorNamespace)
 					return false
 				}
 
@@ -165,10 +163,10 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				return false
 			}, TestDuration, TimeStep).Should(BeTrue(), "MPS daemon failed as expected")
 
-			mpsDaemons, err := pod.List(inittools.APIClient, GPUOperatorNamespace, metav1.ListOptions{LabelSelector: "app=nvidia-device-plugin-mps-control-daemon"})
+			mpsDaemons, err := pod.List(inittools.APIClient, global.GPUOperatorNamespace, metav1.ListOptions{LabelSelector: mps.DevicePluginMPSControlDaemonLabel})
 			Expect(err).ToNot(HaveOccurred(), "Failed locate MPS daemon %v", err)
 			if len(mpsDaemons) == 0 {
-				glog.Errorf("No NVIDIA driver pods found in namespace %s", GPUOperatorNamespace)
+				glog.Errorf("No NVIDIA driver pods found in namespace %s", global.GPUOperatorNamespace)
 
 			}
 
@@ -184,7 +182,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 								TailLines: nil, // get full log
 							}
 
-							logs, err := inittools.APIClient.Pods(GPUOperatorNamespace).GetLogs(daemon.Object.Name, logOptions).
+							logs, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).GetLogs(daemon.Object.Name, logOptions).
 								Do(context.TODO()).Raw()
 
 							if err != nil {
@@ -227,10 +225,10 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				inittools.APIClient,
 				MPSReplicas,
 				DevicePluginConfigMapName,
-				GPUOperatorNamespace,
+				global.GPUOperatorNamespace,
 				false)
 			Expect(err).ToNot(HaveOccurred(), "error creating device plugin configMap: %v", err)
-			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
+			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, global.GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error creating MPS worker clusterPolicy: %v", err)
 			Expect(configMap).ToNot(BeNil())
 
@@ -301,11 +299,11 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 			}, TestDuration, TimeStep).Should(Succeed(), "Not enough worker pods are running")
 
 			// Get NVIDIA driver pods from the GPU operator namespace
-			driverPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{
+			driverPods, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{
 				LabelSelector: nvidiagpu.DriverComponentLabelSelector,
 			})
 			Expect(err).ToNot(HaveOccurred(), "error listing NVIDIA driver pods: %v", err)
-			Expect(driverPods.Items).ToNot(BeEmpty(), "No NVIDIA driver pods found in namespace %s", GPUOperatorNamespace)
+			Expect(driverPods.Items).ToNot(BeEmpty(), "No NVIDIA driver pods found in namespace %s", global.GPUOperatorNamespace)
 
 			// Execute nvidia-smi commands on each driver pod
 			for _, driverPod := range driverPods.Items {
@@ -313,7 +311,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 
 				// Execute nvidia-smi
 				cmd := []string{nvidiaSmiCmd}
-				output, err := executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
+				output, err := executeCommandInPod(driverPod.Name, global.GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi output from pod %s:\n%s", driverPod.Name, output)
 
@@ -322,7 +320,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 
 				// Execute nvidia-smi pmon -c 1 -s m
 				cmd = []string{nvidiaSmiCmd, "pmon", "-c", "1", "-s", "m"}
-				output, err = executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
+				output, err = executeCommandInPod(driverPod.Name, global.GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi pmon on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi pmon output from pod %s:\n%s", driverPod.Name, output)
 
@@ -331,7 +329,7 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 
 				// Execute nvidia-smi topo -m
 				cmd = []string{nvidiaSmiCmd, "topo", "-m"}
-				output, err = executeCommandInPod(driverPod.Name, GPUOperatorNamespace, cmd)
+				output, err = executeCommandInPod(driverPod.Name, global.GPUOperatorNamespace, cmd)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi topo on pod %s: %v", driverPod.Name, err)
 				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi topo output from pod %s:\n%s", driverPod.Name, output)
 			}
@@ -346,10 +344,10 @@ var _ = Describe("MPS", Ordered, Label(tsparams.LabelSuite), func() {
 				inittools.APIClient,
 				MPSReplicas,
 				DevicePluginConfigMapName,
-				GPUOperatorNamespace,
+				global.GPUOperatorNamespace,
 				true)
 			Expect(err).ToNot(HaveOccurred(), "error creating device plugin ConfigMap: %v", err)
-			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
+			clusterPolicy, err = mps.CreateClusterPolicyFromCSV(inittools.APIClient, global.GPUOperatorNamespace, nvidiagpu.ClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error updating cluster policy: %v", err)
 			EnsureAllGpuPodsAreRunning()
 			clusterNodes, err := nodes.List(inittools.APIClient)
@@ -495,14 +493,14 @@ func parseNvidiaSmiOutput(output, podName string) {
 
 func EnsureAllGpuPodsAreRunning() {
 	Eventually(func() bool {
-		driverPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
+		driverPods, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
 		if err != nil {
 			glog.Errorf("Error listing NVIDIA driver pods: %v", err)
 			return false
 		}
 
 		if len(driverPods.Items) < 8 {
-			glog.Errorf("Not all NVIDIA driver pods found in namespace %s", GPUOperatorNamespace)
+			glog.Errorf("Not all NVIDIA driver pods found in namespace %s", global.GPUOperatorNamespace)
 			return false
 		}
 
@@ -518,7 +516,7 @@ func EnsureAllGpuPodsAreRunning() {
 		return true
 	}, TestDuration, TimeStep).Should(BeTrue(), "NVIDIA driver pods did not become ready")
 
-	driverPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
+	driverPods, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
 	Expect(err).ToNot(HaveOccurred(), "error listing NVIDIA driver pods: %v", err)
 	Expect(driverPods.Items).ToNot(BeEmpty(), "no NVIDIA driver pods found")
 
@@ -530,14 +528,14 @@ func EnsureAllGpuPodsAreRunning() {
 
 func EnsureOnlyOperatorIsRunning() {
 	Eventually(func() bool {
-		driverPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
+		driverPods, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{})
 		if err != nil {
 			glog.Errorf("Error listing NVIDIA driver pods: %v", err)
 			return false
 		}
 
 		if len(driverPods.Items) > 1 || len(driverPods.Items) == 0 {
-			glog.Errorf("Not all NVIDIA driver pods deleted in namespace %s or namespace is empty", GPUOperatorNamespace)
+			glog.Errorf("Not all NVIDIA driver pods deleted in namespace %s or namespace is empty", global.GPUOperatorNamespace)
 			return false
 		}
 

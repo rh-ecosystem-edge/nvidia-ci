@@ -9,6 +9,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	corev1 "k8s.io/api/core/v1"
@@ -16,8 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
-
-const nvidiaGPUResourceName = "nvidia.com/gpu"
 
 // CreateDevicePluginConfigMap creates a ConfigMap with the device plugin configuration for time-slicing.
 func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int,
@@ -42,7 +41,7 @@ func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int,
 				"failRequestsGreaterThanOne": false,
 				"resources": []map[string]any{
 					{
-						"name":     nvidiaGPUResourceName,
+						"name":     global.GPUCapacityKey,
 						"replicas": replicas,
 					},
 				},
@@ -153,7 +152,7 @@ func CreateTimeSlicingTestPod(podName, podNamespace, image string) *corev1.Pod {
 			},
 			Tolerations: []corev1.Toleration{
 				{
-					Key:      nvidiaGPUResourceName,
+					Key:      global.GPUCapacityKey,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -170,13 +169,13 @@ func CreateTimeSlicingTestPod(podName, podNamespace, image string) *corev1.Pod {
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							nvidiaGPUResourceName: resource.MustParse("1"),
+							corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
 						},
 					},
 				},
 			},
 			NodeSelector: map[string]string{
-				"nvidia.com/gpu.present":         "true",
+				global.GPUPresentLabel:           "true",
 				"node-role.kubernetes.io/worker": "",
 			},
 		},

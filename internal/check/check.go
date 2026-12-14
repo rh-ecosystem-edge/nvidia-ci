@@ -12,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,9 +22,6 @@ import (
 )
 
 const (
-	nfdOperatorNamespace  = "openshift-nfd"
-	nfdOperatorDeployment = "nfd-controller-manager"
-	nfdMasterDeployment   = "nfd-master"
 
 	// resourceAPIGroup and deviceClassesResource identify the DRA DeviceClass CRD
 	// (resource.k8s.io, resource "deviceclasses"), used by DeviceClassServed.
@@ -98,7 +96,7 @@ func NodeWithLabel(apiClient *clients.Settings, nodeLabel string, nodeSelector m
 // NFDDeploymentsReady verifies if NFD Operator and Operand deployments are ready in the openshift-nfd namespace.
 func NFDDeploymentsReady(apiClient *clients.Settings) (bool, error) {
 	// here check if the 2 NFD deployments in openshift-nfd namespace are ready, first nfd operator
-	nfdOperatorDeployment, err1 := deployment.Pull(apiClient, nfdOperatorDeployment, nfdOperatorNamespace)
+	nfdOperatorDeployment, err1 := deployment.Pull(apiClient, global.NFDOperatorDeploymentName, global.NFDOperatorNamespace)
 
 	if err1 != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD operator deployment:  %v ", err1)
@@ -110,7 +108,7 @@ func NFDDeploymentsReady(apiClient *clients.Settings) (bool, error) {
 		nfdOperatorDeployment.Definition.Name)
 
 	// Check nfd-master deployment.
-	nfdMasterDeployment, err2 := deployment.Pull(apiClient, nfdMasterDeployment, nfdOperatorNamespace)
+	nfdMasterDeployment, err2 := deployment.Pull(apiClient, global.NFDOperandDeploymentName, global.NFDOperatorNamespace)
 
 	if err2 != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull NFD master deployment:  %v ", err2)

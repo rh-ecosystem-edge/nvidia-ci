@@ -55,12 +55,12 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 }
 
 func verifyOFEDDriverPolicy(selected *nvidianetwork.OFEDImage, expectedVersion string) error {
-	policy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient, nnoNicClusterPolicyName)
+	policy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient, nvidianetwork.NicClusterPolicyName)
 	if err != nil {
-		return fmt.Errorf("failed to read NicClusterPolicy %s: %w", nnoNicClusterPolicyName, err)
+		return fmt.Errorf("failed to read NicClusterPolicy %s: %w", nvidianetwork.NicClusterPolicyName, err)
 	}
 	if policy.Definition.Spec.OFEDDriver == nil {
-		return fmt.Errorf("NicClusterPolicy %s has no ofedDriver spec", nnoNicClusterPolicyName)
+		return fmt.Errorf("NicClusterPolicy %s has no ofedDriver spec", nvidianetwork.NicClusterPolicyName)
 	}
 	driver := policy.Definition.Spec.OFEDDriver
 	if driver.Repository != selected.Repository || driver.Image != selected.Image || driver.Version != expectedVersion {
@@ -85,7 +85,7 @@ func waitForOFEDDriverPods(expectedImage string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	for {
-		pods, err := inittools.APIClient.Pods(nnoNamespace).List(ctx, metav1.ListOptions{})
+		pods, err := inittools.APIClient.Pods(nvidianetwork.Namespace).List(ctx, metav1.ListOptions{})
 		if err == nil {
 			imageIDs, err = nvidianetwork.VerifyOFEDDriverPods(pods.Items, expectedImage,
 				[]string{rdmaClientHostname, rdmaServerHostname})

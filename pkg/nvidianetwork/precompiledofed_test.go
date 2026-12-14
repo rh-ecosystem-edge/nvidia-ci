@@ -51,8 +51,6 @@ const (
 	testChannelV264         = "v26.4"
 )
 
-const testNNONamespace = "nvidia-network-operator"
-
 type fakeCatalog struct {
 	byRepo map[string][]CatalogImage
 	calls  []string
@@ -615,7 +613,7 @@ func TestReleaseFamilies(t *testing.T) {
 
 func observedCSV(csvVersion string, phase v1alpha1.ClusterServiceVersionPhase) v1alpha1.ClusterServiceVersion {
 	return v1alpha1.ClusterServiceVersion{
-		ObjectMeta: metav1.ObjectMeta{Name: nnoPackageName + ".v" + csvVersion, Namespace: testNNONamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: Package + ".v" + csvVersion, Namespace: Namespace},
 		Spec: v1alpha1.ClusterServiceVersionSpec{
 			Version: version.OperatorVersion{Version: semver.MustParse(csvVersion)},
 		},
@@ -625,8 +623,8 @@ func observedCSV(csvVersion string, phase v1alpha1.ClusterServiceVersionPhase) v
 
 func observedSubscription(name, installed, current string) v1alpha1.Subscription {
 	return v1alpha1.Subscription{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNNONamespace},
-		Spec:       &v1alpha1.SubscriptionSpec{Package: nnoPackageName, Channel: testChannelV267},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace},
+		Spec:       &v1alpha1.SubscriptionSpec{Package: Package, Channel: testChannelV267},
 		Status:     v1alpha1.SubscriptionStatus{InstalledCSV: installed, CurrentCSV: current},
 	}
 }

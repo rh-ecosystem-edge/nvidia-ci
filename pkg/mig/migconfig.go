@@ -9,6 +9,7 @@ import (
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -54,7 +55,7 @@ func ReadSupportedMigProfiles(workerNodeSelector map[string]string) ([]string, e
 			return
 		}
 		glog.V(gpuparams.Gpu10LogLevel).Infof("Reading MIG profiles from ConfigMap %s/%s",
-			nvidiagpu.NvidiaGPUNamespace, cmName)
+			global.GPUOperatorNamespace, cmName)
 
 		profiles, err := parseMigProfilesFromConfigMap(cmName)
 		if err != nil {
@@ -92,7 +93,7 @@ func resolveMigPartedConfigMapName(workerNodeSelector map[string]string) (string
 		} else {
 			for _, name := range nodeNames {
 				cmName := name + "-mig-config"
-				_, getErr := inittools.APIClient.ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+				_, getErr := inittools.APIClient.ConfigMaps(global.GPUOperatorNamespace).
 					Get(context.TODO(), cmName, metav1.GetOptions{})
 				if getErr == nil {
 					glog.V(gpuparams.Gpu10LogLevel).Infof(
@@ -101,7 +102,7 @@ func resolveMigPartedConfigMapName(workerNodeSelector map[string]string) (string
 				}
 				if !apierrors.IsNotFound(getErr) {
 					return "", fmt.Errorf("get ConfigMap %s/%s: %w",
-						nvidiagpu.NvidiaGPUNamespace, cmName, getErr)
+						global.GPUOperatorNamespace, cmName, getErr)
 				}
 			}
 		}
@@ -145,25 +146,25 @@ func gpuNodeNames(workerNodeSelector map[string]string) ([]string, error) {
 }
 
 func parseMigProfilesFromConfigMap(cmName string) ([]string, error) {
-	cm, err := inittools.APIClient.ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+	cm, err := inittools.APIClient.ConfigMaps(global.GPUOperatorNamespace).
 		Get(context.TODO(), cmName, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("get ConfigMap %s/%s: %w", nvidiagpu.NvidiaGPUNamespace, cmName, err)
+		return nil, fmt.Errorf("get ConfigMap %s/%s: %w", global.GPUOperatorNamespace, cmName, err)
 	}
 	raw, ok := cm.Data[migPartedConfigDataKey]
 	if !ok || raw == "" {
 		return nil, fmt.Errorf("ConfigMap %s/%s missing data key %q",
-			nvidiagpu.NvidiaGPUNamespace, cmName, migPartedConfigDataKey)
+			global.GPUOperatorNamespace, cmName, migPartedConfigDataKey)
 	}
 
 	var parsed migPartedConfigFile
 	if err := yaml.Unmarshal([]byte(raw), &parsed); err != nil {
 		return nil, fmt.Errorf("parse %s from ConfigMap %s/%s: %w",
-			migPartedConfigDataKey, nvidiagpu.NvidiaGPUNamespace, cmName, err)
+			migPartedConfigDataKey, global.GPUOperatorNamespace, cmName, err)
 	}
 	if len(parsed.MigConfigs) == 0 {
 		return nil, fmt.Errorf("ConfigMap %s/%s has no mig-configs entries",
-			nvidiagpu.NvidiaGPUNamespace, cmName)
+			global.GPUOperatorNamespace, cmName)
 	}
 
 	profiles := make([]string, 0, len(parsed.MigConfigs))
