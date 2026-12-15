@@ -12,7 +12,7 @@ var (
 
 	// NetworkReporterNamespacesToDump tells to the reporter from where to collect logs.
 	NetworkReporterNamespacesToDump = map[string]string{
-		"openshift-nfd":           "nfd-operator",
+		NFDOperatorNamespace:      NFDOperatorDumpLabel,
 		"nvidia-network-operator": "network-operator",
 	}
 

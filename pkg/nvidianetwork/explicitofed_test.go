@@ -13,9 +13,9 @@ func TestParseExplicitPrecompiledOFEDPullSpec(t *testing.T) {
 	t.Parallel()
 
 	osTag, err := NodeOSTag(map[string]string{
-		nodeOSReleaseIDLabel:        "rhel",
-		nodeOSReleaseVersionIDLabel: "9.8",
-	}, "4.22.15")
+		nodeOSReleaseIDLabel:        testOSRHEL,
+		nodeOSReleaseVersionIDLabel: testOSVersion98,
+	}, testCluster42215)
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
 	}
@@ -98,7 +98,7 @@ func TestParseExplicitPrecompiledOFEDPullSpecAcceptsLegacyOSTag(t *testing.T) {
 	osTag, err := NodeOSTag(map[string]string{
 		nodeOSReleaseIDLabel:        "rhcos",
 		nodeOSReleaseVersionIDLabel: "4.16",
-	}, "4.22.15")
+	}, testCluster42215)
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
 	}
@@ -112,7 +112,7 @@ func TestParseExplicitPrecompiledOFEDPullSpecAcceptsLegacyOSTag(t *testing.T) {
 func TestParseExplicitPrecompiledOFEDPullSpecUsesFallbackOSTag(t *testing.T) {
 	t.Parallel()
 
-	osTag, err := NodeOSTag(nil, "4.22.15")
+	osTag, err := NodeOSTag(nil, testCluster42215)
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
 	}
@@ -153,7 +153,7 @@ func TestVerifyOFEDDriverPodsRequiresBothRDMAWorkers(t *testing.T) {
 			}}},
 		}
 	}
-	workers := []string{"rdma-client", "rdma-server"}
+	workers := []string{testRDMAClient, "rdma-server"}
 	pods := []corev1.Pod{readyPod(workers[0]), readyPod(workers[1])}
 	ids, err := VerifyOFEDDriverPods(pods, image, workers)
 	if err != nil || len(ids) != 2 {
@@ -181,7 +181,7 @@ func TestVerifyOFEDDriverPodsRequiresBothRDMAWorkers(t *testing.T) {
 			}
 		})
 	}
-	for _, workers := range [][]string{nil, {"rdma-client"}, {"rdma-client", "rdma-client"}, {"", "rdma-server"}} {
+	for _, workers := range [][]string{nil, {testRDMAClient}, {testRDMAClient, testRDMAClient}, {"", "rdma-server"}} {
 		if _, err := VerifyOFEDDriverPods(pods, image, workers); err == nil {
 			t.Fatal("missing or duplicate RDMA worker configuration must fail")
 		}

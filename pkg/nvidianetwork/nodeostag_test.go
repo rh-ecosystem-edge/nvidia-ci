@@ -15,10 +15,10 @@ func TestNodeOSTag(t *testing.T) {
 		{
 			name: "rhel release labels",
 			labels: map[string]string{
-				nodeOSReleaseIDLabel:        "rhel",
-				nodeOSReleaseVersionIDLabel: "9.8",
+				nodeOSReleaseIDLabel:        testOSRHEL,
+				nodeOSReleaseVersionIDLabel: testOSVersion98,
 			},
-			clusterVersion: "4.22.15",
+			clusterVersion: testCluster42215,
 			want:           "rhel9.8",
 		},
 		{
@@ -27,7 +27,7 @@ func TestNodeOSTag(t *testing.T) {
 				nodeOSReleaseIDLabel:        "rhcos",
 				nodeOSReleaseVersionIDLabel: "4.16",
 			},
-			clusterVersion: "4.22.15",
+			clusterVersion: testCluster42215,
 			want:           "rhcos4.16",
 		},
 		{
@@ -38,9 +38,9 @@ func TestNodeOSTag(t *testing.T) {
 		{
 			name: "partial labels fall back to openshift minor",
 			labels: map[string]string{
-				nodeOSReleaseIDLabel: "rhel",
+				nodeOSReleaseIDLabel: testOSRHEL,
 			},
-			clusterVersion: "4.22.15",
+			clusterVersion: testCluster42215,
 			want:           "rhcos4.22",
 		},
 		{

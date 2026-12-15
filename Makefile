@@ -1,5 +1,6 @@
 # Export GO111MODULE=on to enable project to be built from within GOPATH/src
 export GO111MODULE=on
+include versions.env
 GO_PACKAGES=$(shell go list ./... | grep -v vendor)
 .PHONY: lint \
         python-lint \
@@ -12,7 +13,7 @@ GO_PACKAGES=$(shell go list ./... | grep -v vendor)
 .PHONY: help
 help: ## Show available make targets
 	@echo "Available targets:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-30s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: mockgen
 mockgen: ## Install mockgen locally.
@@ -47,9 +48,20 @@ deps-update: ## Update dependencies (go mod tidy and vendor)
 install-ginkgo: ## Install ginkgo test framework
 	scripts/install-ginkgo.sh
 
+install-oc: ## Install OpenShift CLI
+	curl -sL "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-$(OC_VERSION)/openshift-client-linux.tar.gz" | tar xzf - -C /usr/local/bin oc
+
+install-operator-sdk: ## Install Operator SDK
+	curl -fsSL "https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_linux_amd64" -o /usr/local/bin/operator-sdk
+	chmod +x /usr/local/bin/operator-sdk
+
+install-regctl: ## Install regctl
+	curl -fsSL "https://github.com/regclient/regclient/releases/download/$(REGCTL_VERSION)/regctl-linux-amd64" -o /usr/local/bin/regctl
+	chmod +x /usr/local/bin/regctl
+
 build-container-image: ## Build container image
 	@echo "Building container image"
-	podman build -t nvidiagpu:latest -f Containerfile
+	podman build --build-arg GO_VERSION=$(GO_VERSION) -t nvidiagpu:latest -f Containerfile
 
 install: deps-update install-ginkgo ## Install dependencies
 	@echo "Installing needed dependencies"
@@ -62,7 +74,7 @@ unit-test: ## Run unit tests (use TEST=path to specify)
 
 get-gpu-operator-must-gather: ## Download GPU operator must-gather script
 	test -s scripts/gpu-operator-must-gather.sh || (\
-    	SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/v25.10.1/hack/must-gather.sh" && \
+    	SCRIPT_URL="https://raw.githubusercontent.com/NVIDIA/gpu-operator/$(GPU_OPERATOR_MUST_GATHER_VERSION)/hack/must-gather.sh" && \
     	if ! curl -SsLf -o scripts/gpu-operator-must-gather.sh $$SCRIPT_URL; then \
     		echo "Failed to download must-gather script" >&2; \
     		exit 1; \
@@ -72,7 +84,7 @@ get-gpu-operator-must-gather: ## Download GPU operator must-gather script
 
 get-nfd-must-gather: ## Download NFD must-gather script
 	test -s scripts/nfd-must-gather.sh || (\
-		SCRIPT_URL="https://raw.githubusercontent.com/openshift/cluster-nfd-operator/refs/heads/release-4.22/must-gather/gather" && \
+		SCRIPT_URL="https://raw.githubusercontent.com/openshift/cluster-nfd-operator/refs/heads/release-$(OC_VERSION)/must-gather/gather" && \
 		if ! curl -SsLf -o scripts/nfd-must-gather.sh $$SCRIPT_URL; then \
 			echo "Failed to download NFD must-gather script" >&2; \
 			exit 1; \

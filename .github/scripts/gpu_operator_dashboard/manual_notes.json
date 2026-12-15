@@ -6,6 +6,9 @@
   "4.13": [
     "Red Hat OpenShift 4.13 is no longer receiving updates of the NVIDIA GPU operator. The last available version is 25.3.2."
   ],
+  "4.14": [
+    "On Red Hat OpenShift 4.14 with GPU Operator v26.3, ClusterPolicy may intermittently report Ready before GPU resources are registered. Fixed in GPU Operator v26.7+. See [NVIDIA-1794](https://redhat.atlassian.net/browse/NVIDIA-1794) ([NVIDIA/gpu-operator#1567](https://github.com/NVIDIA/gpu-operator/issues/1567)) for details."
+  ],
   "4.16": [
     "On Red Hat OpenShift 4.16.58, the GPU operator fails to run because of a kernel version mismatch in the driver toolkit (DTK) image. See [OCPBUGS-78529](https://redhat.atlassian.net/browse/OCPBUGS-78529) for details."
   ],

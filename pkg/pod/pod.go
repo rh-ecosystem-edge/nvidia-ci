@@ -18,18 +18,22 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream/spdy"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	clientspdy "k8s.io/client-go/transport/spdy"
+	"k8s.io/streaming/pkg/httpstream/spdy"
 	"k8s.io/utils/ptr"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/msg"
 )
 
-const pollingInterval = 5 * time.Second
+const (
+	pollingInterval     = 5 * time.Second
+	hugepagesVolumeName = "hugepages"
+)
 
 // Builder provides a struct for pod object from the cluster and a pod definition.
 type Builder struct {
@@ -598,7 +602,8 @@ func (builder *Builder) Copy(path, containerName string, tar bool) (bytes.Buffer
 		return bytes.Buffer{}, err
 	}
 
-	exec, err := remotecommand.NewSPDYExecutorForTransports(wrapper, upgradeRoundTripper, "POST", req.URL())
+	exec, err := remotecommand.NewSPDYExecutorForTransports(
+		wrapper, clientspdy.NewUpgraderForStreaming(upgradeRoundTripper), "POST", req.URL())
 	if err != nil {
 		return buffer, err
 	}
@@ -1013,15 +1018,15 @@ func (builder *Builder) WithHugePages() *Builder {
 
 	glog.V(100).Infof("Applying hugePages configuration to all containers in pod: %s", builder.Definition.Name)
 
-	builder.isMutationAllowed("hugepages")
+	builder.isMutationAllowed(hugepagesVolumeName)
 
 	if builder.Definition.Spec.Volumes != nil {
 		builder.Definition.Spec.Volumes = append(builder.Definition.Spec.Volumes, corev1.Volume{
-			Name: "hugepages", VolumeSource: corev1.VolumeSource{
+			Name: hugepagesVolumeName, VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "HugePages"}}})
 	} else {
 		builder.Definition.Spec.Volumes = []corev1.Volume{
-			{Name: "hugepages", VolumeSource: corev1.VolumeSource{
+			{Name: hugepagesVolumeName, VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "HugePages"}},
 			},
 		}
@@ -1031,10 +1036,10 @@ func (builder *Builder) WithHugePages() *Builder {
 		if builder.Definition.Spec.Containers[idx].VolumeMounts != nil {
 			builder.Definition.Spec.Containers[idx].VolumeMounts = append(
 				builder.Definition.Spec.Containers[idx].VolumeMounts,
-				corev1.VolumeMount{Name: "hugepages", MountPath: "/mnt/huge"})
+				corev1.VolumeMount{Name: hugepagesVolumeName, MountPath: "/mnt/huge"})
 		} else {
 			builder.Definition.Spec.Containers[idx].VolumeMounts = []corev1.VolumeMount{{
-				Name:      "hugepages",
+				Name:      hugepagesVolumeName,
 				MountPath: "/mnt/huge",
 			},
 			}

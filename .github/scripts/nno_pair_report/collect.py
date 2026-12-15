@@ -172,6 +172,8 @@ def normalize_manifest(data: Any, path: str) -> dict[str, Any]:
             "status": status,
             "nno_requested": nno_requested,
             "nno_observed": nno_observed,
+            **({"nno_default_ofed_version": pair["nno_default_ofed_version"]}
+               if pair.get("nno_default_ofed_version") else {}),
             "driver_requested": driver_requested,
             "driver_observed": driver_observed,
             "checks": checks,
@@ -296,6 +298,7 @@ def _step_pair(
 
     statuses: list[str] = []
     notes: list[str] = []
+    default_ofed_versions: set[str] = set()
     no_precompiled_match = False
     completed_at: datetime | None = None
     for path, result in matching:
@@ -318,6 +321,8 @@ def _step_pair(
             else:
                 pair["nno_observed"] = nno_version
                 pair["nno_requested"] = nno_version
+        if family == "precompiled" and (default_ofed := signed.ofed_version_text(result.get("nno_default_ofed_version"))):
+            default_ofed_versions.add(default_ofed)
 
         result_checks = result.get("checks", {})
         if isinstance(result_checks, dict):
@@ -403,6 +408,8 @@ def _step_pair(
         selection_error = str(selection.get("error") or "").strip() if isinstance(selection, dict) else ""
         notes.extend(note for note in (skip_reason, selection_error) if note)
 
+    if len(default_ofed_versions) == 1:
+        pair["nno_default_ofed_version"] = default_ofed_versions.pop()
     if no_precompiled_match:
         pair["status"] = "skipped"
         pair["checks"] = {
@@ -783,6 +790,37 @@ def _started_timestamp(value: Any) -> str:
     return ""
 
 
+def _retain_nno_default_ofed(previous: dict[str, Any], build: dict[str, Any]) -> dict[str, Any]:
+    """Preserve a published CSV version through a signed build refresh."""
+    def deploy_stage(pair: dict[str, Any]) -> dict[str, Any]:
+        return pair.get("stages", {}).get("deploy", {})
+
+    field = "nno_default_ofed_version"
+    saved_attempt = "nno_default_ofed_attempt"
+    saved_deployments = {
+        (pair["id"], attempt): pair
+        for pair in previous["pairs"]
+        if pair.get(field) and (attempt := deploy_stage(pair).get("attempt") or pair.get(saved_attempt))
+    }
+    same_ocp = build["run"]["ocp_version"] == previous["run"]["ocp_version"]
+    pairs = []
+    for pair in build["pairs"]:
+        deploy = deploy_stage(pair)
+        saved = saved_deployments.get((pair["id"], deploy.get("attempt")))
+        if saved and not pair.get(field):
+            pair = {**pair, field: saved[field]}
+        elif same_ocp and deploy.get("attempts") == [] and not pair.get(field):
+            pair = next(
+                ({**pair, field: saved[field], saved_attempt: attempt}
+                 for (pair_id, attempt), saved in saved_deployments.items()
+                 if pair_id == pair["id"]
+                 and saved["driver_requested"]["image"] == pair["driver_requested"]["image"]),
+                pair,
+            )
+        pairs.append(pair)
+    return {**build, "pairs": pairs}
+
+
 def merge_builds(existing: dict[str, Any], incoming: list[dict[str, Any]]) -> dict[str, Any]:
     """Replace a build by its immutable Prow path; keep historical builds."""
     if existing and existing.get("schema_version") != 1:
@@ -791,7 +829,10 @@ def merge_builds(existing: dict[str, Any], incoming: list[dict[str, Any]]) -> di
     incoming_by_path = {build["build_path"]: build for build in incoming}
     if len(incoming_by_path) != len(incoming):
         raise ValueError("multiple results found for one Prow build")
-    merged.update(incoming_by_path)
+    for path, build in incoming_by_path.items():
+        if path in merged and signed.is_signed_job(build["run"]["job_name"]):
+            build = _retain_nno_default_ofed(merged[path], build)
+        merged[path] = build
     return {"schema_version": 1, "builds": [merged[key] for key in sorted(merged)]}
 
 
@@ -808,13 +849,14 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Report JSON output path")
     parser.add_argument("--summary-output", type=Path, help="JSON summary of artifacts fetched in this run")
     args = parser.parse_args()
-    if not args.input_dir and not args.pr and not args.periodic_job and not args.indexed_presubmit_job:
+    remote_requested = bool(args.pr or args.periodic_job or args.indexed_presubmit_job)
+    if not args.input_dir and not remote_requested:
         parser.error("provide --input-dir, --pr, --periodic-job or --indexed-presubmit-job")
     existing = json.loads(args.baseline.read_text()) if args.baseline and args.baseline.exists() else {}
     incoming = []
     if args.input_dir:
         incoming.extend(load_local(args.input_dir))
-    if args.pr or args.periodic_job or args.indexed_presubmit_job:
+    if remote_requested:
         incoming.extend(load_gcs(args.pr, args.periodic_job, presubmit_job=args.presubmit_job,
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,
                                  baseline=existing, lookback_hours=args.lookback_hours))

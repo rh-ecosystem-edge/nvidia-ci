@@ -20,10 +20,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/regclient/regclient/types/ref"
-	"golang.org/x/mod/semver"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/image"
@@ -36,15 +39,25 @@ const (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
-// NVIDIADriverSpec defines the desired state of NVIDIADriver
+// NVIDIADriverSpec defines the desired state of NVIDIADriver.
+// The CEL validation allows non-default drivers to use nodeSelector, but requires
+// default drivers to leave nodeSelector unset or empty.
+// +kubebuilder:validation:XValidation:rule="has(self.default) && self.default ? !has(self.nodeSelector) || size(self.nodeSelector) == 0 : true",message="default NVIDIADriver must not use nodeSelector"
 type NVIDIADriverSpec struct {
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
 
+	// Default indicates that this NVIDIADriver acts as the fallback driver daemon set manager for GPU nodes
+	// that do not match any non-default NVIDIADriver nodeSelector.
+	// +kubebuilder:default=false
+	// +kubebuilder:validation:Optional
+	Default bool `json:"default,omitempty"`
+
 	// +kubebuilder:validation:Enum=gpu;vgpu;vgpu-host-manager
 	// +kubebuilder:default=gpu
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="driverType is an immutable field. Please create a new NvidiaDriver resource instead when you want to change this setting."
-	DriverType DriverType `json:"driverType"`
+	// +kubebuilder:validation:Optional
+	DriverType DriverType `json:"driverType,omitempty"`
 
 	// UsePrecompiled indicates if deployment of NVIDIA Driver using pre-compiled modules is enabled
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
@@ -165,6 +178,11 @@ type NVIDIADriverSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Name of the Kubernetes Secret with secret environment variables for the NVIDIA Driver"
 	SecretEnv string `json:"secretEnv,omitempty"`
 
+	// UpgradePolicy allows to control automatic upgrade of the driver on nodes
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Driver Upgrade Policy"
+	UpgradePolicy *DriverUpgradePolicySpec `json:"upgradePolicy,omitempty"`
+
 	// +kubebuilder:validation:Optional
 	// NodeSelector specifies a selector for installation of NVIDIA driver
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
@@ -197,6 +215,19 @@ type NVIDIADriverSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="PriorityClassName"
 	PriorityClassName string `json:"priorityClassName,omitempty"`
+
+	// +kubebuilder:validation:Optional
+	// Optional: Set pod-level security context for driver pod
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="PodSecurityContext"
+	PodSecurityContext *corev1.PodSecurityContext `json:"podSecurityContext,omitempty"`
+
+	// HostNetwork indicates whether the Driver pod uses the host's network namespace.
+	// +kubebuilder:validation:Optional
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Enable hostNetwork for NVIDIA Driver"
+	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
+	HostNetwork *bool `json:"hostNetwork,omitempty"`
 }
 
 // ResourceRequirements describes the compute resource requirements.
@@ -476,7 +507,7 @@ const (
 type NVIDIADriverStatus struct {
 	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
-	// +kubebuilder:validation:Enum=ignored;ready;notReady
+	// +kubebuilder:validation:Enum=ignored;ready;notReady;disabled
 	// State indicates status of NVIDIADriver instance
 	State State `json:"state"`
 	// Namespace indicates a namespace in which the operator and driver are installed
@@ -491,6 +522,7 @@ type NVIDIADriverStatus struct {
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:scope=Cluster,shortName={"nvd","nvdriver","nvdrivers"}
 //+kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.state`,priority=0
+//+kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`,priority=0
 //+kubebuilder:printcolumn:name="Age",type=string,JSONPath=`.metadata.creationTimestamp`,priority=0
 
 // NVIDIADriver is the Schema for the nvidiadrivers API
@@ -511,8 +543,29 @@ type NVIDIADriverList struct {
 	Items           []NVIDIADriver `json:"items"`
 }
 
-func init() {
-	SchemeBuilder.Register(&NVIDIADriver{}, &NVIDIADriverList{})
+// IsDefault returns true when the NVIDIADriver is marked as the fallback driver.
+func (d *NVIDIADriver) IsDefault() bool {
+	return d != nil && d.Spec.Default
+}
+
+// HasDeletionTimestamp returns true when the NVIDIADriver is marked for deletion.
+func (d *NVIDIADriver) HasDeletionTimestamp() bool {
+	return d != nil && !d.GetDeletionTimestamp().IsZero()
+}
+
+// ValidateNodeSelector rejects selectors that use operator-managed routing labels
+// or scope the default fallback driver.
+func (d *NVIDIADriver) ValidateNodeSelector() error {
+	if d == nil || d.Spec.NodeSelector == nil {
+		return nil
+	}
+	if d.IsDefault() && len(d.Spec.NodeSelector) > 0 {
+		return fmt.Errorf("default NVIDIADriver %q cannot use nodeSelector", d.Name)
+	}
+	if _, ok := d.Spec.NodeSelector[consts.NVIDIADriverOwnerLabel]; ok {
+		return fmt.Errorf("NVIDIADriver %q nodeSelector cannot use reserved label %q", d.Name, consts.NVIDIADriverOwnerLabel)
+	}
+	return nil
 }
 
 // UsePrecompiledDrivers returns true if usePrecompiled option is enabled in spec
@@ -530,7 +583,6 @@ func (d *NVIDIADriver) GetNodeSelector() map[string]string {
 		ns = make(map[string]string)
 		// If no node selector is specified then the driver is deployed
 		// on all GPU nodes by default
-		// nolint
 		ns["nvidia.com/gpu.present"] = "true"
 	}
 	return ns
@@ -680,14 +732,11 @@ func (d *NVIDIADriverSpec) IsOpenKernelModulesRequired() bool {
 		return true
 	}
 
-	gdsVersion := d.GPUDirectStorage.Version
-	if !strings.HasPrefix(gdsVersion, "v") {
-		gdsVersion = fmt.Sprintf("v%s", gdsVersion)
+	gdsVersion, err := semver.NewVersion(d.GPUDirectStorage.Version)
+	if err != nil {
+		return false
 	}
-	if semver.Compare(gdsVersion, consts.MinimumGDSVersionForOpenRM) >= 0 {
-		return true
-	}
-	return false
+	return gdsVersion.Compare(semver.MustParse(consts.MinimumGDSVersionForOpenRM)) >= 0
 }
 
 // IsVGPULicensingEnabled returns true if the vgpu driver license config is provided
@@ -737,4 +786,113 @@ func (l *DriverLicensingConfigSpec) IsNLSEnabled() bool {
 		return true
 	}
 	return *l.NLSEnabled
+}
+
+// DriverUpgradePolicySpec describes policy configuration for automatic upgrades of the driver.
+type DriverUpgradePolicySpec struct {
+	// AutoUpgrade is a switch for automatic upgrade feature.
+	// If set to false all other options are ignored.
+	// +optional
+	// +kubebuilder:default=true
+	AutoUpgrade bool `json:"autoUpgrade,omitempty"`
+	// MaxParallelUpgrades indicates how many nodes can be upgraded in parallel.
+	// 0 means no limit, all nodes will be upgraded in parallel.
+	// +optional
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	MaxParallelUpgrades int `json:"maxParallelUpgrades,omitempty"`
+	// MaxUnavailable is the maximum number of nodes with the driver installed, that can be unavailable during the upgrade.
+	// Value can be an absolute number (ex: 5) or a percentage of total nodes at the start of upgrade (ex: 10%).
+	// Absolute number is calculated from percentage by rounding up.
+	// By default, a fixed value of 25% is used.
+	// +optional
+	// +kubebuilder:default="25%"
+	MaxUnavailable    *intstr.IntOrString    `json:"maxUnavailable,omitempty"`
+	PodDeletion       *PodDeletionSpec       `json:"podDeletion,omitempty"`
+	WaitForCompletion *WaitForCompletionSpec `json:"waitForCompletion,omitempty"`
+	DrainSpec         *DrainSpec             `json:"drain,omitempty"`
+}
+
+type PodDeletionSpec = upgrade_v1alpha1.PodDeletionSpec
+type WaitForCompletionSpec = upgrade_v1alpha1.WaitForCompletionSpec
+type DrainSpec = upgrade_v1alpha1.DrainSpec
+
+// GetUpgradePolicyWithDefaults returns the upgrade policy for this driver
+// with default values applied for any unset fields.
+func (s *NVIDIADriverSpec) GetUpgradePolicyWithDefaults() *upgrade_v1alpha1.DriverUpgradePolicySpec {
+	if s.UpgradePolicy == nil {
+		return getDefaultUpgradePolicySpec()
+	}
+
+	result := &upgrade_v1alpha1.DriverUpgradePolicySpec{
+		AutoUpgrade:         s.UpgradePolicy.AutoUpgrade,
+		MaxParallelUpgrades: s.UpgradePolicy.MaxParallelUpgrades,
+	}
+
+	if s.UpgradePolicy.MaxUnavailable != nil {
+		result.MaxUnavailable = s.UpgradePolicy.MaxUnavailable
+	} else {
+		result.MaxUnavailable = getDefaultMaxUnavailable()
+	}
+
+	if s.UpgradePolicy.PodDeletion != nil {
+		result.PodDeletion = s.UpgradePolicy.PodDeletion
+	} else {
+		result.PodDeletion = getDefaultPodDeletionSpec()
+	}
+
+	if s.UpgradePolicy.WaitForCompletion != nil {
+		result.WaitForCompletion = s.UpgradePolicy.WaitForCompletion
+	} else {
+		result.WaitForCompletion = getDefaultWaitForCompletionSpec()
+	}
+
+	if s.UpgradePolicy.DrainSpec != nil {
+		result.DrainSpec = s.UpgradePolicy.DrainSpec
+	} else {
+		result.DrainSpec = getDefaultDrainSpec()
+	}
+
+	return result
+}
+
+func getDefaultUpgradePolicySpec() *upgrade_v1alpha1.DriverUpgradePolicySpec {
+	return &upgrade_v1alpha1.DriverUpgradePolicySpec{
+		AutoUpgrade:         true,
+		MaxParallelUpgrades: 1,
+		MaxUnavailable:      getDefaultMaxUnavailable(),
+		PodDeletion:         getDefaultPodDeletionSpec(),
+		WaitForCompletion:   getDefaultWaitForCompletionSpec(),
+		DrainSpec:           getDefaultDrainSpec(),
+	}
+}
+
+func getDefaultMaxUnavailable() *intstr.IntOrString {
+	defaultMaxUnavailable := intstr.FromString("25%")
+	return &defaultMaxUnavailable
+}
+
+func getDefaultPodDeletionSpec() *PodDeletionSpec {
+	return &PodDeletionSpec{
+		Force:          false,
+		TimeoutSecond:  300,
+		DeleteEmptyDir: false,
+	}
+}
+
+func getDefaultWaitForCompletionSpec() *WaitForCompletionSpec {
+	return &WaitForCompletionSpec{
+		PodSelector:   "",
+		TimeoutSecond: 0,
+	}
+}
+
+func getDefaultDrainSpec() *DrainSpec {
+	return &DrainSpec{
+		Enable:         false,
+		Force:          false,
+		PodSelector:    "",
+		TimeoutSecond:  300,
+		DeleteEmptyDir: false,
+	}
 }
