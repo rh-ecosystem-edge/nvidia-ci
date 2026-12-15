@@ -1,5 +1,5 @@
 {
-    "gpu-main-latest": "sha256:779c2c99c502083c2e2054a338a78cca810d24d0ab7dc610a02f123f7b770661",
+    "gpu-main-latest": "sha256:1fd71c4c4a8ee0c9a63f6b19c29b6ccca2e21910450883936e57ba6c34620839",
     "gpu-operator": {
         "26.3": "26.3.3",
         "26.7": "26.7.3"
