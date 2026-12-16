@@ -1,6 +1,13 @@
 {
   "4.22": [
     {
+      "num": 2133004419170570240,
+      "timestamp": 1797388091,
+      "status": "SUCCESS",
+      "url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-openshift-microshift-release-4.22-periodics-e2e-aws-ai-model-serving-nightly/2133004419170570240/",
+      "microshift_version": "4.22.0_0.nightly_2026_12_13_150750_20261214073347_2874834ecb"
+    },
+    {
       "num": 2132642086644617216,
       "timestamp": 1797300977,
       "status": "SUCCESS",
@@ -97,13 +104,6 @@
       "status": "SUCCESS",
       "url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-openshift-microshift-release-4.22-periodics-e2e-aws-ai-model-serving-nightly/2125756941782224896/",
       "microshift_version": "4.22.0_0.nightly_2026_11_10_072952_20261125085010_a2a5552c21"
-    },
-    {
-      "num": 2125394263381381120,
-      "timestamp": 1795572893,
-      "status": "SUCCESS",
-      "url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-openshift-microshift-release-4.22-periodics-e2e-aws-ai-model-serving-nightly/2125394263381381120/",
-      "microshift_version": "4.22.0_0.nightly_2026_11_10_072952_20261123073221_b2dc494ff8"
     }
   ],
   "4.21": [
