@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -610,6 +611,12 @@ func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 // and undoes ConfigMap changes from this test: delete only if created here;
 // otherwise restore the saved dcgm-metrics.csv key. If phase 2 never ran, the
 // ConfigMap is left untouched.
+//
+// CSV restore for a pre-existing dcgm-sanity-check always happens before any
+// exporter restart / Ready wait so a failed rollout cannot skip restore
+// (standalone runs on already-deployed clusters). Deletion of a test-created
+// temporary ConfigMap still waits for the DaemonSet to drop that reference
+// (and become Ready) first, then re-checks ClusterPolicy/DaemonSet refs.
 func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	if cleanup == nil {
 		return
@@ -622,13 +629,17 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 
 	restoringSanityName := cleanup.restoreConfigName == dcgmSanityCheckConfigMapName
 	modifiedExisting := cleanup.configMapTouched && !cleanup.configMapCreated
+	createdTemporary := cleanup.configMapTouched && cleanup.configMapCreated
+
+	if modifiedExisting {
+		// Restore saved CSV before restart/Ready in every branch.
+		restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
+	}
 
 	if restoringSanityName {
-		// ClusterPolicy still points at dcgm-sanity-check: restore CSV before
-		// remounting, then wait for that restored rollout.
-		if modifiedExisting {
-			restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
-		} else if cleanup.configMapTouched && cleanup.configMapCreated {
+		// ClusterPolicy still points at dcgm-sanity-check: remount restored CSV
+		// (or leave a test-created CM in place when that is the restore target).
+		if createdTemporary {
 			glog.V(gpuparams.GpuLogLevel).Infof(
 				"Leaving ConfigMap %s/%s in place; ClusterPolicy restores to that name",
 				nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
@@ -639,26 +650,51 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 		}
 		waitForDCGMExporterDaemonSetReady()
 	} else {
-		// Different original name: wait until the exporter drops the sanity
-		// ConfigMap reference before deleting or rewriting it.
+		// Different original name: wait for the exporter to drop the sanity
+		// ConfigMap reference (and become Ready) before deleting a temporary CM.
 		waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
 		waitForDCGMExporterDaemonSetReady()
-		if cleanup.configMapTouched {
-			if cleanup.configMapCreated {
-				err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
-					Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
-				if err != nil && !apierrors.IsNotFound(err) {
-					gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-						"failed to delete ConfigMap %s/%s: %v",
-						nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
-				}
-			} else {
-				restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
-			}
+		if createdTemporary {
+			deleteSanityCheckMetricsConfigMapIfUnreferenced()
 		}
 	}
 
 	waitForDCGMExporterReady()
+}
+
+// deleteSanityCheckMetricsConfigMapIfUnreferenced deletes the sanity ConfigMap
+// only when this test created it and neither ClusterPolicy nor the exporter
+// DaemonSet template still mounts that name.
+func deleteSanityCheckMetricsConfigMapIfUnreferenced() {
+	if currentDCGMExporterMetricsConfigName() == dcgmSanityCheckConfigMapName {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Skipping delete of ConfigMap %s/%s; ClusterPolicy still references it",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
+		return
+	}
+
+	ds, err := inittools.APIClient.DaemonSets(nvidiagpu.NvidiaGPUNamespace).
+		Get(context.TODO(), dcgmExporterDaemonSet, metav1.GetOptions{})
+	if err != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Skipping delete of ConfigMap %s/%s; failed to get DaemonSet %s for reference check: %v",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmExporterDaemonSet, err)
+		return
+	}
+	if daemonSetReflectsMetricsConfigName(ds.Spec.Template.Spec.Volumes, dcgmSanityCheckConfigMapName) {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Skipping delete of ConfigMap %s/%s; DaemonSet template still references it",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
+		return
+	}
+
+	delErr := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+		Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
+	if delErr != nil && !apierrors.IsNotFound(delErr) {
+		gomega.Expect(delErr).ToNot(gomega.HaveOccurred(),
+			"failed to delete ConfigMap %s/%s: %v",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, delErr)
+	}
 }
 
 // restartDCGMExporterDaemonSet triggers a rollout restart so pods remount ConfigMap data.
@@ -848,8 +884,16 @@ func waitForDCGMExporterDaemonSetReady() {
 }
 
 // compareTempFreshness queries timestamp(<temp metric>) and compares the numeric
-// sample value for one stable GPU series across rounds. Instant-vector Value[0]
-// is evaluation time and is intentionally not used for freshness.
+// sample value for one stable GPU series across rounds. Series identity is the
+// full label set; each sample is compared only to the previous sample from that
+// same series. Instant-vector Value[0] is evaluation time and is intentionally
+// not used for freshness.
+//
+// If the tracked series disappears (for example after an exporter pod restart
+// changes pod/instance labels), the baseline is abandoned without adopting
+// another series in the same round. A later round may lock onto a replacement
+// series and establish a new baseline; that first sample is never compared to
+// the previous series' timestamp.
 func compareTempFreshness(
 	client *http.Client,
 	thanosURL, bearerToken, tempFreshnessQuery string,
@@ -874,8 +918,16 @@ func compareTempFreshness(
 
 	ts, key := pickStableTempSeries(result.Data.Result, *stableSeriesKey)
 	if ts == nil {
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"stable GPU temp series %q not present in timestamp() result this round", *stableSeriesKey)
+		if *stableSeriesKey != "" {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"tracked GPU temp series %q missing this round (possible exporter restart); "+
+					"abandoning baseline without adopting a different series",
+				*stableSeriesKey)
+			abandonTempSeriesBaseline(stableSeriesKey, prevTimestamp, havePrev)
+		} else {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"no GPU temp series available in timestamp() result this round")
+		}
 		return false
 	}
 	if *stableSeriesKey == "" {
@@ -932,6 +984,15 @@ func compareTempFreshness(
 	return false
 }
 
+func abandonTempSeriesBaseline(stableSeriesKey *string, prevTimestamp *float64, havePrev *bool) {
+	*stableSeriesKey = ""
+	*prevTimestamp = 0
+	*havePrev = false
+}
+
+// pickStableTempSeries returns the series matching preferredKey (full label-set
+// key). With an empty preferredKey it locks onto the lexicographically smallest
+// key so the initial choice is stable across Prometheus result orderings.
 func pickStableTempSeries(results []thanosResult, preferredKey string) (*thanosResult, string) {
 	if preferredKey != "" {
 		for i := range results {
@@ -944,21 +1005,34 @@ func pickStableTempSeries(results []thanosResult, preferredKey string) (*thanosR
 	if len(results) == 0 {
 		return nil, ""
 	}
-	key := tempSeriesKey(results[0].Metric)
-	return &results[0], key
+	bestIdx := 0
+	bestKey := tempSeriesKey(results[0].Metric)
+	for i := 1; i < len(results); i++ {
+		key := tempSeriesKey(results[i].Metric)
+		if key < bestKey {
+			bestIdx = i
+			bestKey = key
+		}
+	}
+	return &results[bestIdx], bestKey
 }
 
+// tempSeriesKey identifies a Prometheus series by its full label set with
+// sorted keys so map iteration order cannot collide distinct series.
 func tempSeriesKey(labels map[string]string) string {
-	if uuid := labels["UUID"]; uuid != "" {
-		return "UUID=" + uuid
+	if len(labels) == 0 {
+		return ""
 	}
-	if gpu := labels["gpu"]; gpu != "" {
-		return "gpu=" + gpu
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
 	}
-	if name := labels["__name__"]; name != "" {
-		return "__name__=" + name
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+labels[k])
 	}
-	return fmt.Sprintf("%v", labels)
+	return strings.Join(parts, ",")
 }
 
 // requireNVIDIADCGMDashboard ensures the official NVIDIA DCGM OpenShift console
@@ -997,10 +1071,13 @@ func requireNVIDIADCGMDashboard() {
 }
 
 func findNVIDIADCGMDashboard() *corev1.ConfigMap {
-	cms, err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(metav1.NamespaceAll).List(
+	// Scope to dashboardConfigNamespace only; alternate DCGM dashboard names
+	// and data keys are still accepted within that namespace.
+	cms, err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(dashboardConfigNamespace).List(
 		context.TODO(), metav1.ListOptions{LabelSelector: consoleDashboardLabel})
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to list ConfigMaps with label %s", consoleDashboardLabel)
+		"failed to list ConfigMaps with label %s in namespace %s",
+		consoleDashboardLabel, dashboardConfigNamespace)
 
 	var (
 		populatedCanonical *corev1.ConfigMap

@@ -836,11 +836,14 @@ func AnyLabelInFilter(labels ...string) bool {
 	return false
 }
 
-// dcgmMonitoringSpecLabels is the full label set on
-// "Validate DCGM metrics via OpenShift Monitoring" (Describe LabelSuite "gpu"
-// plus the It labels). Used so retention follows whether that spec is selected,
+// dcgmMonitoringSpecLabels is the full inherited label set on
+// "Validate DCGM metrics via OpenShift Monitoring": Describe LabelSuite "gpu",
+// Context "deploy-gpu-with-dtk", plus the It labels. Used so retention follows
+// whether that spec is selected (including filters like deploy-gpu-with-dtk),
 // not a substring match on "gpu" alone.
-var dcgmMonitoringSpecLabels = []string{"gpu", "nvidia-ci:gpu", "dcgm-monitoring"}
+var dcgmMonitoringSpecLabels = []string{
+	"gpu", "deploy-gpu-with-dtk", "nvidia-ci:gpu", "dcgm-monitoring",
+}
 
 // labelFilterSelects reports whether filterQuery would select a spec that carries
 // all of specLabels (Ginkgo label-filter semantics, including && / !).

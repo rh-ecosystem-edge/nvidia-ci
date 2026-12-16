@@ -247,10 +247,12 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			// Chained follow-on labels: if any appear in the Ginkgo filter, Deploy
 			// deferred cleanup keeps the GPU Operator. DCGM retention is handled in
-			// ShouldKeepOperator via the DCGM monitoring spec's complete label set
-			// (gpu + nvidia-ci:gpu + dcgm-monitoring), so DCGM can be excluded without
-			// a false keep from a bare "gpu" substring. Empty/unset TEST_LABELS still
-			// keeps the operator for the full Ordered suite.
+			// ShouldKeepOperator via the DCGM monitoring spec's complete inherited
+			// label set (gpu + deploy-gpu-with-dtk + nvidia-ci:gpu + dcgm-monitoring),
+			// so DCGM can be excluded without a false keep from a bare "gpu"
+			// substring, and filters like deploy-gpu-with-dtk still retain the
+			// operator. Empty/unset TEST_LABELS still keeps the operator for the
+			// full Ordered suite.
 			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig",
 				"time-slicing", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
@@ -367,18 +369,18 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
-			// Register before fallible cleanup so a failed Expect still deletes the
-			// MachineSet (retain labels are honored inside cleanupScaledGPUMachineSet).
+			// Register before fallible NFD cleanup so a failed Expect still runs
+			// Operator and MachineSet teardown (LIFO: Operator, then MachineSet).
+			// MachineSet retain labels stay inside cleanupScaledGPUMachineSet;
+			// DCGM-spec retention is only for Ordered sibling Its via
+			// ShouldKeepOperator, not AfterAll suite teardown.
 			if cleanupAfterTest {
 				defer cleanupScaledGPUMachineSet()
+				defer cleanupGPUOperatorResources()
 			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
-			}
-			// Cleanup GPU Operator Resources, if requested
-			if cleanupAfterTest {
-				cleanupGPUOperatorResources()
 			}
 		})
 

@@ -11,6 +11,7 @@ func TestLabelFilterSelectsDCGMMonitoringSpec(t *testing.T) {
 		want   bool
 	}{
 		{name: "suite gpu selects DCGM", filter: "gpu", want: true},
+		{name: "deploy-gpu-with-dtk selects DCGM", filter: "deploy-gpu-with-dtk", want: true},
 		{name: "nvidia-ci:gpu selects DCGM", filter: "nvidia-ci:gpu", want: true},
 		{name: "dcgm-monitoring selects DCGM", filter: "dcgm-monitoring", want: true},
 		{name: "explicit exclude of dcgm does not select", filter: "nvidia-ci:gpu && !dcgm-monitoring", want: false},
