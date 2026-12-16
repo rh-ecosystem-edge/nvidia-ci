@@ -28,9 +28,15 @@ Do not search for other paths. If neither checkout exists, tell the user:
 >
 > For write access, clone your fork to `../openshift-release`, or provide its URL.
 
-Treat a local checkout as external context, not as part of this repository. Inspect only the relevant source configuration and generated job files. Do not scan the rest of `openshift/release`.
+Treat a local checkout as external context, not as part of this repository. Inspect only the relevant source configuration, generated job files, and root `AGENTS.md`. Do not scan the rest of `openshift/release`.
 
-Do not assume that a local checkout is current. Before you use it, check whether it is clean and current on `main`. If it is stale, dirty, or on another branch, ask whether to refresh it or use GitHub. Do not fetch, pull, rebase, reset, or switch branches without approval.
+Do not assume that a local checkout is current. Before you use it, check whether it is clean and current on `main`. If it is stale, dirty, or on another branch, ask the user to choose one of these options:
+
+- Review the existing checkout in place.
+- Refresh it to `main`.
+- Use GitHub.
+
+If the user selects the existing checkout as the intended review target, use it in place. Treat that selection as approval for any branch operations that you need. Do not require branch operations.
 
 For read-only work, use GitHub when no local checkout exists or the user does not want a refresh:
 
