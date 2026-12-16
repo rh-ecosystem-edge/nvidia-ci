@@ -214,16 +214,24 @@ func RunDefaultThenCustomMetricsPhases(
 	})
 	EnsureDefaultDCGMExporterMetricsConfig()
 	startBurn()
-	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
+	phase1Observed := pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
 		DefaultMetricSelectors(), tempTimestampQuery, "default")
 	stopBurn()
 
+	excludedSelector := pickExcludedDefaultSelector(phase1Observed)
+	gomega.Expect(excludedSelector).ToNot(gomega.BeEmpty(),
+		"phase 1 observed only TEMP/UTIL-overlapping families; need a default-only metric "+
+			"(power/FB) to prove the custom ConfigMap excludes other collectors")
+
 	ginkgo.By("Phase 2: custom dcgm-sanity-check ConfigMap with gpu-burn")
 	ApplySanityCheckMetricsConfig(sanityCleanup)
+	customAppliedAt := time.Now()
 	// Prefer waiting for exact custom series over a fixed sleep: regex selectors
 	// would otherwise also match leftover default-suffixed series from phase 1.
 	waitForMetricsPresent(thanosClient, thanosURL, bearerToken, pollInterval,
 		SanityCheckMetricSelectors(), "custom-config")
+	waitForMetricNotFreshlyScraped(thanosClient, thanosURL, bearerToken, excludedSelector,
+		customAppliedAt, pollInterval, "custom-config-exclusion")
 	startBurn()
 	pollDCGMMetrics(workloadStatus, thanosClient, thanosURL, bearerToken, pollInterval,
 		SanityCheckMetricSelectors(), dcgmSanityTempTimestampQuery, "custom-config")
@@ -263,7 +271,7 @@ func pollDCGMMetrics(
 	metricSelectors []string,
 	tempFreshnessQuery string,
 	phase string,
-) {
+) map[string]bool {
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
 		"DCGM metrics phase=%s poll interval %s (%d selectors)",
 		phase, pollInterval, len(metricSelectors))
@@ -284,21 +292,26 @@ func pollDCGMMetrics(
 			result, err := queryThanos(thanosClient, thanosURL, bearerToken, metric)
 			if err != nil {
 				glog.V(gpuparams.GpuLogLevel).Infof(
-					"Thanos query for %s failed (missing observation): %v", metric, err)
+					"Thanos phase=%s metric=%s query failed (missing observation): %v",
+					phase, metric, err)
 				continue
 			}
 			if result == nil {
 				glog.V(gpuparams.GpuLogLevel).Infof(
-					"Thanos query for %s returned nil result (missing observation)", metric)
+					"Thanos phase=%s metric=%s returned nil result (missing observation)",
+					phase, metric)
 				continue
 			}
 
-			raw, _ := json.MarshalIndent(result, "", "  ")
-			glog.V(gpuparams.Gpu100LogLevel).Infof("Thanos response for %s:\n%s", metric, string(raw))
+			sampleCount := len(result.Data.Result)
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"Thanos phase=%s metric=%s status=%s samples=%d",
+				phase, metric, result.Status, sampleCount)
 
-			if len(result.Data.Result) == 0 {
+			if sampleCount == 0 {
 				glog.V(gpuparams.GpuLogLevel).Infof(
-					"metric %s returned no time series (missing observation)", metric)
+					"Thanos phase=%s metric=%s returned no time series (missing observation)",
+					phase, metric)
 				continue
 			}
 
@@ -311,7 +324,8 @@ func pollDCGMMetrics(
 			}
 			if !validSample {
 				glog.V(gpuparams.GpuLogLevel).Infof(
-					"metric %s returned no valid sample values (missing observation)", metric)
+					"Thanos phase=%s metric=%s returned no valid sample values (missing observation)",
+					phase, metric)
 				continue
 			}
 			observedMetrics[metric] = true
@@ -388,6 +402,7 @@ func pollDCGMMetrics(
 		colorLog(colorGreen+colorBold,
 			fmt.Sprintf("DCGM metrics phase=%s OK: all %d metric families observed with advancing temp sample across %d round(s) (%d while Running)",
 				phase, len(metricSelectors), roundsCompleted, roundsWhileRunning)))
+	return observedMetrics
 }
 
 func missingMetricObservations(observed map[string]bool, metricSelectors []string) []string {
@@ -398,6 +413,84 @@ func missingMetricObservations(observed map[string]bool, metricSelectors []strin
 		}
 	}
 	return missing
+}
+
+// pickExcludedDefaultSelector returns a phase-1 default selector that was
+// observed and is not covered by the custom sanity TEMP/UTIL list, so phase 2
+// can prove those collectors stopped being freshly scraped.
+func pickExcludedDefaultSelector(phase1Observed map[string]bool) string {
+	for _, selector := range DefaultMetricSelectors() {
+		if selector == tempExposureQuery || strings.Contains(selector, "GPU_UTIL") {
+			continue
+		}
+		if phase1Observed[selector] {
+			return selector
+		}
+	}
+	return ""
+}
+
+// waitForMetricNotFreshlyScraped polls timestamp(selector) until no series has a
+// scrape time at/after notBefore (custom-config apply time), or fails on timeout.
+// Stale Prometheus series from phase 1 are allowed; a fresh scrape would mean the
+// custom collector list did not take effect.
+func waitForMetricNotFreshlyScraped(
+	thanosClient *http.Client,
+	thanosURL, bearerToken, selector string,
+	notBefore time.Time,
+	pollInterval time.Duration,
+	phase string,
+) {
+	ginkgo.By(fmt.Sprintf(
+		"Waiting for excluded metric %s to stop receiving fresh scrapes after %s (phase=%s)",
+		selector, notBefore.Format(time.RFC3339), phase))
+
+	tsQuery := "timestamp(" + selector + ")"
+	deadline := time.Now().Add(dcgmCustomMetricsAppearTimeout)
+	for {
+		result, err := queryThanos(thanosClient, thanosURL, bearerToken, tsQuery)
+		sampleCount := 0
+		freshCount := 0
+		if err == nil && result != nil {
+			sampleCount = len(result.Data.Result)
+			for _, ts := range result.Data.Result {
+				if len(ts.Value) < 2 {
+					continue
+				}
+				scrapeUnix, parseErr := parsePromTimestamp(ts.Value[1])
+				if parseErr != nil {
+					continue
+				}
+				if !time.Unix(int64(scrapeUnix), 0).Before(notBefore) {
+					freshCount++
+				}
+			}
+		}
+		status := "error"
+		if err == nil && result != nil {
+			status = result.Status
+		}
+		glog.V(gpuparams.Gpu10LogLevel).Infof(
+			"Thanos phase=%s metric=%s status=%s samples=%d fresh_since_custom=%d",
+			phase, selector, status, sampleCount, freshCount)
+
+		if err == nil && freshCount == 0 {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"Excluded metric %s has no fresh scrapes after custom config (phase=%s)",
+				selector, phase)
+			return
+		}
+		if time.Now().After(deadline) {
+			ginkgo.Fail(fmt.Sprintf(
+				"timed out after %s waiting for excluded metric %s to stop fresh scrapes "+
+					"(phase=%s, fresh_since_custom=%d); custom ConfigMap may not have taken effect",
+				dcgmCustomMetricsAppearTimeout, selector, phase, freshCount))
+		}
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Waiting %s for excluded metric %s to go stale (phase=%s, fresh=%d)",
+			pollInterval, selector, phase, freshCount)
+		time.Sleep(pollInterval)
+	}
 }
 
 // waitForMetricsPresent polls Thanos until every selector returns at least one
@@ -416,7 +509,19 @@ func waitForMetricsPresent(
 		missing := make([]string, 0, len(metricSelectors))
 		for _, metric := range metricSelectors {
 			result, err := queryThanos(thanosClient, thanosURL, bearerToken, metric)
-			if err != nil || result == nil || len(result.Data.Result) == 0 {
+			sampleCount := 0
+			if err == nil && result != nil {
+				sampleCount = len(result.Data.Result)
+			}
+			status := "error"
+			if err == nil && result != nil {
+				status = result.Status
+			}
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"Thanos phase=%s metric=%s status=%s samples=%d",
+				phase, metric, status, sampleCount)
+
+			if err != nil || result == nil || sampleCount == 0 {
 				missing = append(missing, metric)
 				continue
 			}
@@ -979,13 +1084,15 @@ func fetchDCGMDashboardJSON() (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		return "", fmt.Errorf("dashboard download HTTP %d from %s", resp.StatusCode, dcgmDashboardJSONURL)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", err
 	}
+	glog.V(gpuparams.Gpu10LogLevel).Infof(
+		"Downloaded DCGM dashboard JSON status=%d bytes=%d", resp.StatusCode, len(body))
 	return string(body), nil
 }
 
@@ -1269,7 +1376,7 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 
 	query := url.Values{"query": {metricName}}
 	reqURL := fmt.Sprintf("%s/api/v1/query?%s", baseURL, query.Encode())
-	glog.V(gpuparams.GpuLogLevel).Infof("GET %s", reqURL)
+	glog.V(gpuparams.GpuLogLevel).Infof("GET metric=%s", metricName)
 
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -1279,7 +1386,7 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("thanos query failed: %w", err)
+		return nil, fmt.Errorf("thanos query failed for metric %s: %w", metricName, err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -1289,21 +1396,24 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 
 	body, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", readErr)
+		return nil, fmt.Errorf("failed to read Thanos response for metric %s: %w", metricName, readErr)
 	}
 	glog.V(gpuparams.Gpu100LogLevel).Infof(
-		"Thanos HTTP status=%d body:\n%s", resp.StatusCode, string(body))
+		"Thanos metric=%s HTTP status=%d bytes=%d", metricName, resp.StatusCode, len(body))
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("thanos returned %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("thanos metric=%s HTTP status=%d bytes=%d",
+			metricName, resp.StatusCode, len(body))
 	}
 
 	var result thanosResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+		return nil, fmt.Errorf("failed to decode Thanos response for metric %s (bytes=%d): %w",
+			metricName, len(body), err)
 	}
 	if result.Status != "success" {
-		return nil, fmt.Errorf("thanos query status: %s", result.Status)
+		return nil, fmt.Errorf("thanos metric=%s query status=%s samples=%d",
+			metricName, result.Status, len(result.Data.Result))
 	}
 	return &result, nil
 }
