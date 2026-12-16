@@ -1,6 +1,7 @@
 package dcgm
 
 import (
+	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -89,6 +90,56 @@ func TestTimeFromUnixFloatPreservesFractionalSeconds(t *testing.T) {
 	}
 	if freshSample.Before(notBefore) {
 		t.Fatalf("sample at N+0.700s should be fresh relative to notBefore N+0.400s")
+	}
+}
+
+func TestClassifyExcludedMetricFreshness(t *testing.T) {
+	notBefore := timeFromUnixFloat(1_700_000_000.400)
+
+	emptyVector := &thanosResponse{Status: "success"}
+	emptyVector.Data.ResultType = "vector"
+
+	allStale := &thanosResponse{Status: "success"}
+	allStale.Data.ResultType = "vector"
+	allStale.Data.Result = []thanosResult{{
+		Value: []interface{}{float64(1_700_000_000), "1700000000.300"},
+	}}
+
+	fresh := &thanosResponse{Status: "success"}
+	fresh.Data.ResultType = "vector"
+	fresh.Data.Result = []thanosResult{{
+		Value: []interface{}{float64(1_700_000_000), "1700000000.700"},
+	}}
+
+	unreadable := &thanosResponse{Status: "success"}
+	unreadable.Data.ResultType = "vector"
+	unreadable.Data.Result = []thanosResult{{
+		Value: []interface{}{float64(1_700_000_000)},
+	}}
+
+	cases := []struct {
+		name      string
+		result    *thanosResponse
+		err       error
+		wantRetry bool
+	}{
+		{name: "query error retries", err: fmt.Errorf("store unavailable"), wantRetry: true},
+		{name: "nil response retries", wantRetry: true},
+		{name: "non-success status retries", result: &thanosResponse{Status: "error"}, wantRetry: true},
+		{name: "valid empty vector succeeds", result: emptyVector, wantRetry: false},
+		{name: "all timestamps before cutoff succeed", result: allStale, wantRetry: false},
+		{name: "fresh timestamp retries", result: fresh, wantRetry: true},
+		{name: "unreadable timestamp retries", result: unreadable, wantRetry: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := classifyExcludedMetricFreshness(tc.result, tc.err, notBefore)
+			if obs.retry != tc.wantRetry {
+				t.Fatalf("classifyExcludedMetricFreshness() retry=%v reason=%q, want retry=%v",
+					obs.retry, obs.reason, tc.wantRetry)
+			}
+		})
 	}
 }
 

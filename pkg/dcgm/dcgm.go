@@ -112,8 +112,9 @@ func colorLog(color, message string) string {
 }
 
 type thanosResponse struct {
-	Status string `json:"status"`
-	Data   struct {
+	Status   string   `json:"status"`
+	Warnings []string `json:"warnings,omitempty"`
+	Data     struct {
 		ResultType string         `json:"resultType"`
 		Result     []thanosResult `json:"result"`
 	} `json:"data"`
@@ -443,6 +444,10 @@ func pickExcludedDefaultSelector(phase1Observed map[string]bool) string {
 // scrape time at/after notBefore (custom-config apply time), or fails on timeout.
 // Stale Prometheus series from phase 1 are allowed; a fresh scrape would mean the
 // custom collector list did not take effect.
+//
+// Missing/invalid query results and any unreadable series timestamp trigger a
+// retry. Success requires a valid empty vector, or a valid vector whose scrape
+// timestamps all predate notBefore.
 func waitForMetricNotFreshlyScraped(
 	thanosClient *http.Client,
 	thanosURL, bearerToken, selector string,
@@ -458,50 +463,106 @@ func waitForMetricNotFreshlyScraped(
 	deadline := time.Now().Add(dcgmCustomMetricsAppearTimeout)
 	for {
 		result, err := queryThanos(thanosClient, thanosURL, bearerToken, tsQuery)
-		sampleCount := 0
-		freshCount := 0
-		if err == nil && result != nil {
-			sampleCount = len(result.Data.Result)
-			for _, ts := range result.Data.Result {
-				if len(ts.Value) < 2 {
-					continue
-				}
-				scrapeUnix, parseErr := parsePromTimestamp(ts.Value[1])
-				if parseErr != nil {
-					continue
-				}
-				// Keep fractional seconds from timestamp(); truncating to int64
-				// would treat N+0.3s as equal to N and mis-label relative to notBefore.
-				if !timeFromUnixFloat(scrapeUnix).Before(notBefore) {
-					freshCount++
-				}
-			}
-		}
-		status := "error"
-		if err == nil && result != nil {
-			status = result.Status
-		}
+		obs := classifyExcludedMetricFreshness(result, err, notBefore)
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
-			"Thanos phase=%s metric=%s status=%s samples=%d fresh_since_custom=%d",
-			phase, selector, status, sampleCount, freshCount)
+			"Thanos phase=%s metric=%s status=%s samples=%d fresh_since_custom=%d unreadable=%d retry=%v (%s)",
+			phase, selector, obs.status, obs.sampleCount, obs.freshCount, obs.unreadable, obs.retry, obs.reason)
 
-		if err == nil && freshCount == 0 {
+		if !obs.retry {
 			glog.V(gpuparams.Gpu10LogLevel).Infof(
-				"Excluded metric %s has no fresh scrapes after custom config (phase=%s)",
-				selector, phase)
+				"Excluded metric %s has no fresh scrapes after custom config (phase=%s, samples=%d)",
+				selector, phase, obs.sampleCount)
 			return
 		}
 		if time.Now().After(deadline) {
 			ginkgo.Fail(fmt.Sprintf(
 				"timed out after %s waiting for excluded metric %s to stop fresh scrapes "+
-					"(phase=%s, fresh_since_custom=%d); custom ConfigMap may not have taken effect",
-				dcgmCustomMetricsAppearTimeout, selector, phase, freshCount))
+					"(phase=%s, fresh_since_custom=%d, unreadable=%d, reason=%s); "+
+					"custom ConfigMap may not have taken effect",
+				dcgmCustomMetricsAppearTimeout, selector, phase, obs.freshCount, obs.unreadable, obs.reason))
 		}
 		glog.V(gpuparams.GpuLogLevel).Infof(
-			"Waiting %s for excluded metric %s to go stale (phase=%s, fresh=%d)",
-			pollInterval, selector, phase, freshCount)
+			"Waiting %s for excluded metric %s to go stale (phase=%s, fresh=%d, unreadable=%d)",
+			pollInterval, selector, phase, obs.freshCount, obs.unreadable)
 		time.Sleep(pollInterval)
 	}
+}
+
+// excludedMetricFreshness is the outcome of one exclusion scrape observation.
+type excludedMetricFreshness struct {
+	status      string
+	sampleCount int
+	freshCount  int
+	unreadable  int
+	retry       bool
+	reason      string
+}
+
+// classifyExcludedMetricFreshness decides whether an exclusion poll may succeed.
+// Query failures, nil/invalid responses, and any unreadable series timestamp
+// require a retry. A valid empty vector, or a valid vector with every scrape
+// timestamp before notBefore, is success.
+func classifyExcludedMetricFreshness(
+	result *thanosResponse,
+	err error,
+	notBefore time.Time,
+) excludedMetricFreshness {
+	if err != nil {
+		return excludedMetricFreshness{
+			status: "error",
+			retry:  true,
+			reason: err.Error(),
+		}
+	}
+	if result == nil {
+		return excludedMetricFreshness{
+			status: "error",
+			retry:  true,
+			reason: "nil Thanos response",
+		}
+	}
+	obs := excludedMetricFreshness{
+		status:      result.Status,
+		sampleCount: len(result.Data.Result),
+	}
+	if result.Status != "success" {
+		obs.retry = true
+		obs.reason = fmt.Sprintf("query status=%s", result.Status)
+		return obs
+	}
+	if obs.sampleCount == 0 {
+		obs.reason = "valid empty vector"
+		return obs
+	}
+
+	for _, ts := range result.Data.Result {
+		if len(ts.Value) < 2 {
+			obs.unreadable++
+			continue
+		}
+		scrapeUnix, parseErr := parsePromTimestamp(ts.Value[1])
+		if parseErr != nil {
+			obs.unreadable++
+			continue
+		}
+		// Keep fractional seconds from timestamp(); truncating to int64
+		// would treat N+0.3s as equal to N and mis-label relative to notBefore.
+		if !timeFromUnixFloat(scrapeUnix).Before(notBefore) {
+			obs.freshCount++
+		}
+	}
+	if obs.unreadable > 0 {
+		obs.retry = true
+		obs.reason = fmt.Sprintf("%d series with missing/unreadable scrape timestamps", obs.unreadable)
+		return obs
+	}
+	if obs.freshCount > 0 {
+		obs.retry = true
+		obs.reason = fmt.Sprintf("%d series still scraped at/after cutoff", obs.freshCount)
+		return obs
+	}
+	obs.reason = "all series scrape timestamps predate cutoff"
+	return obs
 }
 
 // waitForMetricsPresent polls Thanos until every selector returns at least one
@@ -1419,17 +1480,24 @@ func cleanupMetricsRBAC(cleanup *metricsRBACCleanup) {
 		return
 	}
 	ginkgo.By("Cleaning up DCGM metrics RBAC resources created by this run")
+
+	// Attempt both deletions independently, then report combined failures.
+	// NotFound is treated as success inside the helpers.
+	var errs []error
 	if cleanup.crbCreated {
 		if err := deleteClusterRoleBindingIfUIDMatches(cleanup.crbName, cleanup.crbUID); err != nil {
-			glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding delete: %v", err)
+			errs = append(errs, fmt.Errorf("ClusterRoleBinding %s: %w", cleanup.crbName, err))
 		}
 	}
 	if cleanup.saCreated {
 		if err := deleteServiceAccountIfUIDMatches(
 			nvidiagpu.NvidiaGPUNamespace, cleanup.saName, cleanup.saUID); err != nil {
-			glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount delete: %v", err)
+			errs = append(errs, fmt.Errorf("ServiceAccount %s/%s: %w",
+				nvidiagpu.NvidiaGPUNamespace, cleanup.saName, err))
 		}
 	}
+	gomega.Expect(errors.Join(errs...)).ToNot(gomega.HaveOccurred(),
+		"failed to clean up DCGM metrics RBAC resources created by this run")
 }
 
 func deleteClusterRoleBindingIfUIDMatches(name string, uid types.UID) error {
@@ -1447,10 +1515,14 @@ func deleteClusterRoleBindingIfUIDMatches(name string, uid types.UID) error {
 			name, current.UID, uid)
 		return nil
 	}
-	return inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
+	err = inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
 		Delete(context.TODO(), name, metav1.DeleteOptions{
 			Preconditions: &metav1.Preconditions{UID: &uid},
 		})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func deleteServiceAccountIfUIDMatches(namespace, name string, uid types.UID) error {
@@ -1468,10 +1540,14 @@ func deleteServiceAccountIfUIDMatches(namespace, name string, uid types.UID) err
 			namespace, name, current.UID, uid)
 		return nil
 	}
-	return inittools.APIClient.ServiceAccounts(namespace).
+	err = inittools.APIClient.ServiceAccounts(namespace).
 		Delete(context.TODO(), name, metav1.DeleteOptions{
 			Preconditions: &metav1.Preconditions{UID: &uid},
 		})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func waitForDCGMExporterReady() {
@@ -1654,6 +1730,23 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 	if result.Status != "success" {
 		return nil, fmt.Errorf("thanos metric=%s query status=%s samples=%d",
 			metricName, result.Status, len(result.Data.Result))
+	}
+	// Treat store warnings / unexpected result types as invalid so callers retry
+	// instead of interpreting incomplete data as "no series" / "not fresh".
+	if len(result.Warnings) > 0 {
+		return nil, fmt.Errorf("thanos metric=%s returned warnings (partial or incomplete data): %v",
+			metricName, result.Warnings)
+	}
+	switch result.Data.ResultType {
+	case "", "vector", "matrix":
+		// Instant queries use vector; allow empty ResultType with an empty result.
+		if result.Data.ResultType == "" && len(result.Data.Result) > 0 {
+			return nil, fmt.Errorf("thanos metric=%s missing resultType with %d samples",
+				metricName, len(result.Data.Result))
+		}
+	default:
+		return nil, fmt.Errorf("thanos metric=%s unexpected resultType=%q samples=%d",
+			metricName, result.Data.ResultType, len(result.Data.Result))
 	}
 	return &result, nil
 }

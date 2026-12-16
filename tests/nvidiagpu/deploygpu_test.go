@@ -355,6 +355,19 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				mig.ParseCLIParameters()
 				mig.LogCLIParameterValues()
 			}
+
+			// Register operator/OLM teardown via BeforeAll DeferCleanup (CleanupAfterAll),
+			// not AfterAll. On Ginkgo v2.32.1, AfterAll runs before the final It's
+			// DeferCleanup (onsi/ginkgo#1284); deleting ClusterPolicy in AfterAll would
+			// make DCGM's metrics-config restore fail after both phases passed.
+			// CleanupAfterEach (DCGM restore) runs in the Defer* pass before
+			// CleanupAfterAll, so ClusterPolicy still exists for restore; then these
+			// run LIFO: ClusterPolicy delete, then native-DRA+OLM (CSV/Sub/OG/NS).
+			// Resources are still removed when cleanupAfterTest is set.
+			if cleanupAfterTest {
+				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
+				DeferCleanup(cleanupClusterPolicy)
+			}
 		})
 
 		BeforeEach(func() {
@@ -369,22 +382,15 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
-			// Register teardowns before fallible NFD cleanup. Burn resources and
-			// MachineSet stay independent of operator/OLM cleanup. CSV/Subscription/
-			// OperatorGroup/namespace are gated behind successful GPUCluster and
-			// NVIDIADriver deletion (see cleanupOLMResourcesAfterNativeDRA) so the
-			// operator controller is not removed before those CRs clear finalizers.
-			// LIFO on success: ClusterPolicy → native DRA+OLM → burn → MachineSet.
-			// MachineSet retain labels stay inside cleanupScaledGPUMachineSet;
-			// DCGM-spec retention is only for Ordered sibling Its via
-			// ShouldKeepOperator, not AfterAll teardown.
+			// Burn resources and MachineSet stay here (independent of operator/OLM
+			// CleanupAfterAll). MachineSet retain labels stay inside
+			// cleanupScaledGPUMachineSet; DCGM-spec retention is only for Ordered
+			// sibling Its via ShouldKeepOperator, not suite teardown.
 			if cleanupAfterTest {
 				defer cleanupScaledGPUMachineSet()
 				defer cleanupGPUBurnNamespace()
 				defer cleanupGPUBurnConfigmap()
 				defer cleanupGPUBurnPod()
-				defer cleanupOLMResourcesAfterNativeDRA()
-				defer cleanupClusterPolicy()
 			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
@@ -1927,7 +1933,9 @@ func cleanupScaledGPUMachineSet() {
 // only then tears down CSV, Subscription, OperatorGroup and the operator namespace.
 // Those OLM steps share one gated sequence so a failed native-DRA delete still
 // reports via Expect and skips CSV/namespace teardown (operator must remain to
-// clear finalizers). Burn-resource and MachineSet cleanup stay outside this gate.
+// clear finalizers). Registered from BeforeAll via DeferCleanup after
+// cleanupClusterPolicy so ClusterPolicy is removed first; burn-resource and
+// MachineSet cleanup stay in AfterAll outside this gate.
 func cleanupOLMResourcesAfterNativeDRA() {
 	cleanupNativeDRAResources()
 	cleanupCSV()
