@@ -10,6 +10,41 @@ Golang + Ginkgo automation/CI framework for testing NVIDIA GPU Operator and Netw
 
 For planning or delivering NVIDIA feature verification and automation, start with [docs/feature-verification-workflow.md](docs/feature-verification-workflow.md). The `nvidia-verification` skill is the main coordinator; invoke a phase skill directly only when its phase and scope are already clear. This file remains the authority for repository-specific commands, layout, and test mechanics; the workflow links here instead of duplicating them.
 
+## Companion CI repository
+
+The Prow jobs that run this repository live in the separate upstream repository [`openshift/release`](https://github.com/openshift/release). Use the companion repository when work may affect test suite names, labels, commands, dependencies, `TEST_FEATURES`, `TEST_LABELS`, Ginkgo labels, `scripts/test-runner.sh`, `make run-tests`, test images, OpenShift versions, branch variants, job scheduling, Prow, ci-operator, presubmits, or periodics.
+
+The source configuration is authoritative at [`ci-operator/config/rh-ecosystem-edge/nvidia-ci`](https://github.com/openshift/release/tree/main/ci-operator/config/rh-ecosystem-edge/nvidia-ci). Generated jobs live at [`ci-operator/jobs/rh-ecosystem-edge/nvidia-ci`](https://github.com/openshift/release/tree/main/ci-operator/jobs/rh-ecosystem-edge/nvidia-ci).
+
+Look for a local checkout in this order:
+
+1. `../openshift-release`
+2. `../release`
+
+Do not search for other paths. If neither checkout exists, tell the user:
+
+> For read-only work, clone upstream with:
+> `git clone https://github.com/openshift/release.git ../openshift-release`
+>
+> For write access, clone your fork to `../openshift-release`, or provide its URL.
+
+Treat a local checkout as external context, not as part of this repository. Inspect only the relevant source configuration and generated job files. Do not scan the rest of `openshift/release`.
+
+Do not assume that a local checkout is current. Before you use it, check whether it is clean and current on `main`. If it is stale, dirty, or on another branch, ask whether to refresh it or use GitHub. Do not fetch, pull, rebase, reset, or switch branches without approval.
+
+For read-only work, use GitHub when no local checkout exists or the user does not want a refresh:
+
+- Source configuration: https://github.com/openshift/release/tree/main/ci-operator/config/rh-ecosystem-edge/nvidia-ci
+- Generated jobs: https://github.com/openshift/release/tree/main/ci-operator/jobs/rh-ecosystem-edge/nvidia-ci
+- Nested agent instructions: https://raw.githubusercontent.com/openshift/release/main/ci-operator/config/rh-ecosystem-edge/nvidia-ci/AGENTS.md
+- Raw files: https://raw.githubusercontent.com/openshift/release/main/<path>
+
+Before you use or change the companion configuration, read the nested `AGENTS.md` in `ci-operator/config/rh-ecosystem-edge/nvidia-ci`.
+
+Change only files under `ci-operator/config/rh-ecosystem-edge/nvidia-ci`. Do not change files under `ci-operator/jobs/rh-ecosystem-edge/nvidia-ci` by hand. Run `make update` in the `openshift/release` checkout after you change source configuration. Commit the source and generated changes together.
+
+For edits, use a writable fork. If the local checkout points to the upstream repository or does not allow writes, ask the user for a fork or approval to continue.
+
 ## Common commands
 
 ```bash
