@@ -45,8 +45,8 @@ const (
 	consoleDashboardLabel     = consoleDashboardLabelKey + "=true"
 	// Official Grafana dashboard JSON used by NVIDIA OpenShift docs.
 	dcgmDashboardJSONURL   = "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/main/grafana/dcgm-exporter-dashboard.json"
-	saName                 = "dcgm-metrics-test-reader"
-	crbName                = "dcgm-metrics-test-monitoring-view"
+	saNamePrefix           = "dcgm-metrics-test-reader"
+	crbNamePrefix          = "dcgm-metrics-test-monitoring-view"
 	tokenExpirationSeconds = int64(3600)
 	tempExposureQuery      = `{__name__=~"DCGM_FI_DEV_GPU_TEMP.*"}`
 	// timestamp() returns the scrape/sample time as the numeric value, which is
@@ -64,6 +64,7 @@ const (
 	// Volume name used by GPU Operator TransformDCGMExporter for custom metrics.
 	dcgmMetricsConfigVolumeName  = "metrics-config"
 	dcgmSanityCheckConfigMapName = "dcgm-sanity-check"
+	dcgmMetricsCSVKey            = "dcgm-metrics.csv"
 	dcgmSanityCheckMetricsCSV    = "" +
 		"DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).\n" +
 		"DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).\n"
@@ -186,10 +187,13 @@ func RunDefaultThenCustomMetricsPhases(
 	EnsureDCGMMetricsPrerequisites()
 
 	ginkgo.By("Setting up metrics RBAC and waiting for DCGM exporter")
-	ginkgo.DeferCleanup(cleanupMetricsRBAC)
-	gomega.Expect(createMetricsRBAC()).ToNot(gomega.HaveOccurred(),
+	var metricsRBAC *metricsRBACCleanup
+	ginkgo.DeferCleanup(func() { cleanupMetricsRBAC(metricsRBAC) })
+	var err error
+	metricsRBAC, err = createMetricsRBAC()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to create DCGM metrics RBAC resources")
-	bearerToken, err := createMetricsBearerToken()
+	bearerToken, err := createMetricsBearerToken(metricsRBAC.saName)
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to obtain bearer token for Thanos queries")
 	gomega.Expect(bearerToken).ToNot(gomega.BeEmpty(),
@@ -245,10 +249,13 @@ func TestDCGMMetrics(workloadStatus func() (WorkloadStatus, error), burnTimeSec 
 	EnsureDCGMMetricsPrerequisites()
 
 	ginkgo.By("Setting up metrics RBAC and waiting for DCGM exporter")
-	ginkgo.DeferCleanup(cleanupMetricsRBAC)
-	gomega.Expect(createMetricsRBAC()).ToNot(gomega.HaveOccurred(),
+	var metricsRBAC *metricsRBACCleanup
+	ginkgo.DeferCleanup(func() { cleanupMetricsRBAC(metricsRBAC) })
+	var err error
+	metricsRBAC, err = createMetricsRBAC()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to create DCGM metrics RBAC resources")
-	bearerToken, err := createMetricsBearerToken()
+	bearerToken, err := createMetricsBearerToken(metricsRBAC.saName)
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to obtain bearer token for Thanos queries")
 	gomega.Expect(bearerToken).ToNot(gomega.BeEmpty(),
@@ -461,7 +468,9 @@ func waitForMetricNotFreshlyScraped(
 				if parseErr != nil {
 					continue
 				}
-				if !time.Unix(int64(scrapeUnix), 0).Before(notBefore) {
+				// Keep fractional seconds from timestamp(); truncating to int64
+				// would treat N+0.3s as equal to N and mis-label relative to notBefore.
+				if !timeFromUnixFloat(scrapeUnix).Before(notBefore) {
 					freshCount++
 				}
 			}
@@ -564,12 +573,15 @@ func EnsureDefaultDCGMExporterMetricsConfig() {
 }
 
 // sanityCheckMetricsCleanup tracks ClusterPolicy restore and whether this test
-// created or only modified the dcgm-sanity-check ConfigMap.
+// created or only modified the dcgm-sanity-check ConfigMap. For a pre-existing
+// ConfigMap, only the dcgm-metrics.csv key is recorded so restore cannot wipe
+// unrelated keys added or changed while the test ran.
 type sanityCheckMetricsCleanup struct {
-	restoreConfigName string
-	configMapTouched  bool
-	configMapCreated  bool
-	originalCMData    map[string]string
+	restoreConfigName  string
+	configMapTouched   bool
+	configMapCreated   bool
+	hadMetricsCSVKey   bool
+	originalMetricsCSV string
 }
 
 // ApplySanityCheckMetricsConfig creates or updates dcgm-sanity-check, points
@@ -578,11 +590,12 @@ type sanityCheckMetricsCleanup struct {
 func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	ginkgo.By(fmt.Sprintf("Creating ConfigMap %s/%s",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName))
-	created, originalData := ensureSanityCheckMetricsConfigMap()
+	created, hadCSVKey, originalCSV := ensureSanityCheckMetricsConfigMap()
 	if cleanup != nil {
 		cleanup.configMapTouched = true
 		cleanup.configMapCreated = created
-		cleanup.originalCMData = originalData
+		cleanup.hadMetricsCSVKey = hadCSVKey
+		cleanup.originalMetricsCSV = originalCSV
 	}
 
 	ginkgo.By(fmt.Sprintf("Patching ClusterPolicy dcgmExporter.config.name=%s",
@@ -595,8 +608,8 @@ func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 
 // CleanupSanityCheckMetricsConfig restores ClusterPolicy dcgmExporter.config.name
 // and undoes ConfigMap changes from this test: delete only if created here;
-// otherwise restore pre-existing data. If phase 2 never ran, the ConfigMap is
-// left untouched (including when restoreConfigName is dcgm-sanity-check).
+// otherwise restore the saved dcgm-metrics.csv key. If phase 2 never ran, the
+// ConfigMap is left untouched.
 func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	if cleanup == nil {
 		return
@@ -606,35 +619,41 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
 		cleanup.restoreConfigName))
 	setDCGMExporterMetricsConfigName(cleanup.restoreConfigName)
-	// Wait until the DaemonSet template reflects restoreConfigName before
-	// deleting or rewriting the sanity ConfigMap.
-	waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
-	waitForDCGMExporterDaemonSetReady()
 
-	if cleanup.configMapTouched {
-		switch {
-		case cleanup.configMapCreated && cleanup.restoreConfigName == dcgmSanityCheckConfigMapName:
-			// Original ClusterPolicy pointed at this name; keep the ConfigMap.
+	restoringSanityName := cleanup.restoreConfigName == dcgmSanityCheckConfigMapName
+	modifiedExisting := cleanup.configMapTouched && !cleanup.configMapCreated
+
+	if restoringSanityName {
+		// ClusterPolicy still points at dcgm-sanity-check: restore CSV before
+		// remounting, then wait for that restored rollout.
+		if modifiedExisting {
+			restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
+		} else if cleanup.configMapTouched && cleanup.configMapCreated {
 			glog.V(gpuparams.GpuLogLevel).Infof(
 				"Leaving ConfigMap %s/%s in place; ClusterPolicy restores to that name",
 				nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
-		case cleanup.configMapCreated:
-			err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
-				Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
-			if err != nil && !apierrors.IsNotFound(err) {
-				gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-					"failed to delete ConfigMap %s/%s: %v",
-					nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
-			}
-		default:
-			restoreSanityCheckMetricsConfigMapData(cleanup.originalCMData)
-			// GPU Operator mounts metrics ConfigMaps with subPath, so a data-only
-			// restore is not visible to running exporter pods. When ClusterPolicy
-			// still points at dcgm-sanity-check, restart exporters to remount the
-			// restored counters.
-			if cleanup.restoreConfigName == dcgmSanityCheckConfigMapName {
-				restartDCGMExporterDaemonSet()
-				waitForDCGMExporterDaemonSetReady()
+		}
+		waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
+		if modifiedExisting {
+			restartDCGMExporterDaemonSet()
+		}
+		waitForDCGMExporterDaemonSetReady()
+	} else {
+		// Different original name: wait until the exporter drops the sanity
+		// ConfigMap reference before deleting or rewriting it.
+		waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
+		waitForDCGMExporterDaemonSetReady()
+		if cleanup.configMapTouched {
+			if cleanup.configMapCreated {
+				err := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
+					Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
+				if err != nil && !apierrors.IsNotFound(err) {
+					gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+						"failed to delete ConfigMap %s/%s: %v",
+						nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+				}
+			} else {
+				restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
 			}
 		}
 	}
@@ -672,9 +691,10 @@ func currentDCGMExporterMetricsConfigName() string {
 }
 
 // ensureSanityCheckMetricsConfigMap creates or updates the sanity ConfigMap.
-// created is true when this call created it; otherwise originalData is a copy of
-// the pre-existing ConfigMap.Data for later restore.
-func ensureSanityCheckMetricsConfigMap() (created bool, originalData map[string]string) {
+// created is true when this call created it. For a pre-existing ConfigMap,
+// hadMetricsCSVKey / originalMetricsCSV record only the dcgm-metrics.csv key
+// so cleanup can restore or delete that key without touching unrelated data.
+func ensureSanityCheckMetricsConfigMap() (created, hadMetricsCSVKey bool, originalMetricsCSV string) {
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(getErr) {
@@ -684,32 +704,40 @@ func ensureSanityCheckMetricsConfigMap() (created bool, originalData map[string]
 				Namespace: nvidiagpu.NvidiaGPUNamespace,
 			},
 			Data: map[string]string{
-				"dcgm-metrics.csv": dcgmSanityCheckMetricsCSV,
+				dcgmMetricsCSVKey: dcgmSanityCheckMetricsCSV,
 			},
 		}
 		_, err := cmClient.Create(context.TODO(), cm, metav1.CreateOptions{})
 		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 			"failed to create ConfigMap %s/%s: %v",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
-		return true, nil
+		return true, false, ""
 	}
 	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
 		"failed to get ConfigMap %s/%s: %v",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
 
-	originalData = copyStringMap(existing.Data)
+	if existing.Data != nil {
+		if val, ok := existing.Data[dcgmMetricsCSVKey]; ok {
+			hadMetricsCSVKey = true
+			originalMetricsCSV = val
+		}
+	}
 	if existing.Data == nil {
 		existing.Data = map[string]string{}
 	}
-	existing.Data["dcgm-metrics.csv"] = dcgmSanityCheckMetricsCSV
+	existing.Data[dcgmMetricsCSVKey] = dcgmSanityCheckMetricsCSV
 	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to update ConfigMap %s/%s: %v",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
-	return false, originalData
+	return false, hadMetricsCSVKey, originalMetricsCSV
 }
 
-func restoreSanityCheckMetricsConfigMapData(originalData map[string]string) {
+// restoreSanityCheckMetricsCSVKey updates only dcgm-metrics.csv on the latest
+// ConfigMap object: restore the original value if the key existed, otherwise
+// delete the key. All other data keys are left untouched.
+func restoreSanityCheckMetricsCSVKey(hadMetricsCSVKey bool, originalMetricsCSV string) {
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(getErr) {
@@ -722,25 +750,21 @@ func restoreSanityCheckMetricsConfigMapData(originalData map[string]string) {
 		"failed to get ConfigMap %s/%s for restore: %v",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
 
-	existing.Data = copyStringMap(originalData)
+	if existing.Data == nil {
+		existing.Data = map[string]string{}
+	}
+	if hadMetricsCSVKey {
+		existing.Data[dcgmMetricsCSVKey] = originalMetricsCSV
+	} else {
+		delete(existing.Data, dcgmMetricsCSVKey)
+	}
 	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to restore ConfigMap %s/%s data: %v",
-		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err)
+		"failed to restore ConfigMap %s/%s key %s: %v",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmMetricsCSVKey, err)
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
-		"Restored pre-existing ConfigMap %s/%s data",
-		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
-}
-
-func copyStringMap(in map[string]string) map[string]string {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
+		"Restored ConfigMap %s/%s key %s (hadKey=%v); preserved unrelated keys",
+		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmMetricsCSVKey, hadMetricsCSVKey)
 }
 
 func setDCGMExporterMetricsConfigName(name string) {
@@ -939,7 +963,7 @@ func tempSeriesKey(labels map[string]string) string {
 
 // requireNVIDIADCGMDashboard ensures the official NVIDIA DCGM OpenShift console
 // dashboard ConfigMap exists (creating it when absent), is labeled for the
-// console, and has non-empty dashboard JSON data.
+// console, and contains valid dashboard JSON under at least one data key.
 func requireNVIDIADCGMDashboard() {
 	matched := findNVIDIADCGMDashboard()
 	if matched == nil || !dashboardConfigMapPopulated(matched) {
@@ -954,22 +978,22 @@ func requireNVIDIADCGMDashboard() {
 			"(expected in namespace %q)",
 		dcgmDashboardConfigMap, consoleDashboardLabel, dashboardConfigNamespace)
 	gomega.Expect(dashboardConfigMapPopulated(matched)).To(gomega.BeTrue(),
-		"DCGM dashboard ConfigMap %s/%s has no non-empty data keys",
+		"DCGM dashboard ConfigMap %s/%s has no data key with valid dashboard JSON",
 		matched.Namespace, matched.Name)
 
-	populatedKeys := 0
+	validKeys := 0
 	for key, val := range matched.Data {
-		if strings.TrimSpace(val) != "" {
-			populatedKeys++
+		if isValidDashboardJSON(val) {
+			validKeys++
 			glog.V(gpuparams.GpuLogLevel).Infof(
-				"DCGM dashboard ConfigMap %s/%s has non-empty key %q (%d bytes)",
+				"DCGM dashboard ConfigMap %s/%s has valid dashboard JSON under key %q (%d bytes)",
 				matched.Namespace, matched.Name, key, len(val))
 		}
 	}
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s",
 		colorLog(colorGreen+colorBold,
-			fmt.Sprintf("NVIDIA DCGM console dashboard ConfigMap present: %s/%s (%d populated key(s))",
-				matched.Namespace, matched.Name, populatedKeys)))
+			fmt.Sprintf("NVIDIA DCGM console dashboard ConfigMap present: %s/%s (%d valid dashboard key(s))",
+				matched.Namespace, matched.Name, validKeys)))
 }
 
 func findNVIDIADCGMDashboard() *corev1.ConfigMap {
@@ -1015,16 +1039,51 @@ func findNVIDIADCGMDashboard() *corev1.ConfigMap {
 	return emptyMatch
 }
 
+// dashboardConfigMapPopulated reports whether any ConfigMap data value is valid
+// Grafana/OpenShift dashboard JSON. The key name is intentionally unrestricted
+// so alternate legitimate dashboard ConfigMaps are accepted.
 func dashboardConfigMapPopulated(cm *corev1.ConfigMap) bool {
 	if cm == nil || len(cm.Data) == 0 {
 		return false
 	}
 	for _, val := range cm.Data {
-		if strings.TrimSpace(val) != "" {
+		if isValidDashboardJSON(val) {
 			return true
 		}
 	}
 	return false
+}
+
+// isValidDashboardJSON reports whether content is a JSON object that looks like
+// a Grafana dashboard (or a wrapper containing one), not merely nonempty text.
+func isValidDashboardJSON(content string) bool {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(content), &obj); err != nil || len(obj) == 0 {
+		return false
+	}
+	if _, ok := obj["panels"]; ok {
+		return true
+	}
+	if raw, ok := obj["dashboard"]; ok {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &nested); err == nil {
+			if _, hasPanels := nested["panels"]; hasPanels {
+				return true
+			}
+			_, hasTitle := nested["title"]
+			_, hasSchema := nested["schemaVersion"]
+			if hasTitle && hasSchema {
+				return true
+			}
+		}
+	}
+	_, hasTitle := obj["title"]
+	_, hasSchema := obj["schemaVersion"]
+	return hasTitle && hasSchema
 }
 
 // ensureNVIDIADCGMDashboardConfigMap creates or updates the official dashboard
@@ -1033,8 +1092,9 @@ func ensureNVIDIADCGMDashboardConfigMap() {
 	dashboardJSON, err := fetchDCGMDashboardJSON()
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to download NVIDIA DCGM dashboard JSON from %s: %v", dcgmDashboardJSONURL, err)
-	gomega.Expect(strings.TrimSpace(dashboardJSON)).ToNot(gomega.BeEmpty(),
-		"downloaded NVIDIA DCGM dashboard JSON from %s is empty", dcgmDashboardJSONURL)
+	gomega.Expect(isValidDashboardJSON(dashboardJSON)).To(gomega.BeTrue(),
+		"downloaded NVIDIA DCGM dashboard JSON from %s is not valid dashboard JSON",
+		dcgmDashboardJSONURL)
 
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(dashboardConfigNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmDashboardConfigMap, metav1.GetOptions{})
@@ -1163,25 +1223,45 @@ func logSeriesValue(query string, index int, ts thanosResult) {
 		colorLog(colorCyan+colorBold, header), ts.Metric["gpu"], colorLog(colorCyan+colorBold, fmt.Sprintf("%v", ts.Value[1])), when, ts.Metric["UUID"])
 }
 
-func createMetricsRBAC() error {
-	ginkgo.By("Creating ServiceAccount for metrics access")
+// metricsRBACCleanup tracks run-specific SA/CRB names and whether this run
+// created them, so cleanup deletes only our resources (including a SA left
+// behind if CRB creation fails).
+type metricsRBACCleanup struct {
+	saName     string
+	crbName    string
+	saCreated  bool
+	crbCreated bool
+	saUID      types.UID
+	crbUID     types.UID
+}
+
+func newMetricsRBACNames() (saName, crbName string) {
+	suffix := fmt.Sprintf("%d-%d", time.Now().UnixNano(), ginkgo.GinkgoParallelProcess())
+	return saNamePrefix + "-" + suffix, crbNamePrefix + "-" + suffix
+}
+
+func createMetricsRBAC() (*metricsRBACCleanup, error) {
+	saName, crbName := newMetricsRBACNames()
+	cleanup := &metricsRBACCleanup{saName: saName, crbName: crbName}
+
+	ginkgo.By(fmt.Sprintf("Creating ServiceAccount %s for metrics access", saName))
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      saName,
 			Namespace: nvidiagpu.NvidiaGPUNamespace,
 		},
 	}
-	_, err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
+	createdSA, err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
 		Create(context.TODO(), sa, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("ServiceAccount create failed: %w", err)
-	} else if apierrors.IsAlreadyExists(err) {
-		glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount %s already exists", saName)
-	} else {
-		glog.V(gpuparams.GpuLogLevel).Infof("Created ServiceAccount %s", saName)
+	if err != nil {
+		// Unique names should not collide; do not adopt a pre-existing SA.
+		return cleanup, fmt.Errorf("ServiceAccount create failed: %w", err)
 	}
+	cleanup.saCreated = true
+	cleanup.saUID = createdSA.UID
+	glog.V(gpuparams.GpuLogLevel).Infof("Created ServiceAccount %s uid=%s", saName, createdSA.UID)
 
-	ginkgo.By("Creating ClusterRoleBinding for cluster-monitoring-view")
+	ginkgo.By(fmt.Sprintf("Creating ClusterRoleBinding %s for cluster-monitoring-view", crbName))
 	crb := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: crbName},
 		RoleRef: rbacv1.RoleRef{
@@ -1195,19 +1275,19 @@ func createMetricsRBAC() error {
 			Namespace: nvidiagpu.NvidiaGPUNamespace,
 		}},
 	}
-	_, err = inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
+	createdCRB, err := inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
 		Create(context.TODO(), crb, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("ClusterRoleBinding create failed: %w", err)
-	} else if apierrors.IsAlreadyExists(err) {
-		glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding %s already exists", crbName)
-	} else {
-		glog.V(gpuparams.GpuLogLevel).Infof("Created ClusterRoleBinding %s", crbName)
+	if err != nil {
+		// Keep cleanup.saCreated so DeferCleanup still removes the SA.
+		return cleanup, fmt.Errorf("ClusterRoleBinding create failed: %w", err)
 	}
-	return nil
+	cleanup.crbCreated = true
+	cleanup.crbUID = createdCRB.UID
+	glog.V(gpuparams.GpuLogLevel).Infof("Created ClusterRoleBinding %s uid=%s", crbName, createdCRB.UID)
+	return cleanup, nil
 }
 
-func createMetricsBearerToken() (string, error) {
+func createMetricsBearerToken(saName string) (string, error) {
 	ginkgo.By("Obtaining bearer token via TokenRequest API")
 	expiration := tokenExpirationSeconds
 	treq, err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
@@ -1227,16 +1307,64 @@ func createMetricsBearerToken() (string, error) {
 	return treq.Status.Token, nil
 }
 
-func cleanupMetricsRBAC() {
-	ginkgo.By("Cleaning up DCGM metrics RBAC resources")
-	if err := inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
-		Delete(context.TODO(), crbName, metav1.DeleteOptions{}); err != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding delete: %v", err)
+func cleanupMetricsRBAC(cleanup *metricsRBACCleanup) {
+	if cleanup == nil {
+		return
 	}
-	if err := inittools.APIClient.ServiceAccounts(nvidiagpu.NvidiaGPUNamespace).
-		Delete(context.TODO(), saName, metav1.DeleteOptions{}); err != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount delete: %v", err)
+	ginkgo.By("Cleaning up DCGM metrics RBAC resources created by this run")
+	if cleanup.crbCreated {
+		if err := deleteClusterRoleBindingIfUIDMatches(cleanup.crbName, cleanup.crbUID); err != nil {
+			glog.V(gpuparams.GpuLogLevel).Infof("ClusterRoleBinding delete: %v", err)
+		}
 	}
+	if cleanup.saCreated {
+		if err := deleteServiceAccountIfUIDMatches(
+			nvidiagpu.NvidiaGPUNamespace, cleanup.saName, cleanup.saUID); err != nil {
+			glog.V(gpuparams.GpuLogLevel).Infof("ServiceAccount delete: %v", err)
+		}
+	}
+}
+
+func deleteClusterRoleBindingIfUIDMatches(name string, uid types.UID) error {
+	current, err := inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
+		Get(context.TODO(), name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.UID != uid {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Skipping delete of ClusterRoleBinding %s: uid %s != created uid %s",
+			name, current.UID, uid)
+		return nil
+	}
+	return inittools.APIClient.K8sClient.RbacV1().ClusterRoleBindings().
+		Delete(context.TODO(), name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid},
+		})
+}
+
+func deleteServiceAccountIfUIDMatches(namespace, name string, uid types.UID) error {
+	current, err := inittools.APIClient.ServiceAccounts(namespace).
+		Get(context.TODO(), name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.UID != uid {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Skipping delete of ServiceAccount %s/%s: uid %s != created uid %s",
+			namespace, name, current.UID, uid)
+		return nil
+	}
+	return inittools.APIClient.ServiceAccounts(namespace).
+		Delete(context.TODO(), name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid},
+		})
 }
 
 func waitForDCGMExporterReady() {
@@ -1374,9 +1502,14 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 		return nil, fmt.Errorf("thanos HTTP client is nil")
 	}
 
-	query := url.Values{"query": {metricName}}
+	// partial_response=false: fail the request if any store is unavailable instead
+	// of returning a partial success that could hide missing series.
+	query := url.Values{
+		"query":            {metricName},
+		"partial_response": {"false"},
+	}
 	reqURL := fmt.Sprintf("%s/api/v1/query?%s", baseURL, query.Encode())
-	glog.V(gpuparams.GpuLogLevel).Infof("GET metric=%s", metricName)
+	glog.V(gpuparams.GpuLogLevel).Infof("GET metric=%s partial_response=false", metricName)
 
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -1429,4 +1562,10 @@ func parsePromTimestamp(v interface{}) (float64, error) {
 	default:
 		return 0, fmt.Errorf("unexpected timestamp type %T", v)
 	}
+}
+
+// timeFromUnixFloat converts a Prometheus/Thanos unix timestamp (seconds with
+// optional fraction) to time.Time without dropping subsecond precision.
+func timeFromUnixFloat(unixSec float64) time.Time {
+	return time.Unix(0, int64(unixSec*float64(time.Second)))
 }

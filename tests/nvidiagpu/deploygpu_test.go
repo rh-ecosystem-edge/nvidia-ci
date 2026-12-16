@@ -245,13 +245,14 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
-			// If any of these appear in the Ginkgo label filter, Deploy deferred cleanup
-			// must keep the GPU Operator for a later Ordered sibling. Include LabelSuite
-			// ("gpu") so TEST_LABELS=gpu and nvidia-ci:gpu (substring) retain the operator
-			// until DCGM finishes; dcgm-monitoring covers standalone DCGM selection.
-			// Empty/unset TEST_LABELS is handled in ShouldKeepOperator (keep for full suite).
-			labelsToCheck = []string{tsparams.LabelSuite, "operator-upgrade", "single-mig", "mixed-mig",
-				"time-slicing", "dcgm-monitoring", "reboot"}
+			// Chained follow-on labels: if any appear in the Ginkgo filter, Deploy
+			// deferred cleanup keeps the GPU Operator. DCGM retention is handled in
+			// ShouldKeepOperator via the DCGM monitoring spec's complete label set
+			// (gpu + nvidia-ci:gpu + dcgm-monitoring), so DCGM can be excluded without
+			// a false keep from a bare "gpu" substring. Empty/unset TEST_LABELS still
+			// keeps the operator for the full Ordered suite.
+			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig",
+				"time-slicing", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
