@@ -30,15 +30,34 @@ Do not search for other paths. If neither checkout exists, tell the user:
 
 Treat a local checkout as external context, not as part of this repository. Inspect only the relevant source configuration, generated job files, and root `AGENTS.md`. Do not scan the rest of `openshift/release`.
 
-Do not assume that a local checkout is current. Before you use it, check whether it is clean and current on `main`. If it is stale, dirty, or on another branch, ask the user to choose one of these options:
+Do not assume that a local checkout is current. Before using it, check its
+branch, working-tree status, and HEAD commit. Include untracked files in the
+status check. Compare HEAD with upstream `main` using a read-only remote
+query. Do not fetch or change the checkout to perform this check.
+
+If the checkout is stale, dirty, on another branch, or its currentness cannot
+be verified, explain its state and ask the user to choose one option:
 
 - Review the existing checkout in place.
-- Refresh it to `main`.
-- Use GitHub.
+- Refresh it to upstream `main`.
+- Use GitHub for read-only work.
 
-If the user selects the existing checkout as the intended review target, use it in place. Treat that selection as approval for any branch operations that you need. Do not require branch operations.
+If the user selects in-place review, use the checkout as it is. This choice
+does not authorize branch operations or changes to the checkout.
 
-For read-only work, use GitHub when no local checkout exists or the user does not want a refresh:
+If the user selects refresh, describe the exact operations and their effects,
+then obtain explicit approval before running them. Do not discard, overwrite,
+or stash local changes or remove files without separate explicit approval
+that identifies the affected data and explains the consequences. If the user
+does not approve the operations, leave the checkout unchanged and ask them
+to select another option.
+
+For any other branch operation, obtain explicit approval for the proposed
+operation before running it. Do not require a branch operation for in-place
+review.
+
+For read-only work, use GitHub when no local checkout exists or the user
+selects GitHub:
 
 - Source configuration: https://github.com/openshift/release/tree/main/ci-operator/config/rh-ecosystem-edge/nvidia-ci
 - Generated jobs: https://github.com/openshift/release/tree/main/ci-operator/jobs/rh-ecosystem-edge/nvidia-ci
