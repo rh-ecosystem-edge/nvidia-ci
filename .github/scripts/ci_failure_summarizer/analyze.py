@@ -84,6 +84,64 @@ def build_prow_url(org_repo: str, pr_number: str, job_name: str, build_id: str,
     )
 
 
+def _match_test_assertion(log: str) -> str | None:
+    """[FAILED] lines with meaningful error messages."""
+    for m in re.finditer(r'\[FAILED\]([^\n]*)', log):
+        msg = re.sub(r'\x1b\[[0-9;]*m', '', m.group(1)).strip()
+        if msg and 'in [It]' not in msg and 'seconds]' not in msg:
+            return f"[FAILED] {msg[:180]}"
+    return None
+
+
+def _match_image_pull(log: str) -> str | None:
+    """Image pull errors, preferring detailed 'Failed to pull' messages."""
+    if not re.search(r'(ImagePullBackOff|ErrImagePull)', log, re.IGNORECASE):
+        return None
+    detailed = re.search(r'Failed to pull image[^\n]+', log, re.IGNORECASE)
+    fallback = re.search(r'(ImagePullBackOff|ErrImagePull)[^\n]*', log, re.IGNORECASE)
+    return (detailed or fallback).group(0)[:200]
+
+
+def _match_connection_error(log: str) -> str | None:
+    """Cluster became unreachable during test."""
+    m = re.search(r'Unable to connect to the server:[^\n]+', log)
+    return m and m.group(0)[:200]
+
+
+def _match_oom(log: str) -> str | None:
+    """Container OOMKilled."""
+    if re.search(r'OOMKilled', log, re.IGNORECASE):
+        return "Container killed due to Out of Memory (OOMKilled)"
+    return None
+
+
+def _match_pod_pending(log: str) -> str | None:
+    """Pod stuck pending, with optional container reason detail."""
+    pending = re.search(r'pod pending for more than[^\n]+', log, re.IGNORECASE)
+    if not pending:
+        return None
+    reason = re.search(r'Container \w+ is not ready with reason ([\w-]+)', log)
+    return f"Pod stuck pending: {reason.group(1)}" if reason else pending.group(0)[:200]
+
+
+def _match_fatal(log: str) -> str | None:
+    """Fatal-level log messages."""
+    m = re.search(r'level=fatal msg=[^\n]+', log)
+    return m and m.group(0)[:200]
+
+
+# Error patterns checked in priority order. Each matcher takes a log string
+# and returns a root_cause description (str) or None.
+ERROR_PATTERNS = [
+    ("Test Assertion Failed", _match_test_assertion),
+    ("Image Pull Failed",     _match_image_pull),
+    ("Connection Error",      _match_connection_error),
+    ("Out of Memory",         _match_oom),
+    ("Pod Pending Timeout",   _match_pod_pending),
+    ("Fatal Error",           _match_fatal),
+]
+
+
 def extract_key_errors(log: str) -> dict:
     """
     Extract GPU test failure information from build log.
@@ -104,53 +162,12 @@ def extract_key_errors(log: str) -> dict:
     if step_match:
         result["failed_step"] = re.sub(r'[\s\.\,]+$', '', step_match.group(1))
 
-    # Test assertion failure — [FAILED] with actual error message
-    for match in re.finditer(r'\[FAILED\]([^\n]*)', log):
-        clean_msg = re.sub(r'\x1b\[[0-9;]*m', '', match.group(1)).strip()
-        if clean_msg and 'in [It]' not in clean_msg and 'seconds]' not in clean_msg:
-            result["root_cause"] = f"[FAILED] {clean_msg[:180]}"
-            result["root_cause_category"] = "Test Assertion Failed"
+    for category, matcher in ERROR_PATTERNS:
+        root_cause = matcher(log)
+        if root_cause:
+            result["root_cause"] = root_cause
+            result["root_cause_category"] = category
             return result
-
-    # Image pull failure during test (GPU operator images)
-    img_pull = re.search(r'(ImagePullBackOff|ErrImagePull)[^\n]*', log, re.IGNORECASE)
-    if img_pull:
-        detailed = re.search(r'Failed to pull image[^\n]+', log, re.IGNORECASE)
-        result["root_cause"] = (detailed or img_pull).group(0)[:200]
-        result["root_cause_category"] = "Image Pull Failed"
-        return result
-
-    # Connection error — cluster became unreachable during test
-    conn_error = re.search(r'Unable to connect to the server:[^\n]+', log)
-    if conn_error:
-        result["root_cause"] = conn_error.group(0)[:200]
-        result["root_cause_category"] = "Connection Error"
-        return result
-
-    # OOM during test
-    oom = re.search(r'OOMKilled', log, re.IGNORECASE)
-    if oom:
-        result["root_cause"] = "Container killed due to Out of Memory (OOMKilled)"
-        result["root_cause_category"] = "Out of Memory"
-        return result
-
-    # Pod stuck pending during test
-    pod_pending = re.search(r'pod pending for more than[^\n]+', log, re.IGNORECASE)
-    if pod_pending:
-        container_reason = re.search(r'Container \w+ is not ready with reason ([\w-]+)', log)
-        if container_reason:
-            result["root_cause"] = f"Pod stuck pending: {container_reason.group(1)}"
-        else:
-            result["root_cause"] = pod_pending.group(0)[:200]
-        result["root_cause_category"] = "Pod Pending Timeout"
-        return result
-
-    # Fatal error
-    fatal = re.search(r'level=fatal msg=[^\n]+', log)
-    if fatal:
-        result["root_cause"] = fatal.group(0)[:200]
-        result["root_cause_category"] = "Fatal Error"
-        return result
 
     result["root_cause"] = "Could not determine specific error"
     result["root_cause_category"] = "Unknown"
