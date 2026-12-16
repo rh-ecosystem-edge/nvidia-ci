@@ -369,14 +369,23 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
-			// Register before fallible NFD cleanup so a failed Expect still runs
-			// Operator and MachineSet teardown (LIFO: Operator, then MachineSet).
-			// MachineSet retain labels stay inside cleanupScaledGPUMachineSet;
-			// DCGM-spec retention is only for Ordered sibling Its via
-			// ShouldKeepOperator, not AfterAll suite teardown.
+			// Register each teardown independently before fallible NFD cleanup so a
+			// failed Expect still attempts the remaining deletions. LIFO on success:
+			// ClusterPolicy → native DRA → CSV → Subscription → OperatorGroup →
+			// namespace → burn resources → MachineSet. MachineSet retain labels stay
+			// inside cleanupScaledGPUMachineSet; DCGM-spec retention is only for
+			// Ordered sibling Its via ShouldKeepOperator, not AfterAll teardown.
 			if cleanupAfterTest {
 				defer cleanupScaledGPUMachineSet()
-				defer cleanupGPUOperatorResources()
+				defer cleanupGPUBurnNamespace()
+				defer cleanupGPUBurnConfigmap()
+				defer cleanupGPUBurnPod()
+				defer cleanupGPUOperatorNamespace()
+				defer cleanupOperatorGroup()
+				defer cleanupSubscription()
+				defer cleanupCSV()
+				defer cleanupNativeDRAResources()
+				defer cleanupClusterPolicy()
 			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
@@ -1913,22 +1922,6 @@ func cleanupScaledGPUMachineSet() {
 	Expect(err).ToNot(HaveOccurred(), "error deleting GPU MachineSet %s: %v",
 		scaledGPUMachineSet.Definition.Name, err)
 	scaledGPUMachineSet = nil
-}
-
-// cleanupGPUOperatorResources performs cleanup of GPU Operator resources
-// It checks if cleanup should run based on cleanupAfterTest and cleanup label
-func cleanupGPUOperatorResources() {
-	cleanupClusterPolicy()
-	cleanupNativeDRAResources()
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
-	cleanupGPUBurnPod()
-	cleanupGPUBurnConfigmap()
-	cleanupGPUBurnNamespace()
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
 }
 
 // cleanupNativeDRAResources deletes the GPUCluster/NVIDIADriver created by the "native DRA"

@@ -692,8 +692,10 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 
 }
 
-// CleanupGPUOperatorResources performs cleanup of GPU Operator resources
-// It checks if cleanup should run based on cleanupAfterTest and cleanup label
+// CleanupGPUOperatorResources performs cleanup of GPU Operator resources.
+// It checks if cleanup should run based on cleanupAfterTest. Each teardown
+// step is registered independently (defer LIFO) so an Expect failure in an
+// earlier step still attempts the remaining deletions.
 func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Cleanup GPU Operator Resources"))
 	if !cleanupAfterTest {
@@ -702,15 +704,15 @@ func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 	}
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Starting cleanup of GPU Operator Resources")
-
+	defer func() {
+		glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
+	}()
+	defer cleanupGPUBurnNamespace(burnNamespace)
+	defer cleanupGPUOperatorNamespace()
+	defer cleanupOperatorGroup()
+	defer cleanupSubscription()
+	defer cleanupCSV()
 	cleanupClusterPolicy()
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
-	cleanupGPUBurnNamespace(burnNamespace)
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
 }
 
 // cleanupClusterPolicy deletes the ClusterPolicy resource if it exists

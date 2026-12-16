@@ -612,8 +612,9 @@ func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 // otherwise restore the saved dcgm-metrics.csv key. If phase 2 never ran, the
 // ConfigMap is left untouched.
 //
-// CSV restore for a pre-existing dcgm-sanity-check always happens before any
-// exporter restart / Ready wait so a failed rollout cannot skip restore
+// CSV restore for a pre-existing dcgm-sanity-check happens before the
+// ClusterPolicy name update and before any exporter restart / Ready wait, so
+// neither a failed ClusterPolicy patch nor a failed rollout can skip restore
 // (standalone runs on already-deployed clusters). Deletion of a test-created
 // temporary ConfigMap still waits for the DaemonSet to drop that reference
 // (and become Ready) first, then re-checks ClusterPolicy/DaemonSet refs.
@@ -622,19 +623,21 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 		return
 	}
 
-	ginkgo.By(fmt.Sprintf(
-		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
-		cleanup.restoreConfigName))
-	setDCGMExporterMetricsConfigName(cleanup.restoreConfigName)
-
 	restoringSanityName := cleanup.restoreConfigName == dcgmSanityCheckConfigMapName
 	modifiedExisting := cleanup.configMapTouched && !cleanup.configMapCreated
 	createdTemporary := cleanup.configMapTouched && cleanup.configMapCreated
 
+	// Restore a pre-existing ConfigMap's CSV before ClusterPolicy update so a
+	// failed setDCGMExporterMetricsConfigName cannot skip restore. Deletion of
+	// a test-created ConfigMap stays after reference/Ready checks below.
 	if modifiedExisting {
-		// Restore saved CSV before restart/Ready in every branch.
 		restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
 	}
+
+	ginkgo.By(fmt.Sprintf(
+		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
+		cleanup.restoreConfigName))
+	setDCGMExporterMetricsConfigName(cleanup.restoreConfigName)
 
 	if restoringSanityName {
 		// ClusterPolicy still points at dcgm-sanity-check: remount restored CSV
