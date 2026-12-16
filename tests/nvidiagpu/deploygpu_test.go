@@ -369,22 +369,21 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
-			// Register each teardown independently before fallible NFD cleanup so a
-			// failed Expect still attempts the remaining deletions. LIFO on success:
-			// ClusterPolicy → native DRA → CSV → Subscription → OperatorGroup →
-			// namespace → burn resources → MachineSet. MachineSet retain labels stay
-			// inside cleanupScaledGPUMachineSet; DCGM-spec retention is only for
-			// Ordered sibling Its via ShouldKeepOperator, not AfterAll teardown.
+			// Register teardowns before fallible NFD cleanup. Burn resources and
+			// MachineSet stay independent of operator/OLM cleanup. CSV/Subscription/
+			// OperatorGroup/namespace are gated behind successful GPUCluster and
+			// NVIDIADriver deletion (see cleanupOLMResourcesAfterNativeDRA) so the
+			// operator controller is not removed before those CRs clear finalizers.
+			// LIFO on success: ClusterPolicy → native DRA+OLM → burn → MachineSet.
+			// MachineSet retain labels stay inside cleanupScaledGPUMachineSet;
+			// DCGM-spec retention is only for Ordered sibling Its via
+			// ShouldKeepOperator, not AfterAll teardown.
 			if cleanupAfterTest {
 				defer cleanupScaledGPUMachineSet()
 				defer cleanupGPUBurnNamespace()
 				defer cleanupGPUBurnConfigmap()
 				defer cleanupGPUBurnPod()
-				defer cleanupGPUOperatorNamespace()
-				defer cleanupOperatorGroup()
-				defer cleanupSubscription()
-				defer cleanupCSV()
-				defer cleanupNativeDRAResources()
+				defer cleanupOLMResourcesAfterNativeDRA()
 				defer cleanupClusterPolicy()
 			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
@@ -1924,11 +1923,24 @@ func cleanupScaledGPUMachineSet() {
 	scaledGPUMachineSet = nil
 }
 
+// cleanupOLMResourcesAfterNativeDRA deletes owned GPUCluster/NVIDIADriver first and
+// only then tears down CSV, Subscription, OperatorGroup and the operator namespace.
+// Those OLM steps share one gated sequence so a failed native-DRA delete still
+// reports via Expect and skips CSV/namespace teardown (operator must remain to
+// clear finalizers). Burn-resource and MachineSet cleanup stay outside this gate.
+func cleanupOLMResourcesAfterNativeDRA() {
+	cleanupNativeDRAResources()
+	cleanupCSV()
+	cleanupSubscription()
+	cleanupOperatorGroup()
+	cleanupGPUOperatorNamespace()
+}
+
 // cleanupNativeDRAResources deletes the GPUCluster/NVIDIADriver created by the "native DRA"
 // It, if present; it is a no-op if that It never ran or never got that far. The CSV,
 // Subscription, OperatorGroup and Namespace created by that It are torn down by
-// cleanupCSV/cleanupSubscription/cleanupOperatorGroup/cleanupGPUOperatorNamespace above,
-// since those operate on the same names regardless of which CR flavor (ClusterPolicy vs
+// cleanupOLMResourcesAfterNativeDRA after this returns successfully, since those
+// operate on the same names regardless of which CR flavor (ClusterPolicy vs
 // NVIDIADriver+GPUCluster) was deployed into them.
 func cleanupNativeDRAResources() {
 	// GPUCluster and NVIDIADriver both carry finalizers that only the GPU Operator's own

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -567,7 +568,8 @@ func waitForMetricsPresent(
 // so the exporter uses its image-bundled default collectors, then waits for rollout.
 func EnsureDefaultDCGMExporterMetricsConfig() {
 	ginkgo.By("Ensuring ClusterPolicy dcgmExporter uses default metrics (no custom ConfigMap)")
-	setDCGMExporterMetricsConfigName("")
+	gomega.Expect(setDCGMExporterMetricsConfigName("")).To(gomega.Succeed(),
+		"failed to clear ClusterPolicy dcgmExporter.config.name")
 	waitForDCGMExporterDaemonSetMetricsConfig("")
 	waitForDCGMExporterDaemonSetReady()
 	waitForDCGMExporterReady()
@@ -601,7 +603,8 @@ func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 
 	ginkgo.By(fmt.Sprintf("Patching ClusterPolicy dcgmExporter.config.name=%s",
 		dcgmSanityCheckConfigMapName))
-	setDCGMExporterMetricsConfigName(dcgmSanityCheckConfigMapName)
+	gomega.Expect(setDCGMExporterMetricsConfigName(dcgmSanityCheckConfigMapName)).To(gomega.Succeed(),
+		"failed to set ClusterPolicy dcgmExporter.config.name=%s", dcgmSanityCheckConfigMapName)
 	waitForDCGMExporterDaemonSetMetricsConfig(dcgmSanityCheckConfigMapName)
 	waitForDCGMExporterDaemonSetReady()
 	waitForDCGMExporterReady()
@@ -612,12 +615,11 @@ func ApplySanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 // otherwise restore the saved dcgm-metrics.csv key. If phase 2 never ran, the
 // ConfigMap is left untouched.
 //
-// CSV restore for a pre-existing dcgm-sanity-check happens before the
-// ClusterPolicy name update and before any exporter restart / Ready wait, so
-// neither a failed ClusterPolicy patch nor a failed rollout can skip restore
-// (standalone runs on already-deployed clusters). Deletion of a test-created
-// temporary ConfigMap still waits for the DaemonSet to drop that reference
-// (and become Ready) first, then re-checks ClusterPolicy/DaemonSet refs.
+// CSV restore (pre-existing ConfigMap) and ClusterPolicy name restore run
+// independently: CSV is attempted first, then the policy update always runs,
+// and both errors are reported together. That preserves pre-existing
+// configuration on standalone runs even when one step fails. Deletion of a
+// test-created ConfigMap still waits for DaemonSet reference/Ready checks.
 func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	if cleanup == nil {
 		return
@@ -627,17 +629,33 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 	modifiedExisting := cleanup.configMapTouched && !cleanup.configMapCreated
 	createdTemporary := cleanup.configMapTouched && cleanup.configMapCreated
 
-	// Restore a pre-existing ConfigMap's CSV before ClusterPolicy update so a
-	// failed setDCGMExporterMetricsConfigName cannot skip restore. Deletion of
-	// a test-created ConfigMap stays after reference/Ready checks below.
-	if modifiedExisting {
-		restoreSanityCheckMetricsCSVKey(cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV)
-	}
-
 	ginkgo.By(fmt.Sprintf(
 		"Restoring ClusterPolicy dcgmExporter.config.name=%q and cleaning up custom metrics ConfigMap",
 		cleanup.restoreConfigName))
-	setDCGMExporterMetricsConfigName(cleanup.restoreConfigName)
+
+	var restoreErrs []error
+	// Report CSV/policy restore errors after both attempts (and after the rest
+	// of cleanup below), so a CSV failure cannot skip the policy update or the
+	// reference-guarded delete of a test-created ConfigMap.
+	defer func() {
+		gomega.Expect(errors.Join(restoreErrs...)).ToNot(gomega.HaveOccurred(),
+			"DCGM metrics cleanup failed while restoring pre-test configuration")
+	}()
+
+	// Attempt CSV restore first, but never skip the policy update if it fails.
+	if modifiedExisting {
+		if err := restoreSanityCheckMetricsCSVKey(
+			cleanup.hadMetricsCSVKey, cleanup.originalMetricsCSV); err != nil {
+			restoreErrs = append(restoreErrs, fmt.Errorf(
+				"restore dcgm-metrics.csv on ConfigMap %s/%s: %w",
+				nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, err))
+		}
+	}
+	if err := setDCGMExporterMetricsConfigName(cleanup.restoreConfigName); err != nil {
+		restoreErrs = append(restoreErrs, fmt.Errorf(
+			"restore ClusterPolicy dcgmExporter.config.name to %q: %w",
+			cleanup.restoreConfigName, err))
+	}
 
 	if restoringSanityName {
 		// ClusterPolicy still points at dcgm-sanity-check: remount restored CSV
@@ -775,19 +793,21 @@ func ensureSanityCheckMetricsConfigMap() (created, hadMetricsCSVKey bool, origin
 
 // restoreSanityCheckMetricsCSVKey updates only dcgm-metrics.csv on the latest
 // ConfigMap object: restore the original value if the key existed, otherwise
-// delete the key. All other data keys are left untouched.
-func restoreSanityCheckMetricsCSVKey(hadMetricsCSVKey bool, originalMetricsCSV string) {
+// delete the key. All other data keys are left untouched. Missing ConfigMap is
+// treated as already cleaned up (nil error).
+func restoreSanityCheckMetricsCSVKey(hadMetricsCSVKey bool, originalMetricsCSV string) error {
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmSanityCheckConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(getErr) {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"ConfigMap %s/%s missing during restore; skipping data restore",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
-		return
+		return nil
 	}
-	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
-		"failed to get ConfigMap %s/%s for restore: %v",
-		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
+	if getErr != nil {
+		return fmt.Errorf("get ConfigMap %s/%s: %w",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, getErr)
+	}
 
 	if existing.Data == nil {
 		existing.Data = map[string]string{}
@@ -798,19 +818,24 @@ func restoreSanityCheckMetricsCSVKey(hadMetricsCSVKey bool, originalMetricsCSV s
 		delete(existing.Data, dcgmMetricsCSVKey)
 	}
 	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
-	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to restore ConfigMap %s/%s key %s: %v",
-		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmMetricsCSVKey, err)
+	if err != nil {
+		return fmt.Errorf("update ConfigMap %s/%s key %s: %w",
+			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmMetricsCSVKey, err)
+	}
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
 		"Restored ConfigMap %s/%s key %s (hadKey=%v); preserved unrelated keys",
 		nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmMetricsCSVKey, hadMetricsCSVKey)
+	return nil
 }
 
-func setDCGMExporterMetricsConfigName(name string) {
+func setDCGMExporterMetricsConfigName(name string) error {
 	cp, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
-	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to pull ClusterPolicy %q", nvidiagpu.ClusterPolicyName)
-	gomega.Expect(cp.Definition).ToNot(gomega.BeNil(), "ClusterPolicy definition is nil")
+	if err != nil {
+		return fmt.Errorf("pull ClusterPolicy %q: %w", nvidiagpu.ClusterPolicyName, err)
+	}
+	if cp.Definition == nil {
+		return fmt.Errorf("ClusterPolicy %q definition is nil", nvidiagpu.ClusterPolicyName)
+	}
 
 	if cp.Definition.Spec.DCGMExporter.MetricsConfig == nil {
 		cp.Definition.Spec.DCGMExporter.MetricsConfig = &nvidiagpuv1.DCGMExporterMetricsConfig{}
@@ -818,10 +843,12 @@ func setDCGMExporterMetricsConfigName(name string) {
 	cp.Definition.Spec.DCGMExporter.MetricsConfig.Name = name
 
 	_, err = cp.Update(false)
-	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to update ClusterPolicy dcgmExporter.config.name to %q: %v", name, err)
+	if err != nil {
+		return fmt.Errorf("update ClusterPolicy dcgmExporter.config.name to %q: %w", name, err)
+	}
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
 		"ClusterPolicy dcgmExporter.config.name set to %q", name)
+	return nil
 }
 
 // waitForDCGMExporterDaemonSetMetricsConfig waits until the exporter DaemonSet
