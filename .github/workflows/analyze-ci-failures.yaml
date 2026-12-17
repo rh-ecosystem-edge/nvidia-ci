@@ -170,6 +170,7 @@ jobs:
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
           JOB_NAME: ${{ steps.classify.outputs.job_name }}
           BUILD_ID: ${{ steps.classify.outputs.build_id }}
+          ORG_REPO: ${{ steps.classify.outputs.org_repo }}
           GCS_BUCKET: ${{ steps.classify.outputs.bucket }}
         run: |
           # Start Ollama server (model is already cached)
@@ -223,8 +224,8 @@ jobs:
               ].join('\n');
 
             } else if (action === 'retrigger') {
-              const marker = `<!-- ci-retrigger: ${jobName} -->`;
-              const testAlias = jobName;
+              const testAlias = (process.env.TEST_ALIAS || '').replace(/^ci\/prow\//, '');
+              const marker = `<!-- ci-retrigger: ${testAlias} -->`;
 
               const comments = await github.paginate(
                 github.rest.issues.listComments,
@@ -286,6 +287,7 @@ jobs:
           FAILED_STEP: ${{ steps.classify.outputs.failed_step }}
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
           JOB_NAME: ${{ steps.classify.outputs.job_name }}
+          TEST_ALIAS: ${{ inputs.job_name || (github.event.context != '' && github.event.context) }}
           SUMMARY: ${{ steps.analyze.outputs.summary }}
 
       - name: Report analysis error

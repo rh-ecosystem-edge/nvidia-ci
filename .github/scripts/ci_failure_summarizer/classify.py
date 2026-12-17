@@ -3,7 +3,7 @@
 CI Failure Classifier — parse Prow URL, fetch build log, classify failure action.
 
 Outputs GitHub Actions step outputs:
-  pr_number, job_name, build_id, bucket, action, failed_step, error_message
+  pr_number, job_name, build_id, org_repo, bucket, action, failed_step, error_message
 """
 
 import os
@@ -88,7 +88,7 @@ def extract_failed_step(log: str) -> str | None:
     return None
 
 
-def classify_action(build_log: str, failed_step: str) -> str:
+def classify_action(build_log: str) -> str:
     """
     Determine triage action from the build log's multi-stage phase markers.
 
@@ -102,11 +102,11 @@ def classify_action(build_log: str, failed_step: str) -> str:
     phase_map = {"pre": "retrigger", "test": "ai_analysis", "post": "merge_advice"}
     lines = build_log.split("\n")
 
-    fail_idx = None
-    for i, line in enumerate(lines):
-        if "failed" in line.lower() and failed_step and failed_step in line:
-            fail_idx = i
-            break
+    step_match = re.search(r'Step\s+(\S+)\s+failed', build_log, re.IGNORECASE)
+    if step_match:
+        fail_idx = build_log.count("\n", 0, step_match.start())
+    else:
+        fail_idx = None
 
     start = fail_idx if fail_idx is not None else len(lines) - 1
     for i in range(start, -1, -1):
@@ -138,6 +138,7 @@ def main():
     set_github_output("pr_number", pr_number)
     set_github_output("job_name", job_name)
     set_github_output("build_id", build_id)
+    set_github_output("org_repo", org_repo)
     set_github_output("bucket", bucket)
 
     log_path = build_log_path(org_repo, pr_number, job_name, build_id)
@@ -148,7 +149,7 @@ def main():
         sys.exit(0)
 
     failed_step = extract_failed_step(build_log) or "unknown"
-    action = classify_action(build_log, failed_step)
+    action = classify_action(build_log)
 
     set_github_output("action", action)
     set_github_output("failed_step", failed_step)
