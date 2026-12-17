@@ -64,6 +64,21 @@ func TestIsValidDashboardJSON(t *testing.T) {
 			want:    false,
 		},
 		{
+			name:    "null schemaVersion rejected",
+			content: `{"title":"DCGM","schemaVersion":null}`,
+			want:    false,
+		},
+		{
+			name:    "string schemaVersion rejected",
+			content: `{"title":"DCGM","schemaVersion":"38"}`,
+			want:    false,
+		},
+		{
+			name:    "panels array still accepted with bad schemaVersion",
+			content: `{"panels":[],"schemaVersion":"38"}`,
+			want:    true,
+		},
+		{
 			name:    "wrapped null panels rejected",
 			content: `{"dashboard":{"panels":null}}`,
 			want:    false,
@@ -252,6 +267,36 @@ func TestPickStableTempSeriesSameSeriesOnly(t *testing.T) {
 	found, foundKey := pickStableTempSeries(results, wantKey)
 	if found == nil || foundKey != wantKey {
 		t.Fatalf("expected preferred series %q, got key=%q series=%v", wantKey, foundKey, found)
+	}
+}
+
+func TestSuccessfulEmptyInstantVector(t *testing.T) {
+	emptyVector := &thanosResponse{Status: thanosStatusSuccess}
+	emptyVector.Data.ResultType = thanosResultTypeVector
+	if !successfulEmptyInstantVector(emptyVector) {
+		t.Fatal("expected success + empty vector to clear the baseline")
+	}
+
+	emptyType := &thanosResponse{Status: thanosStatusSuccess}
+	if !successfulEmptyInstantVector(emptyType) {
+		t.Fatal("expected success + empty resultType to count as an empty instant vector")
+	}
+
+	withSample := &thanosResponse{Status: thanosStatusSuccess}
+	withSample.Data.ResultType = thanosResultTypeVector
+	withSample.Data.Result = []thanosResult{{Value: []interface{}{float64(1), "1"}}}
+	if successfulEmptyInstantVector(withSample) {
+		t.Fatal("non-empty vector must not clear the baseline")
+	}
+
+	emptyMatrix := &thanosResponse{Status: thanosStatusSuccess}
+	emptyMatrix.Data.ResultType = thanosResultTypeMatrix
+	if successfulEmptyInstantVector(emptyMatrix) {
+		t.Fatal("empty matrix must not clear the baseline")
+	}
+
+	if successfulEmptyInstantVector(nil) || successfulEmptyInstantVector(&thanosResponse{Status: thanosStatusError}) {
+		t.Fatal("nil or non-success responses must preserve the baseline")
 	}
 }
 

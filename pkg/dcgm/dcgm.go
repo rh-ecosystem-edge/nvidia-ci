@@ -1006,13 +1006,29 @@ func compareTempFreshness(
 	}
 	result, err := queryThanos(client, thanosURL, bearerToken, tempFreshnessQuery)
 	if err != nil {
+		// Keep the baseline: a failed query is not evidence the series is gone.
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Thanos timestamp() query failed (missing freshness observation): %v", err)
 		return false
 	}
-	if result == nil || len(result.Data.Result) == 0 {
+	if result == nil {
 		glog.V(gpuparams.GpuLogLevel).Infof(
-			"Thanos timestamp() query returned no time series (missing freshness observation)")
+			"Thanos timestamp() query returned a nil response (missing freshness observation)")
+		return false
+	}
+	if len(result.Data.Result) == 0 {
+		// A successful empty instant vector means the tracked series is gone.
+		// Drop the baseline so the next non-empty result can lock on immediately.
+		// Other empty shapes (and query errors above) keep the previous baseline.
+		if successfulEmptyInstantVector(result) && (*havePrev || *stableSeriesKey != "") {
+			glog.V(gpuparams.Gpu10LogLevel).Infof(
+				"Thanos timestamp() returned a valid empty vector; clearing GPU temp baseline %q",
+				*stableSeriesKey)
+			abandonTempSeriesBaseline(stableSeriesKey, prevTimestamp, havePrev)
+		} else {
+			glog.V(gpuparams.GpuLogLevel).Infof(
+				"Thanos timestamp() query returned no time series (missing freshness observation)")
+		}
 		return false
 	}
 
@@ -1082,6 +1098,20 @@ func compareTempFreshness(
 			prevWhen, when, *stableSeriesKey)
 	}
 	return false
+}
+
+// successfulEmptyInstantVector reports a Thanos success with no samples and an
+// instant-query result type (vector, or empty resultType allowed for empty results).
+func successfulEmptyInstantVector(result *thanosResponse) bool {
+	if result == nil || result.Status != thanosStatusSuccess || len(result.Data.Result) != 0 {
+		return false
+	}
+	switch result.Data.ResultType {
+	case "", thanosResultTypeVector:
+		return true
+	default:
+		return false
+	}
 }
 
 func abandonTempSeriesBaseline(stableSeriesKey *string, prevTimestamp *float64, havePrev *bool) {
@@ -1287,8 +1317,16 @@ func jsonRawIsString(raw json.RawMessage) bool {
 }
 
 func jsonRawIsNumber(raw json.RawMessage) bool {
+	raw = json.RawMessage(strings.TrimSpace(string(raw)))
+	// json.Number accepts JSON null (as "") and quoted numeric strings.
+	if len(raw) == 0 || raw[0] == '"' {
+		return false
+	}
 	var n json.Number
-	return json.Unmarshal(raw, &n) == nil
+	if err := json.Unmarshal(raw, &n); err != nil || n == "" {
+		return false
+	}
+	return true
 }
 
 // ensureNVIDIADCGMDashboardConfigMap creates or repairs the official dashboard
