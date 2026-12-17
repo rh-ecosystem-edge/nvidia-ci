@@ -45,7 +45,6 @@ DEFAULT_OS_STREAMS = {
 GPU_DRIVER_NAMESPACE = "nvidia"
 PAGE_SIZE = 100
 REQUEST_TIMEOUT_SEC = 30
-_READ_TIMEOUT_RETRIES = 3
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 RHCOS_BUILD_RE = re.compile(
@@ -74,35 +73,25 @@ class KernelMetadataUnavailable(ValueError):
 
 
 def _request(url: str, params: dict[str, Any] | None = None) -> bytes:
-    for attempt in range(_READ_TIMEOUT_RETRIES):
-        try:
-            response = _session.get(
-                url, params=params, timeout=REQUEST_TIMEOUT_SEC, stream=True
-            )
-            try:
-                response.raise_for_status()
-                chunks: list[bytes] = []
-                size = 0
-                for chunk in response.iter_content(chunk_size=64 * 1024):
-                    if not chunk:
-                        continue
-                    size += len(chunk)
-                    if size > MAX_RESPONSE_BYTES:
-                        raise ValueError(
-                            f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes"
-                        )
-                    chunks.append(chunk)
-                return b"".join(chunks)
-            finally:
-                response.close()
-        except requests.exceptions.ReadTimeout:
-            if attempt < _READ_TIMEOUT_RETRIES - 1:
-                logger.warning(
-                    "ReadTimeout on %s (attempt %d/%d), retrying",
-                    url, attempt + 1, _READ_TIMEOUT_RETRIES,
-                )
+    response = _session.get(
+        url, params=params, timeout=REQUEST_TIMEOUT_SEC, stream=True
+    )
+    try:
+        response.raise_for_status()
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            if not chunk:
                 continue
-            raise
+            size += len(chunk)
+            if size > MAX_RESPONSE_BYTES:
+                raise ValueError(
+                    f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes"
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        response.close()
 
 
 def _get_json(url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
