@@ -492,6 +492,44 @@ def find_gpu_drivers(
     return [matched[key] for key in sorted(matched)]
 
 
+def _build_canonical_kernel_map(
+    kernel_specs: dict[str, str],
+) -> dict[str, str]:
+    """Map canonical (arch-stripped) kernel strings to full kernel_version."""
+    return {
+        canonical_kernel_version(kv): kv
+        for kv in kernel_specs
+    }
+
+
+def _try_match_driver(
+    image: dict[str, Any],
+    repository: str,
+    rhel_version: str,
+    expected_arch: str,
+) -> str | None:
+    """Return the driver version if *image* matches arch and RHEL tag."""
+    if _label_value(image, "arch") != expected_arch:
+        return None
+    if not _matching_tag(image, repository, rhel_version):
+        return None
+    return _label_value(image, "driver_version")
+
+
+def _update_best_driver(
+    results: dict[str, dict[str, str]],
+    kernel_version: str,
+    driver_version: str,
+    pending: set[str],
+) -> None:
+    """Record *driver_version*, keeping only the best per major branch."""
+    major = driver_version.split(".", 1)[0]
+    existing = results[kernel_version].get(major)
+    if existing is None or len(driver_version) > len(existing):
+        results[kernel_version][major] = driver_version
+    pending.discard(kernel_version)
+
+
 def find_gpu_drivers_batch(
     repository: str,
     kernel_specs: dict[str, str],
@@ -515,31 +553,24 @@ def find_gpu_drivers_batch(
     """
     architecture = normalize_architecture(architecture)
     expected_arch = architecture_suffix(architecture)
+    canonical_to_kernel = _build_canonical_kernel_map(kernel_specs)
 
-    # Map canonical (arch-stripped) kernel strings to the full kernel_version.
-    canonical_to_kernel: dict[str, str] = {}
-    for kv in kernel_specs:
-        canonical_to_kernel[canonical_kernel_version(kv)] = kv
-
-    # Per kernel_version, track best driver version per major branch.
     results: dict[str, dict[str, str]] = {kv: {} for kv in kernel_specs}
-    pending = set(kernel_specs)  # kernel versions with no results yet
+    pending = set(kernel_specs)
 
     count = 0
     for image in _iter_pyxis_images(repository, architecture):
         img_kernel = _label_value(image, "kernel_version")
         if img_kernel in canonical_to_kernel:
             kernel_version = canonical_to_kernel[img_kernel]
-            if _label_value(image, "arch") == expected_arch:
-                rhel_version = kernel_specs[kernel_version]
-                tag = _matching_tag(image, repository, rhel_version)
-                driver_version = _label_value(image, "driver_version")
-                if tag and driver_version:
-                    major = driver_version.split(".", 1)[0]
-                    existing = results[kernel_version].get(major)
-                    if existing is None or len(driver_version) > len(existing):
-                        results[kernel_version][major] = driver_version
-                    pending.discard(kernel_version)
+            rhel_version = kernel_specs[kernel_version]
+            driver_version = _try_match_driver(
+                image, repository, rhel_version, expected_arch,
+            )
+            if driver_version:
+                _update_best_driver(
+                    results, kernel_version, driver_version, pending,
+                )
 
         count += 1
         if count % PAGE_SIZE == 0 and not pending:
