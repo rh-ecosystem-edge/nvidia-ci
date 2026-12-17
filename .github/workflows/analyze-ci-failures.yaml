@@ -63,7 +63,7 @@ jobs:
           HEAD_SHA=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '.head.sha')
           echo "Head SHA: ${HEAD_SHA}"
           PROW_URL=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/statuses" \
-            --jq "[.[] | select(.context == \"${JOB_CONTEXT}\")] | first | .target_url")
+            --jq "[.[] | select(.context == \"${JOB_CONTEXT}\" and .state == \"failure\")] | first | .target_url")
           if [ -z "$PROW_URL" ] || [ "$PROW_URL" = "null" ]; then
             echo "::error::No Prow status found for job '${JOB_NAME}' on PR #${PR_NUMBER}"
             exit 1
