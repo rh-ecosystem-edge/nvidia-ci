@@ -403,9 +403,6 @@ def _pyxis_architecture(architecture: str) -> str:
     return ARCHITECTURE_ALIASES.get(architecture, architecture)
 
 
-_pyxis_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
-
-
 def _label_value(image: dict[str, Any], name: str) -> str | None:
     for label in image.get("parsed_data", {}).get("labels", []):
         if label.get("name") == name:
@@ -432,11 +429,6 @@ def _matching_tag(
 def _iter_pyxis_images(
     repository: str, architecture: str = "",
 ) -> Iterator[dict[str, Any]]:
-    cache_key = (repository, architecture)
-    if cache_key in _pyxis_cache:
-        yield from _pyxis_cache[cache_key]
-        return
-
     url = PYXIS_REPOSITORY_IMAGES_URL.format(repository=repository)
     base_params: dict[str, Any] = {}
     if architecture:
@@ -444,7 +436,6 @@ def _iter_pyxis_images(
         base_params["sort_by"] = "creation_date[desc]"
 
     page = 0
-    all_images: list[dict[str, Any]] = []
 
     while True:
         params = {**base_params, "page": page, "page_size": PAGE_SIZE}
@@ -455,7 +446,7 @@ def _iter_pyxis_images(
         if not images:
             break
 
-        all_images.extend(images)
+        yield from images
 
         total = payload.get("total")
         if total is not None and (page + 1) * PAGE_SIZE >= total:
@@ -463,9 +454,6 @@ def _iter_pyxis_images(
         if len(images) < PAGE_SIZE:
             break
         page += 1
-
-    _pyxis_cache[cache_key] = all_images
-    yield from all_images
 
 
 def find_gpu_drivers(
@@ -502,6 +490,65 @@ def find_gpu_drivers(
             }
 
     return [matched[key] for key in sorted(matched)]
+
+
+def find_gpu_drivers_batch(
+    repository: str,
+    kernel_specs: dict[str, str],
+    architecture: str,
+) -> dict[str, list[str]]:
+    """Batch-find GPU driver versions for multiple kernel versions.
+
+    Iterates Pyxis images page by page.  For each image whose
+    ``kernel_version`` label matches one of the requested kernel versions,
+    extracts the driver version using the same matching logic as
+    :func:`find_gpu_drivers`.  Stops fetching pages once every requested
+    kernel version has at least one matching driver version.
+
+    Args:
+        repository: Pyxis repository path (e.g. ``"nvidia/gpu-driver-rhel9"``).
+        kernel_specs: Mapping of *kernel_version* -> *rhel_version*.
+        architecture: Architecture name (e.g. ``"amd64"``).
+
+    Returns:
+        Mapping of *kernel_version* -> sorted list of driver version strings.
+    """
+    architecture = normalize_architecture(architecture)
+    expected_arch = architecture_suffix(architecture)
+
+    # Map canonical (arch-stripped) kernel strings to the full kernel_version.
+    canonical_to_kernel: dict[str, str] = {}
+    for kv in kernel_specs:
+        canonical_to_kernel[canonical_kernel_version(kv)] = kv
+
+    # Per kernel_version, track best driver version per major branch.
+    results: dict[str, dict[str, str]] = {kv: {} for kv in kernel_specs}
+    pending = set(kernel_specs)  # kernel versions with no results yet
+
+    count = 0
+    for image in _iter_pyxis_images(repository, architecture):
+        img_kernel = _label_value(image, "kernel_version")
+        if img_kernel in canonical_to_kernel:
+            kernel_version = canonical_to_kernel[img_kernel]
+            if _label_value(image, "arch") == expected_arch:
+                rhel_version = kernel_specs[kernel_version]
+                tag = _matching_tag(image, repository, rhel_version)
+                driver_version = _label_value(image, "driver_version")
+                if tag and driver_version:
+                    major = driver_version.split(".", 1)[0]
+                    existing = results[kernel_version].get(major)
+                    if existing is None or len(driver_version) > len(existing):
+                        results[kernel_version][major] = driver_version
+                    pending.discard(kernel_version)
+
+        count += 1
+        if count % PAGE_SIZE == 0 and not pending:
+            break
+
+    return {
+        kv: [majors[k] for k in sorted(majors)]
+        for kv, majors in results.items()
+    }
 
 
 def check_driver_availability(
