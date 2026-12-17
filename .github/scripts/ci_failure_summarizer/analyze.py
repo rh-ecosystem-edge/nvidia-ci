@@ -100,7 +100,7 @@ def fetch_junit_xml(bucket: str, path: str) -> str | None:
         return None
 
 
-def extract_junit_failure(xml_text: str) -> dict | None:
+def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
     """Extract the first failed testcase from a JUnit XML artifact."""
     try:
         root = ET.fromstring(xml_text)
@@ -119,10 +119,14 @@ def extract_junit_failure(xml_text: str) -> dict | None:
             continue
 
         return {
-            "failed_step": test_name,
+            "failed_step": failed_step or "unknown",
+            "failed_test": test_name,
             "root_cause": failure_message,
             "root_cause_category": "GPU test failure",
-            "context": f"FAILED TEST: {test_name}\nFAILURE: {failure_message}",
+            "context": (
+                f"FAILED STEP: {failed_step or 'unknown'}\n"
+                f"FAILED TEST: {test_name}\nFAILURE: {failure_message}"
+            ),
         }
 
     return None
@@ -152,7 +156,7 @@ def _nearest_failure_anchor(lines: list[str], start_index: int | None) -> int | 
     for index in range(start_index, -1, -1):
         if re.search(r"level=fatal|level=error|panic:", lines[index], re.IGNORECASE):
             return index
-    return start_index
+    return None
 
 
 def _find_failed_step_index(lines: list[str], failed_step: str | None) -> int | None:
@@ -335,9 +339,8 @@ def summarize_with_ollama(job_name: str, build_log: str, key_errors: dict) -> st
 
 def format_comment(job_name: str, build_id: str, summary: str, prow_url: str,
                    key_errors: dict) -> str:
-    """Format the PR comment with prominent error display."""
+    """Format a concise summary-only PR comment."""
     failed_step = key_errors.get("failed_step")
-    root_cause = key_errors.get("root_cause")
     safe_job_name = job_name.replace("`", "'") if job_name else "Unknown"
     safe_failed_step = failed_step.replace("`", "'") if failed_step else None
 
@@ -347,14 +350,9 @@ def format_comment(job_name: str, build_id: str, summary: str, prow_url: str,
 
     info_section = "\n".join(info_lines)
 
-    root_cause_section = ""
-    if root_cause and root_cause != "Could not determine specific error":
-        safe_root_cause = root_cause.replace("```", "``​`")
-        root_cause_section = f"\n\n**Error:**\n```\n{safe_root_cause}\n```"
-
     return f"""## 🔴 CI Failure: `{safe_job_name}`
 
-{info_section}{root_cause_section}
+{info_section}
 
 **Analysis:** {summary}
 
@@ -383,7 +381,7 @@ def main():
                 org_repo, pr_number, job_name, build_id, failed_step
             )
             junit_xml = fetch_junit_xml(bucket, junit_path)
-            junit_result = extract_junit_failure(junit_xml) if junit_xml else None
+            junit_result = extract_junit_failure(junit_xml, failed_step) if junit_xml else None
 
         if junit_result:
             logger.info("Using JUnit XML artifact for failure extraction")
