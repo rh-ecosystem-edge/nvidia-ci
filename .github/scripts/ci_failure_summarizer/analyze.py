@@ -40,20 +40,9 @@ DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
 OLLAMA_MODEL = "llama3.2:1b"
 OLLAMA_URL = "http://localhost:11434"
 
-SYSTEM_PROMPT = """You are analyzing a CI failure from NVIDIA GPU Operator end-to-end tests on OpenShift.
+SYSTEM_PROMPT = """Summarize this NVIDIA GPU Operator end-to-end test failure in 1-2 sentences.
 
-Identify:
-1. Which test(s) failed
-2. The GPU component involved (driver/DTK build, ClusterPolicy, GPU device plugin, CUDA validation, NFD labeling, operator deployment)
-3. The key error message
-
-Respond in this format:
-**Failed test:** <test name>
-**Component:** <GPU component>
-**Error:** <key error message or timeout>
-**Summary:** <1-2 sentence description of what went wrong>
-
-Focus only on GPU-related failures. Ignore infrastructure noise (AWS, networking, DNS).
+Mention the failed test and the key error. Focus only on the GPU test failure and ignore infrastructure noise.
 Do NOT suggest fixes or next steps."""
 
 
