@@ -75,7 +75,7 @@
     {
       "html_url": "https://github.com/orgs/rh-ecosystem-edge/packages/container/package/dsx-ai-factory%2Finfra-controller-ntp",
       "name": "dsx-ai-factory/infra-controller-ntp",
-      "updated_at": "2026-10-24T11:33:08Z",
+      "updated_at": "2026-12-16T21:40:03Z",
       "visibility": "public"
     },
     {
@@ -133,5 +133,5 @@
       "visibility": "public"
     }
   ],
-  "updated": "2026-12-16T06:07:44Z"
+  "updated": "2026-12-17T06:08:08Z"
 }
