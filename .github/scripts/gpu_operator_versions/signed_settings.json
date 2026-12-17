@@ -1,4 +1,4 @@
 {
   "openshift_support": {},
-  "allowed_ocp_versions": ">=4.20,<5.0"
+  "allowed_ocp_versions": ">=4.20,<4.23"
 }

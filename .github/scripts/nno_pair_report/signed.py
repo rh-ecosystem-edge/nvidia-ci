@@ -30,6 +30,10 @@ def is_signed_job(job: str) -> bool:
     return job in {MANUAL_JOB, AUTOMATIC_JOB}
 
 
+def ofed_version_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def timestamp(value: Any) -> str:
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z")
@@ -211,6 +215,8 @@ def normalize(records: list[tuple[str, dict[str, Any]]], identity: dict[str, str
         check("requested_target", "passed" if matches else "failed")
         if not matches:
             notes.append(f"{stage}: observed OCP or driver differs from requested target")
+        if stage == "deploy" and (default_ofed := ofed_version_text(result.get("nno_default_ofed_version"))):
+            pair["nno_default_ofed_version"] = default_ofed
         nno = result.get("nno_csv_version")
         if nno:
             versions.add(nno)

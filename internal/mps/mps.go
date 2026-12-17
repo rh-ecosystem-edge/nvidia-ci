@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+const nvidiaGPUResourceName = "nvidia.com/gpu"
+
 var (
 	isFalse             bool = false
 	isTrue              bool = true
@@ -124,7 +126,7 @@ func CreateMPSTestPod(apiClient *clients.Settings, podName, podNamespace string,
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      "nvidia.com/gpu",
+					Key:      nvidiaGPUResourceName,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -147,7 +149,7 @@ func CreateMPSTestPod(apiClient *clients.Settings, podName, podNamespace string,
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							"nvidia.com/gpu": resource.MustParse("1"),
+							nvidiaGPUResourceName: resource.MustParse("1"),
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -186,7 +188,7 @@ func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int, conf
 				"renameByDefault": renameByDefault,
 				"resources": []map[string]interface{}{
 					{
-						"name":     "nvidia.com/gpu",
+						"name":     nvidiaGPUResourceName,
 						"replicas": replicas,
 					},
 				},

@@ -9,6 +9,8 @@ from typing import Any
 
 import requests
 from packaging.version import InvalidVersion, Version
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from common.utils import logger
 
@@ -55,12 +57,23 @@ EL_MAJOR_RE = re.compile(r"\.el(\d+)")
 RHEL_VERSION_RE = re.compile(r"\.el(?P<major>\d+)_(?P<minor>\d+)")
 
 
+_retry = Retry(
+    total=3,
+    backoff_factor=2,
+    status_forcelist=[500, 502, 503, 504],
+    connect=3,
+)
+_session = requests.Session()
+_session.mount("https://", HTTPAdapter(max_retries=_retry))
+_session.mount("http://", HTTPAdapter(max_retries=_retry))
+
+
 class KernelMetadataUnavailable(ValueError):
     """The selected source does not contain usable absolute kernel metadata."""
 
 
 def _request(url: str, params: dict[str, Any] | None = None) -> bytes:
-    response = requests.get(
+    response = _session.get(
         url, params=params, timeout=REQUEST_TIMEOUT_SEC, stream=True
     )
     try:
@@ -72,7 +85,9 @@ def _request(url: str, params: dict[str, Any] | None = None) -> bytes:
                 continue
             size += len(chunk)
             if size > MAX_RESPONSE_BYTES:
-                raise ValueError(f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes")
+                raise ValueError(
+                    f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes"
+                )
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -383,6 +398,11 @@ def release_info(ocp_patch: str, architecture: str) -> dict[str, Any]:
             ) from release_tag_error
 
 
+def _pyxis_architecture(architecture: str) -> str:
+    """Map script architecture names to Pyxis API architecture names."""
+    return ARCHITECTURE_ALIASES.get(architecture, architecture)
+
+
 def _label_value(image: dict[str, Any], name: str) -> str | None:
     for label in image.get("parsed_data", {}).get("labels", []):
         if label.get("name") == name:
@@ -406,12 +426,20 @@ def _matching_tag(
     return None
 
 
-def _iter_pyxis_images(repository: str) -> Iterator[dict[str, Any]]:
+def _iter_pyxis_images(
+    repository: str, architecture: str = "",
+) -> Iterator[dict[str, Any]]:
     url = PYXIS_REPOSITORY_IMAGES_URL.format(repository=repository)
+    base_params: dict[str, Any] = {}
+    if architecture:
+        base_params["filter"] = f"architecture=={_pyxis_architecture(architecture)}"
+        base_params["sort_by"] = "creation_date[desc]"
+
     page = 0
 
     while True:
-        payload = _get_json(url, {"page": page, "page_size": PAGE_SIZE})
+        params = {**base_params, "page": page, "page_size": PAGE_SIZE}
+        payload = _get_json(url, params)
         images = payload.get("data")
         if not isinstance(images, list):
             raise ValueError(f"Pyxis response from {url} has invalid data")
@@ -439,7 +467,7 @@ def find_gpu_drivers(
     expected_arch = architecture_suffix(architecture)
     canonical_kernel = canonical_kernel_version(kernel_version)
 
-    for image in _iter_pyxis_images(repository):
+    for image in _iter_pyxis_images(repository, architecture):
         if _label_value(image, "kernel_version") != canonical_kernel:
             continue
         if _label_value(image, "arch") != expected_arch:
@@ -462,6 +490,96 @@ def find_gpu_drivers(
             }
 
     return [matched[key] for key in sorted(matched)]
+
+
+def _build_canonical_kernel_map(
+    kernel_specs: dict[str, str],
+) -> dict[str, str]:
+    """Map canonical (arch-stripped) kernel strings to full kernel_version."""
+    return {
+        canonical_kernel_version(kv): kv
+        for kv in kernel_specs
+    }
+
+
+def _try_match_driver(
+    image: dict[str, Any],
+    repository: str,
+    rhel_version: str,
+    expected_arch: str,
+) -> str | None:
+    """Return the driver version if *image* matches arch and RHEL tag."""
+    if _label_value(image, "arch") != expected_arch:
+        return None
+    if not _matching_tag(image, repository, rhel_version):
+        return None
+    return _label_value(image, "driver_version")
+
+
+def _update_best_driver(
+    results: dict[str, dict[str, str]],
+    kernel_version: str,
+    driver_version: str,
+    pending: set[str],
+) -> None:
+    """Record *driver_version*, keeping only the best per major branch."""
+    major = driver_version.split(".", 1)[0]
+    existing = results[kernel_version].get(major)
+    if existing is None or len(driver_version) > len(existing):
+        results[kernel_version][major] = driver_version
+    pending.discard(kernel_version)
+
+
+def find_gpu_drivers_batch(
+    repository: str,
+    kernel_specs: dict[str, str],
+    architecture: str,
+) -> dict[str, list[str]]:
+    """Batch-find GPU driver versions for multiple kernel versions.
+
+    Iterates Pyxis images page by page.  For each image whose
+    ``kernel_version`` label matches one of the requested kernel versions,
+    extracts the driver version using the same matching logic as
+    :func:`find_gpu_drivers`.  Stops fetching pages once every requested
+    kernel version has at least one matching driver version.
+
+    Args:
+        repository: Pyxis repository path (e.g. ``"nvidia/gpu-driver-rhel9"``).
+        kernel_specs: Mapping of *kernel_version* -> *rhel_version*.
+        architecture: Architecture name (e.g. ``"amd64"``).
+
+    Returns:
+        Mapping of *kernel_version* -> sorted list of driver version strings.
+    """
+    architecture = normalize_architecture(architecture)
+    expected_arch = architecture_suffix(architecture)
+    canonical_to_kernel = _build_canonical_kernel_map(kernel_specs)
+
+    results: dict[str, dict[str, str]] = {kv: {} for kv in kernel_specs}
+    pending = set(kernel_specs)
+
+    count = 0
+    for image in _iter_pyxis_images(repository, architecture):
+        img_kernel = _label_value(image, "kernel_version")
+        if img_kernel in canonical_to_kernel:
+            kernel_version = canonical_to_kernel[img_kernel]
+            rhel_version = kernel_specs[kernel_version]
+            driver_version = _try_match_driver(
+                image, repository, rhel_version, expected_arch,
+            )
+            if driver_version:
+                _update_best_driver(
+                    results, kernel_version, driver_version, pending,
+                )
+
+        count += 1
+        if count % PAGE_SIZE == 0 and not pending:
+            break
+
+    return {
+        kv: [majors[k] for k in sorted(majors)]
+        for kv, majors in results.items()
+    }
 
 
 def check_driver_availability(

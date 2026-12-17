@@ -184,6 +184,7 @@ jobs:
         uses: ./.github/actions/sync-delayed-driver-images
         with:
           delayed-images-file: ${{ runner.temp }}/delayed_driver_images.json
+          effective-ocp-versions-file: ${{ runner.temp }}/effective_ocp_versions.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Notify on failure
         if: failure()
@@ -191,6 +192,104 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           help-file: .github/workflows/update-versions-help.md
+      - name: Detect untriggered test commands
+        if: always() && steps.create-pr.outputs.pull-request-number
+        env:
+          TESTS_FILE: ${{ inputs.tests-file }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+        run: |
+          set -euo pipefail
+
+          # Wait for Prow to process the PR and create status contexts
+          echo "Sleeping 600 seconds to allow Prow to trigger tests..."
+          sleep 600
+
+          # --- Guard: tests file must exist and contain /test lines ---
+          if [ ! -f "${TESTS_FILE}" ]; then
+            echo "Tests file '${TESTS_FILE}' not found. Nothing to check."
+            exit 0
+          fi
+
+          expected_tests=$(grep -oP '(?<=^/test )\S+' "${TESTS_FILE}" || true)
+          if [ -z "${expected_tests}" ]; then
+            echo "No '/test <name>' lines found in '${TESTS_FILE}'. Nothing to check."
+            exit 0
+          fi
+
+          # --- Get the HEAD SHA for this PR ---
+          if ! head_sha=$(gh pr view "${PR_NUMBER}" --json headRefOid --jq '.headRefOid'); then
+            echo "ERROR: Failed to query PR #${PR_NUMBER}."
+            gh pr comment "${PR_NUMBER}" --body \
+              "⚠️ **Untriggered-test check failed**: could not query PR details. Please verify test status manually." \
+              || exit 1
+            exit 0
+          fi
+
+          # --- Fetch all status contexts for the HEAD commit ---
+          if ! all_contexts=$(gh api --paginate "repos/{owner}/{repo}/commits/${head_sha}/status" --jq '.statuses[].context'); then
+            echo "ERROR: Failed to fetch commit statuses for ${head_sha}."
+            gh pr comment "${PR_NUMBER}" --body \
+              "⚠️ **Untriggered-test check failed**: could not fetch commit statuses for \`${head_sha}\`. Please verify test status manually." \
+              || exit 1
+            exit 0
+          fi
+
+          # --- Guard: no ci/prow contexts at all means Prow may not have run ---
+          prow_contexts=$(echo "${all_contexts}" | grep '^ci/prow/' || true)
+          if [ -z "${prow_contexts}" ]; then
+            echo "WARNING: No ci/prow/* status contexts found. Prow may not have processed this PR yet."
+            gh pr comment "${PR_NUMBER}" --body \
+              "⚠️ **Untriggered-test check warning**: no \`ci/prow/*\` status contexts found on commit \`${head_sha}\`. Prow may not have processed this PR yet. Please verify test status manually."
+            exit 0
+          fi
+
+          # --- Compare: check each expected test against the contexts ---
+          missing=""
+          while IFS= read -r test_name; do
+            if ! echo "${prow_contexts}" | grep -qxF "ci/prow/${test_name}"; then
+              missing="${missing}/test ${test_name}"$'\n'
+            fi
+          done <<< "${expected_tests}"
+
+          # --- All tests matched ---
+          if [ -z "${missing}" ]; then
+            echo "All expected test commands have matching ci/prow/ status contexts."
+            exit 0
+          fi
+
+          # --- Missing tests detected: hold the PR ---
+          echo "Missing test commands detected:"
+          echo "${missing}"
+
+          issue_note=""
+          issue_body="The version-update PR #${PR_NUMBER} has untriggered test commands:
+
+          \`\`\`
+          ${missing}\`\`\`
+
+          Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if ! gh issue create \
+            --title "Untriggered test commands in PR #${PR_NUMBER}" \
+            --body "${issue_body}" \
+            --label "untriggered-tests" 2>/dev/null; then
+            issue_note=$'\n\n_Note: failed to create a tracking issue automatically. Please create one manually if needed._'
+          fi
+
+          hold_comment="/hold
+
+          ⚠️ **Untriggered test commands detected**
+
+          The following test commands were expected but do not have a matching \`ci/prow/\` status context:
+
+          \`\`\`
+          ${missing}\`\`\`
+
+          Please investigate why these tests were not triggered. Once resolved, comment \`/hold cancel\` to unblock merging.${issue_note}"
+
+          gh pr comment "${PR_NUMBER}" --body "${hold_comment}"
+          exit 0
 
   create-channel-issues:
     needs: update-versions

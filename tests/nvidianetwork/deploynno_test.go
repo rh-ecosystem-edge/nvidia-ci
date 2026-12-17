@@ -52,7 +52,7 @@ var (
 
 	WorkerNodeSelector = map[string]string{
 		inittools.GeneralConfig.WorkerLabel: "",
-		nvidiaNetworkLabel:                  "true",
+		nvidiaNetworkLabel:                  trueStr,
 	}
 
 	// NvidiaNetworkConfig provides access to general configuration parameters.
@@ -107,6 +107,7 @@ var (
 	nnoStepChecks        = map[string]string{}
 	nnoStepMetrics       = map[string]float64{}
 	nnoStepOFEDVersion   string
+	nnoStepDefaultOFED   string
 	nnoStepOFEDRepo      string
 	nnoStepOFEDImage     string
 	nnoStepOFEDImageID   string
@@ -152,6 +153,8 @@ const (
 
 	mellanoxEthernetInterfaceNameDefault   = "ens1f0np0"
 	mellanoxInfinibandInterfaceNameDefault = "ibs1f1"
+
+	trueStr = "true"
 )
 
 var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
@@ -590,6 +593,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			nnoStepChecks = map[string]string{}
 			nnoStepMetrics = map[string]float64{}
 			nnoStepOFEDVersion = ""
+			nnoStepDefaultOFED = ""
 			nnoStepOFEDRepo = ""
 			nnoStepOFEDImage = ""
 			nnoStepOFEDImageID = ""
@@ -793,7 +797,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 						nsBuilder.Object.Name)
 
 					labeledNsBuilder := createdNsBuilder.WithMultipleLabels(map[string]string{
-						"openshift.io/cluster-monitoring":    "true",
+						"openshift.io/cluster-monitoring":    trueStr,
 						"pod-security.kubernetes.io/enforce": "privileged",
 					})
 
@@ -982,6 +986,11 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(networkparams.LogLevel).Infof("Creating NicClusterPolicy from CSV almExamples")
 			nicClusterPolicyBuilder := nvidianetwork.NewNicClusterPolicyBuilderFromObjectString(inittools.APIClient,
 				almExamples)
+			if nvidiaNetworkConfig.UsePrecompiledOFED && nicClusterPolicyBuilder.Definition != nil {
+				if driver := nicClusterPolicyBuilder.Definition.Spec.OFEDDriver; driver != nil {
+					nnoStepDefaultOFED = driver.Version
+				}
+			}
 
 			// 03-27-2025:  Need to only update if these values are provided to override versions from CSV alm-examples
 			By("Check if NicClusterPolicy ofed driver version and repository need to be updated from values in env vars")
@@ -1042,10 +1051,10 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			var updatedOfedDriverEnvVars []corev1.EnvVar
 
 			newEnvVars := map[string]string{
-				"UNLOAD_STORAGE_MODULES":            "true",
-				"RESTORE_DRIVER_ON_POD_TERMINATION": "true",
-				"CREATE_IFNAMES_UDEV":               "true",
-				"ENTRYPOINT_DEBUG":                  "true",
+				"UNLOAD_STORAGE_MODULES":            trueStr,
+				"RESTORE_DRIVER_ON_POD_TERMINATION": trueStr,
+				"CREATE_IFNAMES_UDEV":               trueStr,
+				"ENTRYPOINT_DEBUG":                  trueStr,
 			}
 
 			if strings.HasPrefix(nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Version, "doca3.4.1-") {

@@ -112,6 +112,7 @@
   </main>
   <script>
     const report = __REPORT_DATA__;
+__DRIVER_VERSION_HELPERS__
     const $ = id => document.getElementById(id);
     const names = {ocp_version:"OCP version",precompiled_selection:"Precompiled image selection",nno_csv:"NNO CSV",nno_deployment:"NNO deployment",nic_cluster_policy_ready:"NIC cluster policy ready",rdma_shared_device:"Standard RDMA",rdma_gpudirect:"GPUDirect RDMA",driver_image:"DOCA/OFED image",shared_device_policy:"Shared-device policy",gpudirect_rdma_write:"GPUDirect RDMA write"};
     const checkName = key => names[key] || key.replaceAll("_"," ");
@@ -121,7 +122,6 @@
     const safeUrl = url => typeof url === "string" && /^https:\/\//.test(url) ? url : null;
     const resultTime = item => item.pair.completed_at || item.build.run.started_at;
     function displayRun(runs) { return runs.find(item=>item.pair.status==="passed") || runs[0]; }
-    const driverParts = value => { const match=/^doca(\d+(?:\.\d+)+)-(.+)$/.exec(value); return match ? {doca:match[1],driver:match[2]} : null; };
     const versionParts = value => (value.match(/\d+|[^\d]+/g)||[]).map(part=>/^\d+$/.test(part)?Number(part):part);
     function compareVersions(a,b) {
       const aa=versionParts(a),bb=versionParts(b);
@@ -156,12 +156,14 @@
       const runs=[...entries];
       runs.sort((a,b)=>resultTime(b).localeCompare(resultTime(a))||b.build.run.build_id.localeCompare(a.build.run.build_id));
       if(!byPatch.has(ocp)) byPatch.set(ocp,[]);
-      byPatch.get(ocp).push({nno,driver,validation,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen:runs.length?displayRun(runs):null});
+      const chosen=displayRun(runs);
+      byPatch.get(ocp).push({nno,driver,validation,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen});
     }
     function pairLabel(pair) {
-      const parts=driverParts(pair.driver);
+      const parts=driverTagParts(pair.driver);
       const doca=pair.docaVersion||parts?.doca;
-      return `NNO ${pair.nno||"not observed"} · ${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
+      const nnoDoca=nnoDocaVersion(report.mode,pair.chosen?.pair);
+      return `NNO ${pair.nno||"not observed"} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
     }
     function pairDetails(parent,pair) {
       const item=add(parent,"li","","detail-item");

@@ -222,6 +222,7 @@ func writeNNOTestStepResult() error {
 		Status:               status,
 		OCPVersion:           strings.TrimSpace(ocpVersion),
 		NNOCSVVersion:        strings.TrimSpace(nnoCSVVersion),
+		DefaultOFEDVersion:   strings.TrimSpace(nnoStepDefaultOFED),
 		ConfiguredOFEDDriver: ofedDriver,
 		Checks:               checks,
 		Metrics:              metrics,

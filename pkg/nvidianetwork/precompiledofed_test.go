@@ -36,6 +36,19 @@ const (
 	testTag2601Rhel       = "26.01-OFED.26.01.1.0.0.0-5.14.0-570.76.1.el9_6.x86_64-rhel9.6-amd64"
 	testTagArm            = "26.01-OFED.26.01.1.0.0.0-5.14.0-570.76.1.el9_6.aarch64-rhcos4.22-arm64"
 	testTagArm64k         = "26.01-OFED.26.01.1.0.0.0-5.14.0-570.76.1.el9_6.aarch64_64k-rhcos4.22-arm64"
+
+	testOSRHEL              = "rhel"
+	testOSVersion98         = "9.8"
+	testCluster42215        = "4.22.15"
+	testRDMAClient          = "rdma-client"
+	testNNO26701            = "26.7.0-1"
+	testNNO26100            = "26.10.0"
+	testNNO2670             = "26.7.0"
+	testChannelV267         = "v26.7"
+	testNNOSubscriptionName = "nno-subscription"
+	testChannelStable       = "stable"
+	testRHOAINetworkName    = "rhoai-network"
+	testChannelV264         = "v26.4"
 )
 
 const testNNONamespace = "nvidia-network-operator"
@@ -133,8 +146,8 @@ func TestSelectPrecompiledOFEDUsesRHEL98TagFromNodeLabels(t *testing.T) {
 	const rhelTag = "26.07-0.7.7.0-" + testKernelRHEL98 + "-" + testOSTagRHEL98 + "-amd64"
 	const rhcosTag = "26.07-0.7.7.0-5.14.0-687.48.1.el9_8.x86_64-rhcos4.22-amd64"
 	osTag, err := NodeOSTag(map[string]string{
-		nodeOSReleaseIDLabel:        "rhel",
-		nodeOSReleaseVersionIDLabel: "9.8",
+		nodeOSReleaseIDLabel:        testOSRHEL,
+		nodeOSReleaseVersionIDLabel: testOSVersion98,
 	}, testCluster422)
 	if err != nil {
 		t.Fatalf("NodeOSTag() error = %v", err)
@@ -144,7 +157,7 @@ func TestSelectPrecompiledOFEDUsesRHEL98TagFromNodeLabels(t *testing.T) {
 		precompiledOFEDRHEL9Repo: catalogImagesFromTags(precompiledOFEDRHEL9Repo, []string{rhcosTag, rhelTag}),
 	}}
 	selected, err := SelectPrecompiledOFEDForNNO(
-		context.Background(), catalog, []OFEDWorker{{KernelVersion: testKernelRHEL98, OSTag: osTag, Architecture: testArchAMD64}}, "26.7.0")
+		context.Background(), catalog, []OFEDWorker{{KernelVersion: testKernelRHEL98, OSTag: osTag, Architecture: testArchAMD64}}, testNNO2670)
 	if err != nil {
 		t.Fatalf("SelectPrecompiledOFEDForNNO() error = %v", err)
 	}
@@ -172,7 +185,7 @@ func TestSelectPrecompiledOFEDUsesFallbackOSTag(t *testing.T) {
 		}},
 	}}
 	selected, err := SelectPrecompiledOFEDForNNO(
-		context.Background(), catalog, []OFEDWorker{{KernelVersion: testKernelRHEL98, OSTag: osTag, Architecture: testArchAMD64}}, "26.7.0")
+		context.Background(), catalog, []OFEDWorker{{KernelVersion: testKernelRHEL98, OSTag: osTag, Architecture: testArchAMD64}}, testNNO2670)
 	if err != nil {
 		t.Fatalf("SelectPrecompiledOFEDForNNO() error = %v", err)
 	}
@@ -365,7 +378,7 @@ func TestCatalogImagesFromTagsSelectsStrictMatch(t *testing.T) {
 	got, err := SelectPrecompiledOFEDForNNO(
 		context.Background(), &fakeCatalog{byRepo: map[string][]CatalogImage{
 			precompiledOFEDRHEL9Repo: images,
-		}}, []OFEDWorker{{KernelVersion: testKernelX86, OSTag: testOSTagRHCOS422, Architecture: testArchAMD64}}, "26.7.0")
+		}}, []OFEDWorker{{KernelVersion: testKernelX86, OSTag: testOSTagRHCOS422, Architecture: testArchAMD64}}, testNNO2670)
 	if err != nil {
 		t.Fatalf("SelectPrecompiledOFED returned error: %v", err)
 	}
@@ -442,7 +455,7 @@ func TestSelectPrecompiledOFEDForNNO(t *testing.T) {
 	}{
 		{"ignore newer wrong family", "26.4.0-1", testOfed2604,
 			[]string{testTag2607Rhcos, testTag2604Rhcos}, []OFEDWorker{worker, worker}},
-		{"ignore older wrong family", "26.7.0-1", testOfed2607,
+		{"ignore older wrong family", testNNO26701, testOfed2607,
 			[]string{testTag2604Rhcos, testTag2607Rhcos}, []OFEDWorker{worker, worker}},
 		{"beta family is eligible", "26.7.0-beta.2", testOfed2607,
 			[]string{testTag2607Rhcos}, []OFEDWorker{worker, worker}},
@@ -450,15 +463,15 @@ func TestSelectPrecompiledOFEDForNNO(t *testing.T) {
 			[]string{testTag2607Rhcos}, []OFEDWorker{worker, worker}},
 		{"off-quarter family is eligible", "26.5.0", "26.05-1.0.0.0",
 			[]string{tag("26.05-1.0.0.0", testKernelX86)}, []OFEDWorker{worker, worker}},
-		{"tag-based selection skips compact versions", "26.10.0", "26.10-0.59-2",
+		{"tag-based selection skips compact versions", testNNO26100, "26.10-0.59-2",
 			[]string{tag("26.10-0.59-2", testKernelX86), tag("2610.0.60-1", testKernelX86)}, []OFEDWorker{worker, worker}},
-		{"wrong family only skips", "26.7.0", "",
+		{"wrong family only skips", testNNO2670, "",
 			[]string{testTag2604Rhcos}, []OFEDWorker{worker, worker}},
-		{"missing second worker skips", "26.7.0", "",
+		{"missing second worker skips", testNNO2670, "",
 			[]string{testTag2607Rhcos}, []OFEDWorker{worker, otherWorker}},
-		{"same version on both kernels", "26.7.0", testOfed2607,
+		{"same version on both kernels", testNNO2670, testOfed2607,
 			[]string{testTag2607Rhcos, tag(testOfed2607, otherKernel)}, []OFEDWorker{worker, otherWorker}},
-		{"rank only versions available on both workers", "26.7.0", testOfed2607,
+		{"rank only versions available on both workers", testNNO2670, testOfed2607,
 			[]string{testTag2607Rhcos, tag(testOfed2607, otherKernel), tag("26.07-9.0.0.0", testKernelX86)},
 			[]OFEDWorker{worker, otherWorker}},
 	} {
@@ -489,7 +502,7 @@ func TestUnsupportedWorkerRepositoriesSkip(t *testing.T) {
 		{worker, {KernelVersion: "6.12.0-55.el10.x86_64", OSTag: "rhel10.0", Architecture: testArchAMD64}},
 	} {
 		catalog := &fakeCatalog{}
-		selected, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, workers, "26.7.0")
+		selected, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, workers, testNNO2670)
 		if err != nil || selected != nil || len(catalog.calls) != 0 {
 			t.Fatalf("unsupported workers: selected=%v error=%v calls=%v", selected, err, catalog.calls)
 		}
@@ -510,7 +523,7 @@ func TestPairedRankingNormalizesDocAVersionWithoutChangingMetadata(t *testing.T)
 		})
 	}
 	catalog := &fakeCatalog{byRepo: map[string][]CatalogImage{precompiledOFEDRHEL9Repo: images}}
-	selected, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, "26.7.0")
+	selected, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, testNNO2670)
 	if err != nil || selected == nil || selected.Version != legacy {
 		t.Fatalf("selected=%v error=%v, want %s", selected, err, legacy)
 	}
@@ -526,7 +539,7 @@ func TestPairedDiscoveryUsesTagsAndIgnoresMalformedCandidates(t *testing.T) {
 		Tags:   []string{"invalid:-" + testKernelX86 + "-" + testOSTagRHCOS422 + "-amd64", testTag2607Rhcos},
 		Labels: map[string]string{ofedVersionLabel: "unexpected", kernelVersionLabel: "wrong"}}}
 	catalog := &fakeCatalog{byRepo: map[string][]CatalogImage{precompiledOFEDRHEL9Repo: images}}
-	got, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, "26.7.0")
+	got, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, testNNO2670)
 	if err != nil || got == nil || got.Tag != testTag2607Rhcos {
 		t.Fatalf("selected=%v error=%v, want valid tag despite unrelated metadata", got, err)
 	}
@@ -544,7 +557,7 @@ func TestPairedRankingPrefersNewestExplicitDOCAVariant(t *testing.T) {
 				Labels: map[string]string{kernelVersionLabel: testKernelLabel, ofedVersionLabel: testOfed2607}})
 		}
 		catalog := &fakeCatalog{byRepo: map[string][]CatalogImage{precompiledOFEDRHEL9Repo: images}}
-		got, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, "26.7.0")
+		got, err := SelectPrecompiledOFEDForNNO(context.Background(), catalog, []OFEDWorker{worker}, testNNO2670)
 		if err != nil || got == nil || got.Version != versions[2] {
 			t.Fatalf("order=%v selected=%v error=%v, want %s", order, got, err, versions[2])
 		}
@@ -555,14 +568,14 @@ func TestPairedDiscoveryErrorsAreNotSkips(t *testing.T) {
 	t.Parallel()
 	workers := []OFEDWorker{{KernelVersion: testKernelX86, OSTag: testOSTagRHCOS422, Architecture: testArchAMD64}}
 	lookupErr := errors.New("registry authentication failed")
-	_, err := SelectPrecompiledOFEDForNNO(context.Background(), errCatalog{err: lookupErr}, workers, "26.7.0")
+	_, err := SelectPrecompiledOFEDForNNO(context.Background(), errCatalog{err: lookupErr}, workers, testNNO2670)
 	if !errors.Is(err, lookupErr) {
 		t.Fatalf("lookup error = %v, want %v", err, lookupErr)
 	}
 	if _, err := SelectPrecompiledOFEDForNNO(context.Background(), &fakeCatalog{}, workers, ""); err == nil {
 		t.Fatal("missing installed NNO must fail validation")
 	}
-	if _, err := SelectPrecompiledOFEDForNNO(context.Background(), &fakeCatalog{}, nil, "26.7.0"); err == nil {
+	if _, err := SelectPrecompiledOFEDForNNO(context.Background(), &fakeCatalog{}, nil, testNNO2670); err == nil {
 		t.Fatal("missing workers must fail validation")
 	}
 }
@@ -573,24 +586,24 @@ func TestReleaseFamilies(t *testing.T) {
 		nno, driver string
 		valid       bool
 	}{
-		{"26.7.0-1", testOfed2607, true},
-		{"26.7.0", "26.07", false},
-		{"26.7.0", "26.7-0.7.7.0", true},
+		{testNNO26701, testOfed2607, true},
+		{testNNO2670, "26.07", false},
+		{testNNO2670, "26.7-0.7.7.0", true},
 		{"25.10.0", "25.07", false},
 		{"nvidia-network-operator.v26.4.1-0.123.p", testOfed2604, true},
 		{"v26.04", "doca3.3.0-26.04-1.1.0.0", true},
-		{"26.10.0", "26.10-1.0.0.0", true},
+		{testNNO26100, "26.10-1.0.0.0", true},
 		{"26.10.0-1", "2610.0.60-1", true},
-		{"26.10.0", "2610.0.60", false},
+		{testNNO26100, "2610.0.60", false},
 		{"27.1.0", "27.01-1.0.0.0", true},
-		{"26.7.0-1", testOfed2604, false},
+		{testNNO26701, testOfed2604, false},
 		{"26.4.0", testOfed2607, false},
 		{"26.7.0-beta.1", testOfed2607, true},
 		{"26.7.0-rc.1", testOfed2607, true},
 		{"26.5.0-beta.2", "26.05-1.0.0.0", true},
 		{"26.7.0-beta.1", testOfed2604, false},
 		{"", testOfed2607, false},
-		{"26.7.0", "invalid", false},
+		{testNNO2670, "invalid", false},
 	} {
 		t.Run(test.nno+"/"+test.driver, func(t *testing.T) {
 			if err := VerifyOFEDReleaseFamily(test.nno, test.driver); (err == nil) != test.valid {
@@ -613,7 +626,7 @@ func observedCSV(csvVersion string, phase v1alpha1.ClusterServiceVersionPhase) v
 func observedSubscription(name, installed, current string) v1alpha1.Subscription {
 	return v1alpha1.Subscription{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNNONamespace},
-		Spec:       &v1alpha1.SubscriptionSpec{Package: nnoPackageName, Channel: "v26.7"},
+		Spec:       &v1alpha1.SubscriptionSpec{Package: nnoPackageName, Channel: testChannelV267},
 		Status:     v1alpha1.SubscriptionStatus{InstalledCSV: installed, CurrentCSV: current},
 	}
 }
@@ -649,18 +662,18 @@ func TestEnsureNNOSubscriptionPreservesOwnership(t *testing.T) {
 		wantUpdates   int
 		wantError     bool
 	}{
-		{"nno-subscription", "v26.4", true, "v26.7", 1, false},
-		{"nno-subscription", "stable", true, "v26.7", 1, false},
-		{"rhoai-network", "v26.4", true, "v26.4", 0, true},
-		{"rhoai-network", "stable", false, "stable", 0, true},
-		{"nno-subscription", "v26.7", true, "v26.7", 0, false},
-		{"rhoai-network", "v26.7", true, "v26.7", 0, true},
+		{testNNOSubscriptionName, testChannelV264, true, testChannelV267, 1, false},
+		{testNNOSubscriptionName, testChannelStable, true, testChannelV267, 1, false},
+		{testRHOAINetworkName, testChannelV264, true, testChannelV264, 0, true},
+		{testRHOAINetworkName, testChannelStable, false, testChannelStable, 0, true},
+		{testNNOSubscriptionName, testChannelV267, true, testChannelV267, 0, false},
+		{testRHOAINetworkName, testChannelV267, true, testChannelV267, 0, true},
 	} {
 		t.Run(test.name+"/"+test.channel+"/"+test.wantChannel, func(t *testing.T) {
 			existing := observedSubscription(test.name, "old-csv", "old-csv")
 			existing.Spec.Channel = test.channel
 			existing.ResourceVersion = "42"
-			desired := observedSubscription("nno-subscription", "", "")
+			desired := observedSubscription(testNNOSubscriptionName, "", "")
 			client := &subscriptionClient{subscriptions: []v1alpha1.Subscription{existing}}
 			got, created, err := EnsureNNOSubscription(context.Background(), client, &desired, test.reconcile)
 			if test.wantError {
@@ -680,7 +693,7 @@ func TestEnsureNNOSubscriptionPreservesOwnership(t *testing.T) {
 
 func TestEnsureNNOSubscriptionCreatesOnlyWhenAbsent(t *testing.T) {
 	t.Parallel()
-	desired := observedSubscription("nno-subscription", "", "")
+	desired := observedSubscription(testNNOSubscriptionName, "", "")
 	unrelated := observedSubscription("other-package", "", "")
 	unrelated.Spec.Package = "other-package"
 	client := &subscriptionClient{subscriptions: []v1alpha1.Subscription{unrelated}}
@@ -688,7 +701,7 @@ func TestEnsureNNOSubscriptionCreatesOnlyWhenAbsent(t *testing.T) {
 	if err != nil || !created || got == nil || got.Name != desired.Name || client.creates != 1 || client.updates != 0 {
 		t.Fatalf("subscription=%+v error=%v creates=%d updates=%d", got, err, client.creates, client.updates)
 	}
-	client.subscriptions = append(client.subscriptions, observedSubscription("rhoai-network", "", ""))
+	client.subscriptions = append(client.subscriptions, observedSubscription(testRHOAINetworkName, "", ""))
 	if _, _, err := EnsureNNOSubscription(context.Background(), client, &desired, true); err == nil {
 		t.Fatal("duplicate package subscriptions must fail rather than create another")
 	}
@@ -700,7 +713,7 @@ func TestEnsureNNOSubscriptionCreatesOnlyWhenAbsent(t *testing.T) {
 func TestEnsureNNOSubscriptionDoesNotTreatLookupErrorsAsAbsence(t *testing.T) {
 	t.Parallel()
 	resource := schema.GroupResource{Group: "operators.coreos.com", Resource: "subscriptions"}
-	desired := observedSubscription("nno-subscription", "", "")
+	desired := observedSubscription(testNNOSubscriptionName, "", "")
 	for _, lookupErr := range []error{
 		k8serrors.NewForbidden(resource, desired.Name, errors.New("access denied")),
 		k8serrors.NewNotFound(resource, "subscriptions"),

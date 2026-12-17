@@ -13,9 +13,9 @@ var (
 
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		"openshift-nfd":       "nfd-operator",
-		"nvidia-gpu-operator": "gpu-operator",
-		GPUTestNamespace:      "test-gpu-burn",
+		NFDOperatorNamespace: NFDOperatorDumpLabel,
+		GPUOperatorNamespace: GPUOperatorDumpLabel,
+		GPUTestNamespace:     "test-gpu-burn",
 	}
 
 	// ReporterCRDsToDump tells to the reporter what CRs to dump. GPUCluster is intentionally

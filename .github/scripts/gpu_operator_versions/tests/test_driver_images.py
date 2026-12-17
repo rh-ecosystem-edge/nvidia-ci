@@ -132,7 +132,7 @@ class DriverImageTests(unittest.TestCase):
         }
 
         with patch.object(
-            driver_images.requests, "get", return_value=response(release)
+            driver_images._session, "get", return_value=response(release)
         ) as get:
             info = driver_images.release_info("4.22.24", "amd64")
 
@@ -169,7 +169,7 @@ class DriverImageTests(unittest.TestCase):
             ],
         }
 
-        with patch.object(driver_images.requests, "get", return_value=response(release)):
+        with patch.object(driver_images._session, "get", return_value=response(release)):
             info = driver_images.release_info("5.0.3", "amd64")
 
         self.assertEqual(info["kernel_version"], "6.12.0-2.el10_2.x86_64")
@@ -213,7 +213,7 @@ class DriverImageTests(unittest.TestCase):
         for version, (kernel, stream) in expected.items():
             with self.subTest(version=version):
                 with patch.object(
-                    driver_images.requests,
+                    driver_images._session,
                     "get",
                     return_value=response(releases[version]),
                 ):
@@ -242,7 +242,7 @@ class DriverImageTests(unittest.TestCase):
         )
 
         with patch.object(
-            driver_images.requests,
+            driver_images._session,
             "get",
             side_effect=[
                 response(release),
@@ -282,7 +282,7 @@ class DriverImageTests(unittest.TestCase):
         )
 
         with patch.object(
-            driver_images.requests,
+            driver_images._session,
             "get",
             side_effect=[
                 response(release),
@@ -314,7 +314,7 @@ class DriverImageTests(unittest.TestCase):
         )
 
         with patch.object(
-            driver_images.requests,
+            driver_images._session,
             "get",
             side_effect=[
                 response(release),
@@ -347,7 +347,7 @@ class DriverImageTests(unittest.TestCase):
         )
 
         with patch.object(
-            driver_images.requests,
+            driver_images._session,
             "get",
             side_effect=[
                 response(release),
@@ -367,7 +367,7 @@ class DriverImageTests(unittest.TestCase):
 
     def test_release_info_rejects_mismatched_release_name(self):
         release = {"name": "4.22.23", "nodeImageStreams": []}
-        with patch.object(driver_images.requests, "get", return_value=response(release)):
+        with patch.object(driver_images._session, "get", return_value=response(release)):
             with self.assertRaisesRegex(ValueError, "expected '4.22.24'"):
                 driver_images.release_info("4.22.24", "amd64")
 
@@ -438,7 +438,7 @@ class DriverImageTests(unittest.TestCase):
 
     def test_request_failure_propagates(self):
         with patch.object(
-            driver_images.requests,
+            driver_images._session,
             "get",
             side_effect=requests.ConnectionError("public API unavailable"),
         ):
@@ -446,7 +446,7 @@ class DriverImageTests(unittest.TestCase):
                 driver_images.release_info("4.22.2", "amd64")
 
     def test_invalid_json_fails(self):
-        with patch.object(driver_images.requests, "get", return_value=response(b"not json")):
+        with patch.object(driver_images._session, "get", return_value=response(b"not json")):
             with self.assertRaisesRegex(ValueError, "Expecting value"):
                 driver_images.release_info("4.22.2", "amd64")
 

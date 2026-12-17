@@ -88,6 +88,9 @@ class SignedResultsTests(unittest.TestCase):
         return normalize(self.root, self.records)["pairs"][0]
 
     def test_different_invocation_ids_make_one_complete_signed_pair(self):
+        csv_version = "doca3.5.0-26.07-0.7.7.0-1"
+        self.result("deploy")["nno_default_ofed_version"] = f" {csv_version} "
+        self.result("gpudirect")["nno_default_ofed_version"] = "doca3.6.0-26.10-070000-1"
         build = normalize(self.root, self.records)
         self.assertEqual(len(build["pairs"]), 1)
         pair = build["pairs"][0]
@@ -95,6 +98,9 @@ class SignedResultsTests(unittest.TestCase):
         self.assertEqual(pair["metrics"]["bandwidth_gbps"], 93.91)
         self.assertEqual(pair["driver_observed"]["digest"], DIGEST)
         self.assertEqual(pair["driver_requested"]["kernel"], KERNEL)
+        self.assertEqual(pair["driver_requested"]["version"], VERSION)
+        self.assertEqual(pair["driver_requested"]["doca_version"], "")
+        self.assertEqual(pair["nno_default_ofed_version"], csv_version)
         self.assertNotEqual(pair["stages"]["deploy"]["attempt"], pair["stages"]["gpudirect"]["attempt"])
         self.assertEqual(build["run"]["source"], "manual")
         self.assertEqual(build["run"]["ocp_version"], "4.22.9")
@@ -105,6 +111,29 @@ class SignedResultsTests(unittest.TestCase):
         request = next(data for path, data in self.records.items() if path.endswith(signed.REQUEST))
         request["pairs"][0]["driver_requested"] = {"image": IMAGE}
         self.assertEqual(self.pair()["status"], "passed")
+
+    def test_failed_build_keeps_saved_csv_version_through_missing_deploy_artifact(self):
+        gpudirect = self.result("gpudirect")
+        gpudirect["status"] = "failed"
+        gpudirect["checks"]["rdma_gpudirect"] = "failed"
+        complete = normalize(self.root, self.records)
+        published = copy.deepcopy(complete)
+        field = "nno_default_ofed_version"
+        version = "doca3.6.0-26.10-070000-1"
+        published["pairs"][0][field] = version
+        baseline = collect.merge_builds({}, [published])
+
+        deploy = self.result("deploy")
+        missing = {path: result for path, result in self.records.items() if result is not deploy}
+        incomplete = normalize(self.root, missing)
+        refreshed = collect.merge_builds(baseline, [incomplete])
+        pair = refreshed["builds"][0]["pairs"][0]
+        self.assertEqual(pair[field], version)
+        self.assertEqual(pair["status"], "failed")
+        self.assertEqual(pair["checks"], incomplete["pairs"][0]["checks"])
+
+        recovered = collect.merge_builds(refreshed, [complete])
+        self.assertEqual(recovered["builds"][0]["pairs"], published["pairs"])
 
     def test_automatic_selection_preserves_digest_types(self):
         root, records = artifacts(signed.AUTOMATIC_JOB)
