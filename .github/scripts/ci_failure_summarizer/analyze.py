@@ -9,7 +9,7 @@ Only runs for failures classified as 'ai_analysis' by classify.py (GPU test
 failures in the 'test' phase). Pre/post infrastructure failures are handled
 by classify.py directly (retrigger / merge_advice).
 
-Expects PR_NUMBER, JOB_NAME, BUILD_ID env vars (from classify step outputs).
+Expects PR_NUMBER, JOB_NAME, BUILD_ID, and optionally FAILED_STEP env vars.
 Outputs: summary, error_message via GitHub Actions step outputs.
 """
 
@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import urllib.parse
+import xml.etree.ElementTree as ET
 import uuid
 from pathlib import Path
 
@@ -37,6 +38,7 @@ def strip_ansi(text: str) -> str:
 # Configuration
 GCS_BUCKET = "test-platform-results-public"
 DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
+JUNIT_FILENAME = "gpu_suite_test_junit.xml"
 OLLAMA_MODEL = "llama3.2:1b"
 OLLAMA_URL = "http://localhost:11434"
 
@@ -80,6 +82,52 @@ def build_prow_url(org_repo: str, pr_number: str, job_name: str, build_id: str,
     )
 
 
+def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str,
+                    failed_step: str) -> str:
+    """Construct the GCS path for the GPU suite JUnit XML artifact."""
+    return (
+        f"pr-logs/pull/{org_repo}/{pr_number}/{job_name}/{build_id}/"
+        f"artifacts/{failed_step}/gpu-operator-e2e/artifacts/{JUNIT_FILENAME}"
+    )
+
+
+def fetch_junit_xml(bucket: str, path: str) -> str | None:
+    """Fetch a JUnit XML artifact, returning None when it is unavailable."""
+    try:
+        return fetch_file_from_gcs(bucket, path)
+    except requests.RequestException:
+        logger.info("JUnit XML artifact not available at %s", path)
+        return None
+
+
+def extract_junit_failure(xml_text: str) -> dict | None:
+    """Extract the first failed testcase from a JUnit XML artifact."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        logger.warning("Could not parse JUnit XML artifact")
+        return None
+
+    for testcase in root.iter("testcase"):
+        failure = testcase.find("failure")
+        if failure is None:
+            continue
+
+        test_name = testcase.get("name") or "Unknown GPU test"
+        failure_message = failure.get("message") or (failure.text or "").strip()
+        if not failure_message:
+            continue
+
+        return {
+            "failed_step": test_name,
+            "root_cause": failure_message,
+            "root_cause_category": "GPU test failure",
+            "context": f"FAILED TEST: {test_name}\nFAILURE: {failure_message}",
+        }
+
+    return None
+
+
 def _extract_failed_step(clean_log: str) -> str | None:
     """Extract the Prow step that failed."""
     match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
@@ -90,6 +138,8 @@ def _extract_failed_step(clean_log: str) -> str | None:
 
 def _nearest_failure_anchor(lines: list[str], start_index: int | None) -> int | None:
     """Find the nearest useful test-failure marker before the failed step."""
+    if not lines:
+        return None
     if start_index is None:
         start_index = len(lines) - 1
 
@@ -103,6 +153,14 @@ def _nearest_failure_anchor(lines: list[str], start_index: int | None) -> int | 
         if re.search(r"level=fatal|level=error|panic:", lines[index], re.IGNORECASE):
             return index
     return start_index
+
+
+def _find_failed_step_index(lines: list[str], failed_step: str | None) -> int | None:
+    """Find the actual `Step ... failed` record for the extracted step."""
+    if not failed_step:
+        return None
+    pattern = re.compile(rf"Step\s+{re.escape(failed_step)}\s+failed", re.IGNORECASE)
+    return next((index for index, line in enumerate(lines) if pattern.search(line)), None)
 
 
 def _extract_root_cause(lines: list[str], anchor_index: int | None) -> str | None:
@@ -132,22 +190,13 @@ def extract_key_errors(log: str) -> dict:
     lines = clean_log.splitlines()
     failed_step = _extract_failed_step(clean_log)
 
-    step_index = None
-    if failed_step:
-        step_index = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if failed_step in line and "failed" in line.lower()
-            ),
-            None,
-        )
-
+    step_index = _find_failed_step_index(lines, failed_step)
     anchor_index = _nearest_failure_anchor(lines, step_index)
+    root_cause = _extract_root_cause(lines, anchor_index)
     return {
         "failed_step": failed_step,
-        "root_cause": _extract_root_cause(lines, anchor_index),
-        "root_cause_category": "GPU test failure",
+        "root_cause": root_cause,
+        "root_cause_category": "GPU test failure" if root_cause else "Unknown",
     }
 
 
@@ -230,6 +279,9 @@ ERROR: <the specific error message from the log, max 150 chars>"""
 
 def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> str:
     """Build a focused excerpt around the nearest test-failure marker."""
+    if key_errors.get("context"):
+        return key_errors["context"][:max_chars]
+
     clean_log = strip_ansi(log)
     lines = clean_log.splitlines()
     sections = []
@@ -240,17 +292,7 @@ def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> s
         sections.append(f"KEY ASSERTION: {key_errors['root_cause']}")
 
     failed_step = key_errors.get("failed_step")
-    step_index = None
-    if failed_step:
-        step_index = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if failed_step in line and "failed" in line.lower()
-            ),
-            None,
-        )
-
+    step_index = _find_failed_step_index(lines, failed_step)
     anchor_index = _nearest_failure_anchor(lines, step_index)
     if anchor_index is not None:
         start = max(0, anchor_index - 3)
@@ -334,10 +376,23 @@ def main():
             logger.error("Missing required parameters: PR_NUMBER, JOB_NAME, BUILD_ID")
             sys.exit(1)
 
-        log_path = build_log_path(org_repo, pr_number, job_name, build_id)
-        build_log = fetch_file_from_gcs(bucket, log_path)
+        failed_step = os.environ.get("FAILED_STEP")
+        junit_result = None
+        if failed_step:
+            junit_path = build_junit_path(
+                org_repo, pr_number, job_name, build_id, failed_step
+            )
+            junit_xml = fetch_junit_xml(bucket, junit_path)
+            junit_result = extract_junit_failure(junit_xml) if junit_xml else None
 
-        key_errors = extract_key_errors(build_log)
+        if junit_result:
+            logger.info("Using JUnit XML artifact for failure extraction")
+            key_errors = junit_result
+            build_log = ""
+        else:
+            log_path = build_log_path(org_repo, pr_number, job_name, build_id)
+            build_log = fetch_file_from_gcs(bucket, log_path)
+            key_errors = extract_key_errors(build_log)
 
         if key_errors.get("root_cause_category") == "Unknown":
             ai_result = ai_fallback_detect_error(build_log)
