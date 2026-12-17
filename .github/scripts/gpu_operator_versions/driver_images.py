@@ -9,6 +9,8 @@ from typing import Any
 
 import requests
 from packaging.version import InvalidVersion, Version
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from common.utils import logger
 
@@ -43,6 +45,7 @@ DEFAULT_OS_STREAMS = {
 GPU_DRIVER_NAMESPACE = "nvidia"
 PAGE_SIZE = 100
 REQUEST_TIMEOUT_SEC = 30
+_READ_TIMEOUT_RETRIES = 3
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 RHCOS_BUILD_RE = re.compile(
@@ -55,28 +58,51 @@ EL_MAJOR_RE = re.compile(r"\.el(\d+)")
 RHEL_VERSION_RE = re.compile(r"\.el(?P<major>\d+)_(?P<minor>\d+)")
 
 
+_retry = Retry(
+    total=3,
+    backoff_factor=2,
+    status_forcelist=[500, 502, 503, 504],
+    connect=3,
+)
+_session = requests.Session()
+_session.mount("https://", HTTPAdapter(max_retries=_retry))
+_session.mount("http://", HTTPAdapter(max_retries=_retry))
+
+
 class KernelMetadataUnavailable(ValueError):
     """The selected source does not contain usable absolute kernel metadata."""
 
 
 def _request(url: str, params: dict[str, Any] | None = None) -> bytes:
-    response = requests.get(
-        url, params=params, timeout=REQUEST_TIMEOUT_SEC, stream=True
-    )
-    try:
-        response.raise_for_status()
-        chunks: list[bytes] = []
-        size = 0
-        for chunk in response.iter_content(chunk_size=64 * 1024):
-            if not chunk:
+    for attempt in range(_READ_TIMEOUT_RETRIES):
+        try:
+            response = _session.get(
+                url, params=params, timeout=REQUEST_TIMEOUT_SEC, stream=True
+            )
+            try:
+                response.raise_for_status()
+                chunks: list[bytes] = []
+                size = 0
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > MAX_RESPONSE_BYTES:
+                        raise ValueError(
+                            f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes"
+                        )
+                    chunks.append(chunk)
+                return b"".join(chunks)
+            finally:
+                response.close()
+        except requests.exceptions.ReadTimeout:
+            if attempt < _READ_TIMEOUT_RETRIES - 1:
+                logger.warning(
+                    "ReadTimeout on %s (attempt %d/%d), retrying",
+                    url, attempt + 1, _READ_TIMEOUT_RETRIES,
+                )
                 continue
-            size += len(chunk)
-            if size > MAX_RESPONSE_BYTES:
-                raise ValueError(f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes")
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        response.close()
+            raise
 
 
 def _get_json(url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -383,6 +409,14 @@ def release_info(ocp_patch: str, architecture: str) -> dict[str, Any]:
             ) from release_tag_error
 
 
+def _pyxis_architecture(architecture: str) -> str:
+    """Map script architecture names to Pyxis API architecture names."""
+    return ARCHITECTURE_ALIASES.get(architecture, architecture)
+
+
+_pyxis_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+
 def _label_value(image: dict[str, Any], name: str) -> str | None:
     for label in image.get("parsed_data", {}).get("labels", []):
         if label.get("name") == name:
@@ -406,19 +440,33 @@ def _matching_tag(
     return None
 
 
-def _iter_pyxis_images(repository: str) -> Iterator[dict[str, Any]]:
+def _iter_pyxis_images(
+    repository: str, architecture: str = "",
+) -> Iterator[dict[str, Any]]:
+    cache_key = (repository, architecture)
+    if cache_key in _pyxis_cache:
+        yield from _pyxis_cache[cache_key]
+        return
+
     url = PYXIS_REPOSITORY_IMAGES_URL.format(repository=repository)
+    base_params: dict[str, Any] = {}
+    if architecture:
+        base_params["filter"] = f"architecture=={_pyxis_architecture(architecture)}"
+        base_params["sort_by"] = "creation_date[desc]"
+
     page = 0
+    all_images: list[dict[str, Any]] = []
 
     while True:
-        payload = _get_json(url, {"page": page, "page_size": PAGE_SIZE})
+        params = {**base_params, "page": page, "page_size": PAGE_SIZE}
+        payload = _get_json(url, params)
         images = payload.get("data")
         if not isinstance(images, list):
             raise ValueError(f"Pyxis response from {url} has invalid data")
         if not images:
             break
 
-        yield from images
+        all_images.extend(images)
 
         total = payload.get("total")
         if total is not None and (page + 1) * PAGE_SIZE >= total:
@@ -426,6 +474,9 @@ def _iter_pyxis_images(repository: str) -> Iterator[dict[str, Any]]:
         if len(images) < PAGE_SIZE:
             break
         page += 1
+
+    _pyxis_cache[cache_key] = all_images
+    yield from all_images
 
 
 def find_gpu_drivers(
@@ -439,7 +490,7 @@ def find_gpu_drivers(
     expected_arch = architecture_suffix(architecture)
     canonical_kernel = canonical_kernel_version(kernel_version)
 
-    for image in _iter_pyxis_images(repository):
+    for image in _iter_pyxis_images(repository, architecture):
         if _label_value(image, "kernel_version") != canonical_kernel:
             continue
         if _label_value(image, "arch") != expected_arch:
