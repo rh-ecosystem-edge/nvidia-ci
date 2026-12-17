@@ -106,13 +106,14 @@ var (
 	clusterArchitecture        = UndefinedValue
 	labelsToCheck              = []string{}
 	// scaledGPUMachineSet is set when Deploy creates a GPU MachineSet (ScaleCluster).
-	// Deferred Deploy cleanup may keep it for Ordered siblings; AfterAll deletes it for
-	// the plain gpu / nvidia-ci:gpu path when cleanupAfterTest is set.
+	// Deferred Deploy cleanup may keep it for Ordered siblings; BeforeAll DeferCleanup
+	// (CleanupAfterAll) deletes it for the plain gpu / nvidia-ci:gpu path when
+	// cleanupAfterTest is set.
 	scaledGPUMachineSet *machine.SetBuilder
 
 	// nativeDRAInstallResult and nativeDRANVIDIADriverName are populated by the "native DRA"
-	// It below and consumed by cleanupNativeDRAResources in AfterAll; they stay nil/empty if
-	// that It never runs or is skipped before reaching the corresponding step.
+	// It below and consumed by cleanupNativeDRAResources (BeforeAll DeferCleanup); they
+	// stay nil/empty if that It never runs or is skipped before reaching that step.
 	nativeDRAInstallResult    *deploy.OLMInstallResult
 	nativeDRANVIDIADriverName = ""
 
@@ -356,17 +357,18 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				mig.LogCLIParameterValues()
 			}
 
-			// Register operator/OLM teardown via BeforeAll DeferCleanup (CleanupAfterAll),
-			// not AfterAll. On Ginkgo v2.32.1, AfterAll runs before the final It's
-			// DeferCleanup (onsi/ginkgo#1284); deleting ClusterPolicy in AfterAll would
-			// make DCGM's metrics-config restore fail after both phases passed.
+			// Register MachineSet + operator/OLM teardown via BeforeAll DeferCleanup
+			// (CleanupAfterAll), not AfterAll. On Ginkgo v2.32.1, AfterAll runs before
+			// the final It's DeferCleanup (onsi/ginkgo#1284); tearing down ClusterPolicy
+			// or a ScaleCluster MachineSet in AfterAll would race DCGM's metrics-config
+			// restore (needs ClusterPolicy and a live GPU node for exporter Ready).
 			// CleanupAfterEach (DCGM restore) runs in the Defer* pass before
-			// CleanupAfterAll, so ClusterPolicy still exists for restore; then these
-			// run LIFO: ClusterPolicy delete, then native-DRA+OLM (CSV/Sub/OG/NS).
-			// Resources are still removed when cleanupAfterTest is set.
+			// CleanupAfterAll; then these run LIFO: MachineSet, ClusterPolicy, then
+			// native-DRA+OLM (CSV/Sub/OG/NS). Still gated on cleanupAfterTest.
 			if cleanupAfterTest {
 				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
 				DeferCleanup(cleanupClusterPolicy)
+				DeferCleanup(cleanupScaledGPUMachineSet)
 			}
 		})
 
@@ -382,12 +384,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
-			// Burn resources and MachineSet stay here (independent of operator/OLM
-			// CleanupAfterAll). MachineSet retain labels stay inside
-			// cleanupScaledGPUMachineSet; DCGM-spec retention is only for Ordered
-			// sibling Its via ShouldKeepOperator, not suite teardown.
+			// Burn + NFD stay here (independent of MachineSet/operator CleanupAfterAll).
+			// MachineSet is BeforeAll DeferCleanup so DCGM restore still has a GPU node
+			// on ScaleCluster; retain labels remain inside cleanupScaledGPUMachineSet.
 			if cleanupAfterTest {
-				defer cleanupScaledGPUMachineSet()
 				defer cleanupGPUBurnNamespace()
 				defer cleanupGPUBurnConfigmap()
 				defer cleanupGPUBurnPod()
@@ -465,8 +465,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				defer func() {
 					defer GinkgoRecover()
 					// Keep MachineSet for Ordered siblings (e.g. DCGM under gpu /
-					// nvidia-ci:gpu). AfterAll deletes it for the plain path; chained
-					// labels such as reboot continue to retain it.
+					// nvidia-ci:gpu). CleanupAfterAll deletes it for the plain path;
+					// chained labels such as reboot continue to retain it.
 					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
 						err := pulledMachineSetBuilder.Delete()
 						Expect(err).ToNot(HaveOccurred())
@@ -1900,10 +1900,10 @@ func isGPUBurnPodMissing(err error) bool {
 	return strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "no pods found")
 }
 
-// machineSetRetainLabels keep a Deploy-created MachineSet after AfterAll when
-// present in the Ginkgo filter (chained follow-on cases). Excludes suite label
-// "gpu" / nvidia-ci:gpu so the plain path still deletes the MachineSet once DCGM
-// and other same-suite siblings have finished.
+// machineSetRetainLabels keep a Deploy-created MachineSet across CleanupAfterAll
+// when present in the Ginkgo filter (chained follow-on cases). Excludes suite
+// label "gpu" / nvidia-ci:gpu so the plain path still deletes the MachineSet
+// once DCGM and other same-suite siblings have finished.
 var machineSetRetainLabels = []string{
 	"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot",
 }
@@ -1912,7 +1912,8 @@ var machineSetRetainLabels = []string{
 // cleanupAfterTest is set and no retain/chain label is in the filter.
 // Uses AnyLabelInFilter (not ShouldKeepOperator) so an empty/unset TEST_LABELS
 // filter still deletes the MachineSet after the suite; only explicit chain
-// labels retain it.
+// labels retain it. Registered from BeforeAll via DeferCleanup (CleanupAfterAll)
+// so it runs after the final It's DCGM restore on Ginkgo v2.32.1.
 func cleanupScaledGPUMachineSet() {
 	if scaledGPUMachineSet == nil {
 		return
@@ -1934,8 +1935,9 @@ func cleanupScaledGPUMachineSet() {
 // Those OLM steps share one gated sequence so a failed native-DRA delete still
 // reports via Expect and skips CSV/namespace teardown (operator must remain to
 // clear finalizers). Registered from BeforeAll via DeferCleanup after
-// cleanupClusterPolicy so ClusterPolicy is removed first; burn-resource and
-// MachineSet cleanup stay in AfterAll outside this gate.
+// cleanupClusterPolicy so ClusterPolicy is removed first; burn-resource cleanup
+// stays in AfterAll outside this gate. MachineSet is a separate BeforeAll
+// DeferCleanup registered after ClusterPolicy (LIFO: MachineSet, then policy).
 func cleanupOLMResourcesAfterNativeDRA() {
 	cleanupNativeDRAResources()
 	cleanupCSV()

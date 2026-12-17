@@ -77,6 +77,12 @@ const (
 	dcgmSanityTempTimestampQuery = "timestamp(" + dcgmSanityTempMetric + ")"
 	// Bound wait for custom collectors to show up in Thanos after exporter rollout.
 	dcgmCustomMetricsAppearTimeout = 2 * time.Minute
+
+	// Prometheus/Thanos HTTP API protocol values.
+	thanosStatusSuccess    = "success"
+	thanosStatusError      = "error"
+	thanosResultTypeVector = "vector"
+	thanosResultTypeMatrix = "matrix"
 )
 
 // Key DCGM metric selectors. Match legacy names, unit-suffixed names
@@ -314,7 +320,7 @@ func pollDCGMMetrics(
 			}
 
 			sampleCount := len(result.Data.Result)
-			glog.V(gpuparams.Gpu10LogLevel).Infof(
+			glog.V(gpuparams.GpuLogLevel).Infof(
 				"Thanos phase=%s metric=%s status=%s samples=%d",
 				phase, metric, result.Status, sampleCount)
 
@@ -464,12 +470,12 @@ func waitForMetricNotFreshlyScraped(
 	for {
 		result, err := queryThanos(thanosClient, thanosURL, bearerToken, tsQuery)
 		obs := classifyExcludedMetricFreshness(result, err, notBefore)
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
+		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Thanos phase=%s metric=%s status=%s samples=%d fresh_since_custom=%d unreadable=%d retry=%v (%s)",
 			phase, selector, obs.status, obs.sampleCount, obs.freshCount, obs.unreadable, obs.retry, obs.reason)
 
 		if !obs.retry {
-			glog.V(gpuparams.Gpu10LogLevel).Infof(
+			glog.V(gpuparams.GpuLogLevel).Infof(
 				"Excluded metric %s has no fresh scrapes after custom config (phase=%s, samples=%d)",
 				selector, phase, obs.sampleCount)
 			return
@@ -509,14 +515,14 @@ func classifyExcludedMetricFreshness(
 ) excludedMetricFreshness {
 	if err != nil {
 		return excludedMetricFreshness{
-			status: "error",
+			status: thanosStatusError,
 			retry:  true,
 			reason: err.Error(),
 		}
 	}
 	if result == nil {
 		return excludedMetricFreshness{
-			status: "error",
+			status: thanosStatusError,
 			retry:  true,
 			reason: "nil Thanos response",
 		}
@@ -525,7 +531,7 @@ func classifyExcludedMetricFreshness(
 		status:      result.Status,
 		sampleCount: len(result.Data.Result),
 	}
-	if result.Status != "success" {
+	if result.Status != thanosStatusSuccess {
 		obs.retry = true
 		obs.reason = fmt.Sprintf("query status=%s", result.Status)
 		return obs
@@ -585,11 +591,11 @@ func waitForMetricsPresent(
 			if err == nil && result != nil {
 				sampleCount = len(result.Data.Result)
 			}
-			status := "error"
+			status := thanosStatusError
 			if err == nil && result != nil {
 				status = result.Status
 			}
-			glog.V(gpuparams.Gpu10LogLevel).Infof(
+			glog.V(gpuparams.GpuLogLevel).Infof(
 				"Thanos phase=%s metric=%s status=%s samples=%d",
 				phase, metric, status, sampleCount)
 
@@ -737,7 +743,9 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 		waitForDCGMExporterDaemonSetMetricsConfig(cleanup.restoreConfigName)
 		waitForDCGMExporterDaemonSetReady()
 		if createdTemporary {
-			deleteSanityCheckMetricsConfigMapIfUnreferenced()
+			if err := deleteSanityCheckMetricsConfigMapIfUnreferenced(); err != nil {
+				restoreErrs = append(restoreErrs, err)
+			}
 		}
 	}
 
@@ -745,38 +753,38 @@ func CleanupSanityCheckMetricsConfig(cleanup *sanityCheckMetricsCleanup) {
 }
 
 // deleteSanityCheckMetricsConfigMapIfUnreferenced deletes the sanity ConfigMap
-// only when this test created it and neither ClusterPolicy nor the exporter
-// DaemonSet template still mounts that name.
-func deleteSanityCheckMetricsConfigMapIfUnreferenced() {
+// only when neither ClusterPolicy nor the exporter DaemonSet template still
+// mounts that name. Returns an error when the DaemonSet reference check cannot
+// be confirmed; the ConfigMap is left in place in that case.
+func deleteSanityCheckMetricsConfigMapIfUnreferenced() error {
 	if currentDCGMExporterMetricsConfigName() == dcgmSanityCheckConfigMapName {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Skipping delete of ConfigMap %s/%s; ClusterPolicy still references it",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
-		return
+		return nil
 	}
 
 	ds, err := inittools.APIClient.DaemonSets(nvidiagpu.NvidiaGPUNamespace).
 		Get(context.TODO(), dcgmExporterDaemonSet, metav1.GetOptions{})
 	if err != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof(
-			"Skipping delete of ConfigMap %s/%s; failed to get DaemonSet %s for reference check: %v",
-			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, dcgmExporterDaemonSet, err)
-		return
+		return fmt.Errorf(
+			"get DaemonSet %s/%s to confirm ConfigMap %s is unreferenced before delete: %w",
+			nvidiagpu.NvidiaGPUNamespace, dcgmExporterDaemonSet, dcgmSanityCheckConfigMapName, err)
 	}
 	if daemonSetReflectsMetricsConfigName(ds.Spec.Template.Spec.Volumes, dcgmSanityCheckConfigMapName) {
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Skipping delete of ConfigMap %s/%s; DaemonSet template still references it",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName)
-		return
+		return nil
 	}
 
 	delErr := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(nvidiagpu.NvidiaGPUNamespace).
 		Delete(context.TODO(), dcgmSanityCheckConfigMapName, metav1.DeleteOptions{})
 	if delErr != nil && !apierrors.IsNotFound(delErr) {
-		gomega.Expect(delErr).ToNot(gomega.HaveOccurred(),
-			"failed to delete ConfigMap %s/%s: %v",
+		return fmt.Errorf("delete ConfigMap %s/%s: %w",
 			nvidiagpu.NvidiaGPUNamespace, dcgmSanityCheckConfigMapName, delErr)
 	}
+	return nil
 }
 
 // restartDCGMExporterDaemonSet triggers a rollout restart so pods remount ConfigMap data.
@@ -1023,7 +1031,7 @@ func compareTempFreshness(
 	}
 	if *stableSeriesKey == "" {
 		*stableSeriesKey = key
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
+		glog.V(gpuparams.GpuLogLevel).Infof(
 			"tracking GPU temp freshness on stable series %q", key)
 	}
 
@@ -1047,7 +1055,7 @@ func compareTempFreshness(
 	if !*havePrev {
 		*havePrev = true
 		*prevTimestamp = sampleTime
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
+		glog.V(gpuparams.Gpu100LogLevel).Infof(
 			"GPU temp baseline scrape time=%s age=%v series=%q (waiting for next round to compare)",
 			when, age, *stableSeriesKey)
 		return false
@@ -1057,13 +1065,13 @@ func compareTempFreshness(
 	switch {
 	case sampleTime > *prevTimestamp:
 		*prevTimestamp = sampleTime
-		glog.V(gpuparams.Gpu100LogLevel).Infof("%s",
+		glog.V(gpuparams.GpuLogLevel).Infof("%s",
 			colorLog(colorGreen+colorBold,
 				fmt.Sprintf("GPU temp scrape timestamp advanced: prev=%s current=%s age=%v series=%q",
 					prevWhen, when, age, *stableSeriesKey)))
 		return true
 	case sampleTime == *prevTimestamp:
-		glog.V(gpuparams.Gpu10LogLevel).Infof(
+		glog.V(gpuparams.Gpu100LogLevel).Infof(
 			"GPU temp scrape timestamp unchanged since previous round: time=%s age=%v series=%q "+
 				"(Prometheus scrape may not have refreshed yet)",
 			when, age, *stableSeriesKey)
@@ -1109,7 +1117,9 @@ func pickStableTempSeries(results []thanosResult, preferredKey string) (*thanosR
 }
 
 // tempSeriesKey identifies a Prometheus series by its full label set with
-// sorted keys so map iteration order cannot collide distinct series.
+// sorted keys so map iteration order cannot collide distinct series. Keys and
+// values are quoted so delimiter characters inside a value (e.g. "," or "=")
+// cannot make two different label sets produce the same string.
 func tempSeriesKey(labels map[string]string) string {
 	if len(labels) == 0 {
 		return ""
@@ -1121,7 +1131,7 @@ func tempSeriesKey(labels map[string]string) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+"="+labels[k])
+		parts = append(parts, strconv.Quote(k)+"="+strconv.Quote(labels[k]))
 	}
 	return strings.Join(parts, ",")
 }
@@ -1224,6 +1234,8 @@ func dashboardConfigMapPopulated(cm *corev1.ConfigMap) bool {
 
 // isValidDashboardJSON reports whether content is a JSON object that looks like
 // a Grafana dashboard (or a wrapper containing one), not merely nonempty text.
+// Recognized fields must have valid types: panels as an array, title as a
+// string, schemaVersion as a number.
 func isValidDashboardJSON(content string) bool {
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -1233,25 +1245,49 @@ func isValidDashboardJSON(content string) bool {
 	if err := json.Unmarshal([]byte(content), &obj); err != nil || len(obj) == 0 {
 		return false
 	}
-	if _, ok := obj["panels"]; ok {
+	if hasValidDashboardFields(obj) {
 		return true
 	}
-	if raw, ok := obj["dashboard"]; ok {
-		var nested map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &nested); err == nil {
-			if _, hasPanels := nested["panels"]; hasPanels {
-				return true
-			}
-			_, hasTitle := nested["title"]
-			_, hasSchema := nested["schemaVersion"]
-			if hasTitle && hasSchema {
-				return true
-			}
-		}
+	raw, ok := obj["dashboard"]
+	if !ok {
+		return false
 	}
-	_, hasTitle := obj["title"]
-	_, hasSchema := obj["schemaVersion"]
-	return hasTitle && hasSchema
+	var nested map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &nested); err != nil {
+		return false
+	}
+	return hasValidDashboardFields(nested)
+}
+
+// hasValidDashboardFields reports whether obj has a typed panels array, or both
+// a string title and numeric schemaVersion.
+func hasValidDashboardFields(obj map[string]json.RawMessage) bool {
+	if raw, ok := obj["panels"]; ok && jsonRawIsArray(raw) {
+		return true
+	}
+	title, hasTitle := obj["title"]
+	schema, hasSchema := obj["schemaVersion"]
+	return hasTitle && hasSchema && jsonRawIsString(title) && jsonRawIsNumber(schema)
+}
+
+func jsonRawIsArray(raw json.RawMessage) bool {
+	raw = json.RawMessage(strings.TrimSpace(string(raw)))
+	return len(raw) > 0 && raw[0] == '['
+}
+
+func jsonRawIsString(raw json.RawMessage) bool {
+	raw = json.RawMessage(strings.TrimSpace(string(raw)))
+	// encoding/json treats JSON null as a valid empty string; reject it.
+	if len(raw) == 0 || raw[0] != '"' {
+		return false
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil
+}
+
+func jsonRawIsNumber(raw json.RawMessage) bool {
+	var n json.Number
+	return json.Unmarshal(raw, &n) == nil
 }
 
 // ensureNVIDIADCGMDashboardConfigMap creates or updates the official dashboard
@@ -1608,8 +1644,10 @@ func newThanosHTTPClient(serverURL string) (*http.Client, error) {
 	}, nil
 }
 
-// newThanosTLSConfig trusts OpenShift monitoring/service and ingress CA bundles
-// and keeps certificate-chain and hostname verification enabled.
+// newThanosTLSConfig starts from the runner's system trust roots and appends
+// any usable OpenShift monitoring/service/ingress CA ConfigMap bundles as
+// additional roots. Missing bundles do not block client creation; certificate
+// chain and hostname verification remain enabled for the TLS handshake.
 func newThanosTLSConfig(serverURL string) (*tls.Config, error) {
 	rootCAs, err := x509.SystemCertPool()
 	if err != nil || rootCAs == nil {
@@ -1634,12 +1672,9 @@ func newThanosTLSConfig(serverURL string) (*tls.Config, error) {
 		}
 		loaded++
 	}
-	if loaded == 0 {
-		return nil, fmt.Errorf("failed to load any OpenShift CA bundle for Thanos TLS: %v", loadErrs)
-	}
 	if len(loadErrs) > 0 {
 		glog.V(gpuparams.GpuLogLevel).Infof(
-			"some OpenShift CA bundles were unavailable (continuing with %d loaded): %v",
+			"OpenShift CA bundles unavailable or unusable (loaded=%d; continuing with system roots plus any loaded bundles): %v",
 			loaded, loadErrs)
 	}
 
@@ -1727,7 +1762,7 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 		return nil, fmt.Errorf("failed to decode Thanos response for metric %s (bytes=%d): %w",
 			metricName, len(body), err)
 	}
-	if result.Status != "success" {
+	if result.Status != thanosStatusSuccess {
 		return nil, fmt.Errorf("thanos metric=%s query status=%s samples=%d",
 			metricName, result.Status, len(result.Data.Result))
 	}
@@ -1738,7 +1773,7 @@ func queryThanos(client *http.Client, baseURL, token, metricName string) (*thano
 			metricName, result.Warnings)
 	}
 	switch result.Data.ResultType {
-	case "", "vector", "matrix":
+	case "", thanosResultTypeVector, thanosResultTypeMatrix:
 		// Instant queries use vector; allow empty ResultType with an empty result.
 		if result.Data.ResultType == "" && len(result.Data.Result) > 0 {
 			return nil, fmt.Errorf("thanos metric=%s missing resultType with %d samples",

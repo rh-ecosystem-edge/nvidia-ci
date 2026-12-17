@@ -48,6 +48,26 @@ func TestIsValidDashboardJSON(t *testing.T) {
 			content: `{"dashboard":{"title":"DCGM","schemaVersion":38}}`,
 			want:    true,
 		},
+		{
+			name:    "panels string rejected",
+			content: `{"panels":"not-an-array"}`,
+			want:    false,
+		},
+		{
+			name:    "null title rejected",
+			content: `{"title":null,"schemaVersion":38}`,
+			want:    false,
+		},
+		{
+			name:    "boolean schemaVersion rejected",
+			content: `{"title":"DCGM","schemaVersion":true}`,
+			want:    false,
+		},
+		{
+			name:    "wrapped null panels rejected",
+			content: `{"dashboard":{"panels":null}}`,
+			want:    false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -96,23 +116,23 @@ func TestTimeFromUnixFloatPreservesFractionalSeconds(t *testing.T) {
 func TestClassifyExcludedMetricFreshness(t *testing.T) {
 	notBefore := timeFromUnixFloat(1_700_000_000.400)
 
-	emptyVector := &thanosResponse{Status: "success"}
-	emptyVector.Data.ResultType = "vector"
+	emptyVector := &thanosResponse{Status: thanosStatusSuccess}
+	emptyVector.Data.ResultType = thanosResultTypeVector
 
-	allStale := &thanosResponse{Status: "success"}
-	allStale.Data.ResultType = "vector"
+	allStale := &thanosResponse{Status: thanosStatusSuccess}
+	allStale.Data.ResultType = thanosResultTypeVector
 	allStale.Data.Result = []thanosResult{{
 		Value: []interface{}{float64(1_700_000_000), "1700000000.300"},
 	}}
 
-	fresh := &thanosResponse{Status: "success"}
-	fresh.Data.ResultType = "vector"
+	fresh := &thanosResponse{Status: thanosStatusSuccess}
+	fresh.Data.ResultType = thanosResultTypeVector
 	fresh.Data.Result = []thanosResult{{
 		Value: []interface{}{float64(1_700_000_000), "1700000000.700"},
 	}}
 
-	unreadable := &thanosResponse{Status: "success"}
-	unreadable.Data.ResultType = "vector"
+	unreadable := &thanosResponse{Status: thanosStatusSuccess}
+	unreadable.Data.ResultType = thanosResultTypeVector
 	unreadable.Data.Result = []thanosResult{{
 		Value: []interface{}{float64(1_700_000_000)},
 	}}
@@ -196,6 +216,14 @@ func TestTempSeriesKeyUsesFullSortedLabelSet(t *testing.T) {
 	if tempSeriesKey(a) == tempSeriesKey(replaced) {
 		t.Fatalf("tempSeriesKey should change when exporter pod/instance labels change")
 	}
+
+	// Delimiter-containing values must not collapse into a multi-label encoding.
+	oneValue := map[string]string{"zone": "west,zone_id=1"}
+	twoLabels := map[string]string{"zone": "west", "zone_id": "1"}
+	if tempSeriesKey(oneValue) == tempSeriesKey(twoLabels) {
+		t.Fatalf("tempSeriesKey collided for zone=%q vs zone=%q zone_id=%q: %q",
+			oneValue["zone"], twoLabels["zone"], twoLabels["zone_id"], tempSeriesKey(oneValue))
+	}
 }
 
 func TestPickStableTempSeriesSameSeriesOnly(t *testing.T) {
@@ -212,7 +240,7 @@ func TestPickStableTempSeriesSameSeriesOnly(t *testing.T) {
 		t.Fatalf("pickStableTempSeries() key = %q, want lexicographically smallest %q", key, wantKey)
 	}
 
-	missingPreferred := labelUUID + "=missing," + labelGPU + "=9"
+	missingPreferred := tempSeriesKey(map[string]string{labelUUID: "missing", labelGPU: "9"})
 	missing, gotKey := pickStableTempSeries(results, missingPreferred)
 	if missing != nil {
 		t.Fatalf("expected nil when preferred series is absent, got %#v", missing)
@@ -228,7 +256,7 @@ func TestPickStableTempSeriesSameSeriesOnly(t *testing.T) {
 }
 
 func TestAbandonTempSeriesBaselineClearsState(t *testing.T) {
-	key := labelUUID + "=" + testGPUUUID + "," + labelGPU + "=0"
+	key := tempSeriesKey(map[string]string{labelUUID: testGPUUUID, labelGPU: "0"})
 	prev := 1_700_000_000.5
 	havePrev := true
 
