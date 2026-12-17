@@ -27,6 +27,13 @@ from common.utils import get_logger
 
 logger = get_logger(__name__)
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences before deterministic matching."""
+    return ANSI_RE.sub("", text)
+
 # Configuration
 GCS_BUCKET = "test-platform-results-public"
 DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
@@ -86,59 +93,189 @@ def build_prow_url(org_repo: str, pr_number: str, job_name: str, build_id: str,
 
 def _match_test_assertion(log: str) -> str | None:
     """[FAILED] lines with meaningful error messages."""
-    for m in re.finditer(r'\[FAILED\]([^\n]*)', log):
-        msg = re.sub(r'\x1b\[[0-9;]*m', '', m.group(1)).strip()
-        if msg and 'in [It]' not in msg and 'seconds]' not in msg:
+    for m in re.finditer(r"\[FAILED\]([^\n]*)", log):
+        msg = m.group(1).strip()
+        if msg and "in [It]" not in msg and "seconds]" not in msg:
             return f"[FAILED] {msg[:180]}"
     return None
 
 
+def _match_nfd_label(log: str) -> str | None:
+    """Expected NFD or MIG node label is missing or has the wrong value."""
+    pattern = (
+        r"(?:not all \(\d+\) nodes have the label"
+        r"|NFD node label check failed to match label"
+        r"|error waiting for nodes[^\n]*label"
+        r"|Could not find at least one node with label)"
+        r"\s+[\x27\x22]?([^\x27\x22 ]+)[\x27\x22]?"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return f"Missing expected node label {match.group(1)}" if match else None
+
+
+def _match_object_readiness_timeout(log: str) -> str | None:
+    """A GPU-related object did not reach its expected state in time."""
+    pattern = (
+        r"(?:error|Error)\s+waiting\s+for\s+"
+        r"(ClusterPolicy|ClusterServiceVersion|NVIDIADriver|GPUCluster)"
+        r"\s+to\s+(?:be\s+|become\s+|reach\s+)?(?:in\s+)?"
+        r"(ready|Ready|succeeded|Succeeded|running|Running)"
+        r"(?![^\n]*<nil>)[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    if not match:
+        return None
+    obj, state = match.groups()
+    return f"{obj} did not become {state.lower()}: {match.group(0)[:180]}"
+
+
+def _match_operator_deployment_timeout(log: str) -> str | None:
+    """NFD or GPU operator deployment did not complete in time."""
+    pattern = (
+        r"(?:timed out|timeout)\s+waiting\s+(?:for|to deploy)\s+"
+        r"(?:NFD operator|GPU operator)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_olm_csv_install(log: str) -> str | None:
+    """GPU Operator or NFD OLM/CSV installation failed."""
+    pattern = (
+        r"(?:error getting (?:NFD|GPU) packagemanifest"
+        r"|error creating custom (?:NFD|GPU) catalogsource"
+        r"|error creating operatorgroup"
+        r"|error creating subscription"
+        r"|error from deploy\.DeployBundle\(\)"
+        r"|error trying to pull GPU operator deployment"
+        r"|error getting list of CSVs"
+        r"|error pulling CSV from cluster"
+        r"|Exactly one GPU operator CSV is expected"
+        r"|CSV Phase is not succeeded"
+        r"|Error from pulling almExamples from csv)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_cluster_policy_create_pull(log: str) -> str | None:
+    """ClusterPolicy creation, patching, or lookup failed."""
+    pattern = (
+        r"(?:Failed to parse existing ClusterPolicy patch"
+        r"|Failed to marshal combined ClusterPolicy patch"
+        r"|Error Creating ClusterPolicy from csv almExamples"
+        r"|error pulling ClusterPolicy[^\n]*from cluster)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_gpu_node_discovery(log: str) -> str | None:
+    """GPU nodes or cluster architecture could not be discovered."""
+    pattern = (
+        r"(?:No GPU worker nodes found"
+        r"|Failed to list GPU worker nodes"
+        r"|error getting cluster architecture)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_gpu_count(log: str) -> str | None:
+    """GPU worker nodes did not expose a usable GPU count."""
+    pattern = (
+        r"(?:error getting GPU count from GPU nodes"
+        r"|no GPU count found on nodes matching)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_mig_state(log: str) -> str | None:
+    """MIG state or labels did not reach the expected value."""
+    pattern = (
+        r"(?:error checking MIG status on GPU nodes"
+        r"|Could not find at least one node with label[^\n]*set to 'success')"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_gpu_workload_setup(log: str) -> str | None:
+    """A gpu-burn namespace, configmap, pod, or log could not be prepared."""
+    pattern = (
+        r"(?:error|Error)\s+(?:creating|labeling|pulling|getting|deleting)"
+        r"[^\n]*gpu[- ]burn[^\n]*"
+        r"(?:namespace|configmap|pod|logs)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_gpu_workload_execution(log: str) -> str | None:
+    """The gpu-burn workload did not schedule, run, or finish successfully."""
+    pattern = (
+        r"gpu[- ]burn[^\n]*"
+        r"(?:was not scheduled"
+        r"|did not reach Running or Succeeded phase"
+        r"|timeout waiting for"
+        r"|execution was FAILED)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
+def _match_precompiled_driver(log: str) -> str | None:
+    """Precompiled driver version, branch, or image selection failed."""
+    pattern = (
+        r"(?:Failed to discover precompiled driver version"
+        r"|NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH=[^\n]*produced no valid branches"
+        r"|Failed to determine precompiled driver image for kernel"
+        r"|failed to update driver branch versions file with failure markers)"
+        r"[^\n]*"
+    )
+    match = re.search(pattern, log, re.IGNORECASE)
+    return match.group(0)[:200] if match else None
+
+
 def _match_image_pull(log: str) -> str | None:
     """Image pull errors, preferring detailed 'Failed to pull' messages."""
-    if not re.search(r'(ImagePullBackOff|ErrImagePull)', log, re.IGNORECASE):
+    if not re.search(r"(ImagePullBackOff|ErrImagePull)", log, re.IGNORECASE):
         return None
-    detailed = re.search(r'Failed to pull image[^\n]+', log, re.IGNORECASE)
-    fallback = re.search(r'(ImagePullBackOff|ErrImagePull)[^\n]*', log, re.IGNORECASE)
+    detailed = re.search(r"Failed to pull image[^\n]+", log, re.IGNORECASE)
+    fallback = re.search(r"(ImagePullBackOff|ErrImagePull)[^\n]*", log, re.IGNORECASE)
     return (detailed or fallback).group(0)[:200]
-
-
-def _match_connection_error(log: str) -> str | None:
-    """Cluster became unreachable during test."""
-    m = re.search(r'Unable to connect to the server:[^\n]+', log)
-    return m and m.group(0)[:200]
-
-
-def _match_oom(log: str) -> str | None:
-    """Container OOMKilled."""
-    if re.search(r'OOMKilled', log, re.IGNORECASE):
-        return "Container killed due to Out of Memory (OOMKilled)"
-    return None
-
-
-def _match_pod_pending(log: str) -> str | None:
-    """Pod stuck pending, with optional container reason detail."""
-    pending = re.search(r'pod pending for more than[^\n]+', log, re.IGNORECASE)
-    if not pending:
-        return None
-    reason = re.search(r'Container \w+ is not ready with reason ([\w-]+)', log)
-    return f"Pod stuck pending: {reason.group(1)}" if reason else pending.group(0)[:200]
 
 
 def _match_fatal(log: str) -> str | None:
     """Fatal-level log messages."""
-    m = re.search(r'level=fatal msg=[^\n]+', log)
-    return m and m.group(0)[:200]
+    match = re.search(r"level=fatal msg=[^\n]+", log)
+    return match.group(0)[:200] if match else None
 
 
-# Error patterns checked in priority order. Each matcher takes a log string
-# and returns a root_cause description (str) or None.
+# Specific GPU test signatures are intentionally before generic fallbacks.
 ERROR_PATTERNS = [
+    ("NFD Label Missing", _match_nfd_label),
+    ("GPU Count Missing", _match_gpu_count),
+    ("GPU Workload Execution Failure", _match_gpu_workload_execution),
+    ("GPU Workload Setup Failure", _match_gpu_workload_setup),
+    ("Precompiled Driver Failure", _match_precompiled_driver),
+    ("ClusterPolicy Create/Pull Failure", _match_cluster_policy_create_pull),
+    ("MIG State Failure", _match_mig_state),
+    ("OLM Install Failure", _match_olm_csv_install),
+    ("Operator Deployment Timeout", _match_operator_deployment_timeout),
+    ("Object Readiness Timeout", _match_object_readiness_timeout),
+    ("Image Pull Failed", _match_image_pull),
     ("Test Assertion Failed", _match_test_assertion),
-    ("Image Pull Failed",     _match_image_pull),
-    ("Connection Error",      _match_connection_error),
-    ("Out of Memory",         _match_oom),
-    ("Pod Pending Timeout",   _match_pod_pending),
-    ("Fatal Error",           _match_fatal),
+    ("Fatal Error", _match_fatal),
 ]
 
 
@@ -151,19 +288,19 @@ def extract_key_errors(log: str) -> dict:
     (test phase). Infrastructure patterns (build timeout, bootstrap,
     cluster provisioning) are handled by classify.py.
     """
+    clean_log = strip_ansi(log)
     result = {
         "failed_step": None,
         "root_cause": None,
         "root_cause_category": None,
     }
 
-    # Find the failed step name
-    step_match = re.search(r'Step\s+(\S+)\s+failed', log, re.IGNORECASE)
+    step_match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
     if step_match:
-        result["failed_step"] = re.sub(r'[\s\.\,]+$', '', step_match.group(1))
+        result["failed_step"] = re.sub(r"[\s.,]+$", "", step_match.group(1))
 
     for category, matcher in ERROR_PATTERNS:
-        root_cause = matcher(log)
+        root_cause = matcher(clean_log)
         if root_cause:
             result["root_cause"] = root_cause
             result["root_cause_category"] = category
@@ -172,7 +309,6 @@ def extract_key_errors(log: str) -> dict:
     result["root_cause"] = "Could not determine specific error"
     result["root_cause_category"] = "Unknown"
     return result
-
 
 def ai_fallback_detect_error(log: str) -> dict | None:
     """
