@@ -75,12 +75,13 @@ jobs:
         id: classify
         env:
           PROW_URL: ${{ steps.resolve.outputs.prow_url || github.event.target_url }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python .github/scripts/ci_failure_summarizer/classify.py
 
       # Cache Ollama binary (~100MB) and models (~1GB for llama3.2:1b)
       - name: Cache Ollama binary
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         id: cache-ollama-bin
         uses: actions/cache@v5
         with:
@@ -88,7 +89,7 @@ jobs:
           key: ollama-bin-v0.13.5
 
       - name: Cache Ollama models
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         id: cache-ollama-models
         uses: actions/cache@v5
         with:
@@ -96,7 +97,7 @@ jobs:
           key: ollama-models-llama3.2-1b-v1
 
       - name: Install Ollama
-        if: steps.classify.outputs.action == 'ai_analysis' && steps.cache-ollama-bin.outputs.cache-hit != 'true'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis' && steps.cache-ollama-bin.outputs.cache-hit != 'true'
         run: |
           # Install pinned Ollama version with checksum verification for security
           # Avoid piping remote scripts to shell - download and verify instead
@@ -124,13 +125,13 @@ jobs:
           ollama --version
 
       - name: Verify Ollama installation
-        if: steps.classify.outputs.action == 'ai_analysis' && steps.cache-ollama-bin.outputs.cache-hit == 'true'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis' && steps.cache-ollama-bin.outputs.cache-hit == 'true'
         run: |
           echo "Using cached Ollama binary"
           ollama --version
 
       - name: Pull Ollama model
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         run: |
           # Start Ollama server temporarily to pull model
           ollama serve &
@@ -164,7 +165,7 @@ jobs:
           kill $OLLAMA_PID 2>/dev/null || true
 
       - name: Generate AI summary
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         id: analyze
         env:
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
@@ -197,7 +198,7 @@ jobs:
           python .github/scripts/ci_failure_summarizer/analyze.py
 
       - name: Post PR comment
-        if: steps.classify.outputs.action && !steps.classify.outputs.error_message
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action && !steps.classify.outputs.error_message
         uses: actions/github-script@v7
         with:
           script: |
