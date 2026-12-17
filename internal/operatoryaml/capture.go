@@ -41,6 +41,24 @@ func Matching(group, version, resource, namespace string, prefixes ...string) Ta
 		Namespace: namespace, Prefixes: prefixes}
 }
 
+// ClusterPolicy selects the GPU Operator's cluster-scoped policy.
+func ClusterPolicy(name string) Target {
+	return Object("nvidia.com", "v1", "clusterpolicies", "", name)
+}
+
+// OLMTargets selects a subscription and the operator's CSVs, which may be in different namespaces.
+func OLMTargets(subscriptionNamespace, subscriptionName, csvNamespace, packageName string) []Target {
+	return []Target{
+		Object("operators.coreos.com", "v1alpha1", "subscriptions", subscriptionNamespace, subscriptionName),
+		Matching("operators.coreos.com", "v1alpha1", "clusterserviceversions", csvNamespace, packageName+"."),
+	}
+}
+
+// NodeFeatureDiscovery selects the NFD instance used by the test.
+func NodeFeatureDiscovery(namespace, name string) Target {
+	return Object("nfd.openshift.io", "v1", "nodefeaturediscoveries", namespace, name)
+}
+
 // DriverTargets selects a driver DaemonSet and its pods by their shared label.
 func DriverTargets(namespace, selector string) []Target {
 	pods := Matching("", "v1", "pods", namespace)
@@ -67,11 +85,12 @@ func DRAWorkloadTargets(namespace, podName, templateName string) []Target {
 }
 
 type entry struct {
-	Resource  string `json:"resource"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name,omitempty"`
-	File      string `json:"file,omitempty"`
-	Status    string `json:"status"`
+	Resource  string   `json:"resource"`
+	Namespace string   `json:"namespace,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	File      string   `json:"file,omitempty"`
+	Status    string   `json:"status"`
+	LabInputs []string `json:"labInputs,omitempty"`
 }
 
 type snapshot struct {
@@ -132,6 +151,11 @@ func publishSnapshot(stage, path string, report snapshot) error {
 }
 
 func captureTarget(ctx context.Context, client dynamic.Interface, stage string, target Target) []entry {
+	projection, allowed := resourceProjections[target.Resource]
+	if !allowed {
+		return []entry{{Resource: target.Resource.String(), Status: "UnsupportedKind"}}
+	}
+
 	item := entry{Resource: target.Resource.String(), Namespace: target.Namespace, Name: target.Name}
 	objects, err := target.read(ctx, client)
 	if err != nil {
@@ -145,7 +169,6 @@ func captureTarget(ctx context.Context, client dynamic.Interface, stage string, 
 		item.Status = "Absent"
 		return []entry{item}
 	}
-	projection := resourceProjections[target.Resource.Resource]
 	entries := make([]entry, 0, len(objects))
 	for _, object := range objects {
 		object.SetAPIVersion(target.Resource.GroupVersion().String())
@@ -190,10 +213,6 @@ func (target Target) read(ctx context.Context, client dynamic.Interface) ([]unst
 
 func writeObject(stage string, object unstructured.Unstructured, item entry, projection resourceProjection, configKey string) entry {
 	item.Name = object.GetName()
-	if projection.kind == "" {
-		item.Status = "UnsupportedKind"
-		return item
-	}
 	if len(validation.IsDNS1123Subdomain(item.Name)) != 0 {
 		item.Status = "InvalidName"
 		return item
@@ -203,7 +222,8 @@ func writeObject(stage string, object unstructured.Unstructured, item entry, pro
 		file += item.Namespace + "."
 	}
 	file += item.Name + ".yaml"
-	data, err := yaml.Marshal(projection.publicObject(object, configKey))
+	public, labInputs := projection.publicObject(object, configKey)
+	data, err := yaml.Marshal(public)
 	path := filepath.Join(stage, file)
 	if err != nil || os.WriteFile(path, data, 0644) != nil {
 		_ = os.Remove(path)
@@ -212,5 +232,6 @@ func writeObject(stage string, object unstructured.Unstructured, item entry, pro
 	}
 	item.File = file
 	item.Status = "Captured"
+	item.LabInputs = labInputs
 	return item
 }

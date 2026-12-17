@@ -4,7 +4,9 @@ from pathlib import Path
 import subprocess
 import tarfile
 
-from operator_yaml import add_file, gather, handoff_path, stage
+import pytest
+
+from operator_yaml import add_file, archive_in_step, gather, handoff_path, stage
 
 
 def snapshot(artifacts, run="run-first"):
@@ -47,6 +49,25 @@ def test_gather_rejects_unsafe_members(tmp_path):
         add_file(archive, "../unexpected.yaml", b"invalid")
     output = tmp_path / "gather"
     gather(output, shared, ["nno-install"])
+    with tarfile.open(output / "operator-yaml.tar.gz") as archive:
+        assert archive.getnames() == ["index.json"]
+        assert json.load(archive.extractfile("index.json"))["steps"][0]["status"] == "invalid"
+
+
+@pytest.mark.parametrize("include_extra", [False, True])
+def test_gather_rejects_inventory_mismatch(tmp_path, include_extra):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    index = {"step": "install", "snapshots": [
+        {"path": "run-first/nno/deploy/ready", "entries": [{"file": "policy.yaml"}]},
+    ]}
+    with tarfile.open(handoff_path(shared, "install"), "w:gz") as archive:
+        add_file(archive, "index.json", json.dumps(index).encode())
+        if include_extra:
+            add_file(archive, "run-first/nno/deploy/ready/policy.yaml", b"kind: NicClusterPolicy\n")
+            add_file(archive, "extra.json", b"{}")
+    output = tmp_path / "gather"
+    gather(output, shared, ["install"])
     with tarfile.open(output / "operator-yaml.tar.gz") as archive:
         assert archive.getnames() == ["index.json"]
         assert json.load(archive.extractfile("index.json"))["steps"][0]["status"] == "invalid"
@@ -112,9 +133,23 @@ def test_overflow_keeps_prior_handoff_and_direct_artifacts(tmp_path, monkeypatch
     assert index["steps"][0]["status"] == "partial"
 
 
-def test_runner_preserves_failed_invocation_without_yaml(tmp_path):
+def test_in_step_archive_collects_repeated_invocations(tmp_path, monkeypatch):
+    monkeypatch.setattr("operator_yaml.SHARED_BUDGET", 1)
+    snapshot(tmp_path)
+    archive_in_step(tmp_path, "dra")
+    snapshot(tmp_path, "run-second")
+    archive_in_step(tmp_path, "dra")
+
+    with tarfile.open(tmp_path / "operator-yaml.tar.gz") as archive:
+        assert {
+            "dra/run-first/nno/deploy/ready/policy.yaml",
+            "dra/run-second/nno/deploy/ready/policy.yaml",
+        } <= set(archive.getnames())
+
+
+@pytest.mark.parametrize("archive_in_producer", [False, True])
+def test_runner_preserves_failed_invocation_without_yaml(tmp_path, archive_in_producer):
     shared = tmp_path / "shared"
-    shared.mkdir()
     artifacts = tmp_path / "install"
     ginkgo = tmp_path / "ginkgo"
     ginkgo.write_text("#!/bin/bash\nexit 37\n")
@@ -122,16 +157,21 @@ def test_runner_preserves_failed_invocation_without_yaml(tmp_path):
     repository = Path(__file__).resolve().parents[2]
     env = dict(os.environ, OPENSHIFT_CI="true", TEST_FEATURES="nvidianetwork", TEST_LABELS="",
                PATH=f"{tmp_path}:{os.environ['PATH']}", SHARED_DIR=str(shared), ARTIFACT_DIR=str(artifacts),
-               OPERATOR_YAML_STEP="nno-install", NVIDIANETWORK_SUBSCRIPTION_CHANNEL="")
+               OPERATOR_YAML_STEP="nno-install", NVIDIANETWORK_SUBSCRIPTION_CHANNEL="",
+               OPERATOR_YAML_ARCHIVE_IN_STEP=str(archive_in_producer).lower())
+    if not archive_in_producer:
+        shared.mkdir()
 
     result = subprocess.run(["bash", "scripts/test-runner.sh"], cwd=repository, env=env)
     assert result.returncode == 37
 
-    output = tmp_path / "gather"
-    gather(output, shared, ["nno-install", "rdma"])
+    output = artifacts
+    if not archive_in_producer:
+        output = tmp_path / "gather"
+        gather(output, shared, ["nno-install"])
     with tarfile.open(output / "operator-yaml.tar.gz") as archive:
         run_index = json.load(archive.extractfile("index.json"))
         step_index = json.load(archive.extractfile("nno-install/index.json"))
-    assert [step["status"] for step in run_index["steps"]] == ["empty", "missing"]
+    assert [step["status"] for step in run_index["steps"]] == ["empty"]
     assert step_index["snapshots"] == []
     assert [run["exitCode"] for run in step_index["invocations"]] == [37]

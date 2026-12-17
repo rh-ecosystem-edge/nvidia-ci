@@ -30,38 +30,56 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+def artifact_path(name):
+    path = PurePosixPath(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name or path.as_posix() != name:
+        raise ValueError("invalid artifact path")
+    return path
+
+
+def indexed_members(snapshots):
+    if not isinstance(snapshots, list):
+        raise ValueError("invalid step inventory")
+    members = {"index.json"}
+    for report in snapshots:
+        directory = artifact_path(report["path"])
+        entries = report["entries"]
+        if not isinstance(entries, list):
+            raise ValueError("invalid snapshot inventory")
+        for entry in entries:
+            if "file" in entry:
+                filename = artifact_path(entry["file"])
+                if len(filename.parts) != 1 or filename.suffix != ".yaml":
+                    raise ValueError("invalid snapshot file name")
+                members.add((directory / filename).as_posix())
+    return members
+
+
 def step_inventory(artifacts, step):
     root = artifacts / "operator-yaml"
     snapshots = []
-    members = set()
     for manifest in sorted(root.glob("run-*/**/snapshot.json")):
         report = json.loads(manifest.read_text(encoding="utf-8"))
         relative = manifest.parent.relative_to(root)
         report["path"] = relative.as_posix()
-        for entry in report["entries"]:
-            if "file" in entry:
-                file = Path(entry["file"])
-                if file.name != entry["file"] or file.suffix != ".yaml":
-                    raise ValueError("invalid snapshot file name")
-                members.add(relative / file)
         snapshots.append(report)
 
     invocations = [{"path": result.parent.name, "exitCode": int(result.read_text(encoding="utf-8"))}
                    for result in sorted(root.glob("run-*/exit-code"))]
     related = [path.name for name in ("nno-resolved-driver.json", "nno-signed-driver-images.json", "nno-step-result-*.json")
                for path in sorted(artifacts.glob(name)) if path.is_file()]
-    index = {"schemaVersion": 1, "step": step, "snapshots": snapshots,
-             "invocations": invocations, "relatedArtifacts": related}
-    return index, members
+    return {"schemaVersion": 1, "step": step, "snapshots": snapshots,
+            "invocations": invocations, "relatedArtifacts": related}
 
 
 def pack_handoff(candidate, root, members):
+    root = root.resolve()
     with tarfile.open(candidate, "w:gz") as archive:
-        for member in sorted(members):
-            source = root / member
-            if source.is_symlink() or not source.is_file():
+        for name in sorted(members):
+            source = root / name
+            if source.is_symlink() or not source.is_file() or root not in source.resolve().parents:
                 raise ValueError("snapshot entry does not refer to a regular file")
-            archive.add(source, arcname=member.as_posix())
+            archive.add(source, arcname=name)
 
 
 def publish_handoff(candidate, handoff):
@@ -80,19 +98,22 @@ def publish_handoff(candidate, handoff):
     return True
 
 
-def stage(artifacts, shared, step):
+def stage(artifacts, shared, step, *, limit_shared_budget=True):
     handoff = handoff_path(shared, step)
     root = artifacts / "operator-yaml"
-    index, members = step_inventory(artifacts, step)
+    index = step_inventory(artifacts, step)
     if not index["snapshots"] and not index["invocations"]:
         return
 
+    members = indexed_members(index["snapshots"])
     index_path = root / "index.json"
     write_json(index_path, index)
     with TemporaryDirectory(dir=shared.parent, prefix="operator-yaml-") as directory:
         candidate = Path(directory) / "handoff.tar.gz"
-        pack_handoff(candidate, root, members | {Path(index_path.name)})
-        if not publish_handoff(candidate, handoff):
+        pack_handoff(candidate, root, members)
+        if not limit_shared_budget:
+            candidate.replace(handoff)
+        elif not publish_handoff(candidate, handoff):
             message = "Shared directory budget exceeded. See individual step artifacts."
             write_json(index_path, {**index, "handoffError": message})
             print(f"Operator YAML for {step}: {message}")
@@ -103,9 +124,8 @@ def read_handoff(path):
     total = 0
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
-            name = PurePosixPath(member.name)
-            if (not member.isfile() or name.is_absolute() or ".." in name.parts or "\\" in member.name
-                    or name.as_posix() != member.name or member.name in members
+            name = artifact_path(member.name)
+            if (not member.isfile() or member.name in members
                     or name.suffix not in {".yaml", ".json"}):
                 raise ValueError("invalid archive member")
             total += member.size
@@ -137,8 +157,8 @@ def load_step(shared, step, skipped):
     try:
         members = read_handoff(handoff)
         index = json.loads(members["index.json"])
-        if index["step"] != step or not isinstance(index["snapshots"], list):
-            raise ValueError("invalid step index")
+        if index["step"] != step or members.keys() != indexed_members(index["snapshots"]):
+            raise ValueError("handoff does not match the step index")
     except (OSError, tarfile.TarError, EOFError, ValueError, KeyError, TypeError):
         return {"name": step, "status": "invalid", "reason": "unreadable handoff"}, {}
 
@@ -187,16 +207,27 @@ def gather(artifacts, shared, steps):
     write_json(artifacts / "operator-yaml-index.json", summary)
 
 
+def archive_in_step(artifacts, step):
+    # A job with one producer can package its snapshots on local disk.
+    with TemporaryDirectory() as directory:
+        handoff_dir = Path(directory)
+        stage(artifacts, handoff_dir, step, limit_shared_budget=False)
+        gather(artifacts, handoff_dir, [step])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("stage", "gather"))
     args = parser.parse_args()
     artifacts = Path(os.environ["ARTIFACT_DIR"])
-    shared = Path(os.environ["SHARED_DIR"])
     if args.action == "stage":
-        stage(artifacts, shared, os.environ["OPERATOR_YAML_STEP"])
+        step = os.environ["OPERATOR_YAML_STEP"]
+        if os.environ.get("OPERATOR_YAML_ARCHIVE_IN_STEP") == "true":
+            archive_in_step(artifacts, step)
+        else:
+            stage(artifacts, Path(os.environ["SHARED_DIR"]), step)
     else:
-        gather(artifacts, shared, os.environ["OPERATOR_YAML_STEPS"].split())
+        gather(artifacts, Path(os.environ["SHARED_DIR"]), os.environ["OPERATOR_YAML_STEPS"].split())
 
 
 if __name__ == "__main__":

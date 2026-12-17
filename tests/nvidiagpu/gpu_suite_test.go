@@ -37,18 +37,16 @@ var _ = JustAfterEach(func() {
 		specReport, currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump, clients.SetScheme)
 })
 
-var gpuPolicy = operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName)
+var gpuPolicy = operatoryaml.ClusterPolicy(nvidiagpu.ClusterPolicyName)
 
 func captureGPUOperator(spec string) {
-	targets := append(gpuOLMTargets(), operatoryaml.Object("nfd.openshift.io", "v1", "nodefeaturediscoveries", nfd.OperatorNamespace, nfd.CRName))
+	targets := append(gpuOLMTargets(), operatoryaml.NodeFeatureDiscovery(nfd.OperatorNamespace, nfd.CRName))
 	captureGPU(spec, "operator", targets...)
 }
 
 func gpuOLMTargets() []operatoryaml.Target {
-	return []operatoryaml.Target{
-		operatoryaml.Object("operators.coreos.com", "v1alpha1", "subscriptions", nvidiagpu.SubscriptionNamespace, nvidiagpu.SubscriptionName),
-		operatoryaml.Matching("operators.coreos.com", "v1alpha1", "clusterserviceversions", nvidiagpu.NvidiaGPUNamespace, nvidiagpu.Package+"."),
-	}
+	return operatoryaml.OLMTargets(nvidiagpu.SubscriptionNamespace, nvidiagpu.SubscriptionName,
+		nvidiagpu.NvidiaGPUNamespace, nvidiagpu.Package)
 }
 
 func captureGPUState(spec, phase string, extra ...operatoryaml.Target) {

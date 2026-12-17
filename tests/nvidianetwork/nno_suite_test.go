@@ -39,10 +39,9 @@ var _ = JustAfterEach(func() {
 var nicPolicy = operatoryaml.Object("mellanox.com", "v1alpha1", "nicclusterpolicies", "", nnoNicClusterPolicyName)
 
 func captureNNOOperator() {
-	captureNNO(nnoDeployLabel, "operator",
-		operatoryaml.Object("operators.coreos.com", "v1alpha1", "subscriptions", nnoNamespace, nnoSubscriptionName),
-		operatoryaml.Matching("operators.coreos.com", "v1alpha1", "clusterserviceversions", nnoNamespace, nnoPackage+"."),
-		operatoryaml.Object("nfd.openshift.io", "v1", "nodefeaturediscoveries", nfd.OperatorNamespace, nfd.CRName))
+	targets := operatoryaml.OLMTargets(nnoNamespace, nnoSubscriptionName, nnoNamespace, nnoPackage)
+	targets = append(targets, operatoryaml.NodeFeatureDiscovery(nfd.OperatorNamespace, nfd.CRName))
+	captureNNO(nnoDeployLabel, "operator", targets...)
 }
 
 func captureNNOState(spec, phase string, extra ...operatoryaml.Target) {
@@ -52,7 +51,7 @@ func captureNNOState(spec, phase string, extra ...operatoryaml.Target) {
 		operatoryaml.Matching("", "v1", "pods", nnoNamespace, "mofed-", "doca-driver", "rdma-shared"),
 	}
 	if withCuda == "yes" && spec != nnoDeployLabel {
-		targets = append(targets, operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName))
+		targets = append(targets, operatoryaml.ClusterPolicy(nvidiagpu.ClusterPolicyName))
 		targets = append(targets, operatoryaml.DriverTargets(nvidiagpu.NvidiaGPUNamespace, nvidiagpu.DriverComponentLabelSelector)...)
 	}
 	captureNNO(spec, phase, append(targets, extra...)...)

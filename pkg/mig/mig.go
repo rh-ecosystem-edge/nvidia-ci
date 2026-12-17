@@ -220,7 +220,7 @@ func TestSingleMIGGPUWorkload(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig, 
 }
 
 func captureGPUWorkload(spec, namespace string, podNames ...string) {
-	targets := []operatoryaml.Target{operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName)}
+	targets := []operatoryaml.Target{operatoryaml.ClusterPolicy(nvidiagpu.ClusterPolicyName)}
 	for _, name := range podNames {
 		targets = append(targets, operatoryaml.Object("", "v1", "pods", namespace, name))
 	}
@@ -530,7 +530,7 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 	var workloadPods []string
 	defer func() { captureGPUWorkload("time-slicing", burn.Namespace, workloadPods...) }()
 	operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "time-slicing", "before-config",
-		operatoryaml.Object("nvidia.com", "v1", "clusterpolicies", "", nvidiagpu.ClusterPolicyName))
+		operatoryaml.ClusterPolicy(nvidiagpu.ClusterPolicyName))
 
 	By("Create time-slicing config")
 	_, err = CreateTimeSlicingConfig(inittools.APIClient, workerNodeSelector, "", MaxTsSlices)
