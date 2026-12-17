@@ -246,6 +246,20 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
+			// Register MachineSet + operator/OLM teardown as soon as cleanupAfterTest
+			// is known (CleanupAfterAll), before EnsureNFDIsInstalled or later BeforeAll
+			// steps can fail and skip registration. On Ginkgo v2.32.1, AfterAll runs
+			// before the final It's DeferCleanup (onsi/ginkgo#1284); tearing down
+			// ClusterPolicy or a ScaleCluster MachineSet in AfterAll would race DCGM's
+			// metrics-config restore. CleanupAfterEach (DCGM restore) runs before
+			// CleanupAfterAll; then LIFO: MachineSet, ClusterPolicy, native-DRA+OLM.
+			// Still runs for standalone dcgm-monitoring when cleanupAfterTest is set.
+			if cleanupAfterTest {
+				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
+				DeferCleanup(cleanupClusterPolicy)
+				DeferCleanup(cleanupScaledGPUMachineSet)
+			}
+
 			// Chained follow-on labels: if any appear in the Ginkgo filter, Deploy
 			// deferred cleanup keeps the GPU Operator. DCGM retention is handled in
 			// ShouldKeepOperator via the DCGM monitoring spec's complete inherited
@@ -355,20 +369,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			if mig.AnyLabelInFilter("single-mig", "mixed-mig", "time-slicing") || mig.IsFlagProvided("nvidia-ci.burntime") {
 				mig.ParseCLIParameters()
 				mig.LogCLIParameterValues()
-			}
-
-			// Register MachineSet + operator/OLM teardown via BeforeAll DeferCleanup
-			// (CleanupAfterAll), not AfterAll. On Ginkgo v2.32.1, AfterAll runs before
-			// the final It's DeferCleanup (onsi/ginkgo#1284); tearing down ClusterPolicy
-			// or a ScaleCluster MachineSet in AfterAll would race DCGM's metrics-config
-			// restore (needs ClusterPolicy and a live GPU node for exporter Ready).
-			// CleanupAfterEach (DCGM restore) runs in the Defer* pass before
-			// CleanupAfterAll; then these run LIFO: MachineSet, ClusterPolicy, then
-			// native-DRA+OLM (CSV/Sub/OG/NS). Still gated on cleanupAfterTest.
-			if cleanupAfterTest {
-				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
-				DeferCleanup(cleanupClusterPolicy)
-				DeferCleanup(cleanupScaledGPUMachineSet)
 			}
 		})
 
@@ -1930,26 +1930,28 @@ func cleanupScaledGPUMachineSet() {
 	scaledGPUMachineSet = nil
 }
 
-// cleanupOLMResourcesAfterNativeDRA deletes owned GPUCluster/NVIDIADriver first and
-// only then tears down CSV, Subscription, OperatorGroup and the operator namespace.
-// Those OLM steps share one gated sequence so a failed native-DRA delete still
-// reports via Expect and skips CSV/namespace teardown (operator must remain to
-// clear finalizers). Registered from BeforeAll via DeferCleanup after
-// cleanupClusterPolicy so ClusterPolicy is removed first; burn-resource cleanup
-// stays in AfterAll outside this gate. MachineSet is a separate BeforeAll
-// DeferCleanup registered after ClusterPolicy (LIFO: MachineSet, then policy).
+// cleanupOLMResourcesAfterNativeDRA deletes owned GPUCluster/NVIDIADriver first
+// (hard prerequisite: on Expect failure the operator must remain to clear
+// finalizers, so OLM teardown is not registered). After that succeeds, CSV,
+// Subscription, OperatorGroup, and namespace cleanup run as independent deferred
+// steps in that order so a failure in one does not skip the later ones.
+// Registered from BeforeAll via DeferCleanup after cleanupClusterPolicy so
+// ClusterPolicy is removed first; burn-resource cleanup stays in AfterAll.
+// MachineSet is a separate BeforeAll DeferCleanup (LIFO: MachineSet, then policy).
 func cleanupOLMResourcesAfterNativeDRA() {
 	cleanupNativeDRAResources()
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
+	// Reverse defer registration preserves CSV → Subscription → OperatorGroup →
+	// namespace order while still running later steps if an earlier Expect fails.
+	defer cleanupGPUOperatorNamespace()
+	defer cleanupOperatorGroup()
+	defer cleanupSubscription()
+	defer cleanupCSV()
 }
 
 // cleanupNativeDRAResources deletes the GPUCluster/NVIDIADriver created by the "native DRA"
 // It, if present; it is a no-op if that It never ran or never got that far. The CSV,
 // Subscription, OperatorGroup and Namespace created by that It are torn down by
-// cleanupOLMResourcesAfterNativeDRA after this returns successfully, since those
+// cleanupOLMResourcesAfterNativeDRA only after this returns successfully, since those
 // operate on the same names regardless of which CR flavor (ClusterPolicy vs
 // NVIDIADriver+GPUCluster) was deployed into them.
 func cleanupNativeDRAResources() {

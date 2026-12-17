@@ -37,14 +37,15 @@ import (
 )
 
 const (
-	thanosQuerierInClusterURL = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
-	thanosQuerierRouteName    = "thanos-querier"
-	monitoringNamespace       = "openshift-monitoring"
-	dashboardConfigNamespace  = "openshift-config-managed"
-	dcgmDashboardConfigMap    = "nvidia-dcgm-exporter-dashboard"
-	dcgmDashboardDataKey      = "dcgm-exporter-dashboard.json"
-	consoleDashboardLabelKey  = "console.openshift.io/dashboard"
-	consoleDashboardLabel     = consoleDashboardLabelKey + "=true"
+	thanosQuerierInClusterURL  = "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+	thanosQuerierRouteName     = "thanos-querier"
+	monitoringNamespace        = "openshift-monitoring"
+	dashboardConfigNamespace   = "openshift-config-managed"
+	dcgmDashboardConfigMap     = "nvidia-dcgm-exporter-dashboard"
+	dcgmDashboardDataKey       = "dcgm-exporter-dashboard.json"
+	consoleDashboardLabelKey   = "console.openshift.io/dashboard"
+	consoleDashboardLabelValue = "true"
+	consoleDashboardLabel      = consoleDashboardLabelKey + "=" + consoleDashboardLabelValue
 	// Official Grafana dashboard JSON used by NVIDIA OpenShift docs.
 	dcgmDashboardJSONURL   = "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/main/grafana/dcgm-exporter-dashboard.json"
 	saNamePrefix           = "dcgm-metrics-test-reader"
@@ -1290,32 +1291,30 @@ func jsonRawIsNumber(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &n) == nil
 }
 
-// ensureNVIDIADCGMDashboardConfigMap creates or updates the official dashboard
-// ConfigMap in openshift-config-managed per NVIDIA OpenShift docs.
+// ensureNVIDIADCGMDashboardConfigMap creates or repairs the official dashboard
+// ConfigMap in openshift-config-managed per NVIDIA OpenShift docs. Reads the
+// canonical ConfigMap first: when it already holds valid dashboard JSON, that
+// content is preserved and only the console dashboard label is added/repaired.
+// JSON is downloaded only when the ConfigMap is missing or has no valid
+// dashboard content.
 func ensureNVIDIADCGMDashboardConfigMap() {
-	dashboardJSON, err := fetchDCGMDashboardJSON()
-	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
-		"failed to download NVIDIA DCGM dashboard JSON from %s: %v", dcgmDashboardJSONURL, err)
-	gomega.Expect(isValidDashboardJSON(dashboardJSON)).To(gomega.BeTrue(),
-		"downloaded NVIDIA DCGM dashboard JSON from %s is not valid dashboard JSON",
-		dcgmDashboardJSONURL)
-
 	cmClient := inittools.APIClient.K8sClient.CoreV1().ConfigMaps(dashboardConfigNamespace)
 	existing, getErr := cmClient.Get(context.TODO(), dcgmDashboardConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(getErr) {
+		dashboardJSON := mustFetchDCGMDashboardJSON()
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      dcgmDashboardConfigMap,
 				Namespace: dashboardConfigNamespace,
 				Labels: map[string]string{
-					consoleDashboardLabelKey: "true",
+					consoleDashboardLabelKey: consoleDashboardLabelValue,
 				},
 			},
 			Data: map[string]string{
 				dcgmDashboardDataKey: dashboardJSON,
 			},
 		}
-		_, err = cmClient.Create(context.TODO(), cm, metav1.CreateOptions{})
+		_, err := cmClient.Create(context.TODO(), cm, metav1.CreateOptions{})
 		gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 			"failed to create ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, err)
 		glog.V(gpuparams.Gpu10LogLevel).Infof(
@@ -1325,19 +1324,45 @@ func ensureNVIDIADCGMDashboardConfigMap() {
 	gomega.Expect(getErr).ToNot(gomega.HaveOccurred(),
 		"failed to get ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, getErr)
 
-	if existing.Data == nil {
-		existing.Data = map[string]string{}
+	contentOK := dashboardConfigMapPopulated(existing)
+	labelOK := existing.Labels != nil && existing.Labels[consoleDashboardLabelKey] == consoleDashboardLabelValue
+	if contentOK && labelOK {
+		glog.V(gpuparams.Gpu10LogLevel).Infof(
+			"DCGM dashboard ConfigMap %s/%s already has valid content and console label; leaving unchanged",
+			dashboardConfigNamespace, dcgmDashboardConfigMap)
+		return
 	}
-	existing.Data[dcgmDashboardDataKey] = dashboardJSON
+
+	if !contentOK {
+		if existing.Data == nil {
+			existing.Data = map[string]string{}
+		}
+		existing.Data[dcgmDashboardDataKey] = mustFetchDCGMDashboardJSON()
+	} else {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Preserving existing valid dashboard JSON on ConfigMap %s/%s; repairing console label only",
+			dashboardConfigNamespace, dcgmDashboardConfigMap)
+	}
 	if existing.Labels == nil {
 		existing.Labels = map[string]string{}
 	}
-	existing.Labels[consoleDashboardLabelKey] = "true"
-	_, err = cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
+	existing.Labels[consoleDashboardLabelKey] = consoleDashboardLabelValue
+	_, err := cmClient.Update(context.TODO(), existing, metav1.UpdateOptions{})
 	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
 		"failed to update ConfigMap %s/%s: %v", dashboardConfigNamespace, dcgmDashboardConfigMap, err)
 	glog.V(gpuparams.Gpu10LogLevel).Infof(
-		"Updated DCGM dashboard ConfigMap %s/%s", dashboardConfigNamespace, dcgmDashboardConfigMap)
+		"Updated DCGM dashboard ConfigMap %s/%s (contentRepaired=%v labelRepaired=%v)",
+		dashboardConfigNamespace, dcgmDashboardConfigMap, !contentOK, !labelOK)
+}
+
+func mustFetchDCGMDashboardJSON() string {
+	dashboardJSON, err := fetchDCGMDashboardJSON()
+	gomega.Expect(err).ToNot(gomega.HaveOccurred(),
+		"failed to download NVIDIA DCGM dashboard JSON from %s: %v", dcgmDashboardJSONURL, err)
+	gomega.Expect(isValidDashboardJSON(dashboardJSON)).To(gomega.BeTrue(),
+		"downloaded NVIDIA DCGM dashboard JSON from %s is not valid dashboard JSON",
+		dcgmDashboardJSONURL)
+	return dashboardJSON
 }
 
 func fetchDCGMDashboardJSON() (string, error) {
