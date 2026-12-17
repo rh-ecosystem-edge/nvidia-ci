@@ -91,224 +91,76 @@ def build_prow_url(org_repo: str, pr_number: str, job_name: str, build_id: str,
     )
 
 
-def _match_test_assertion(log: str) -> str | None:
-    """[FAILED] lines with meaningful error messages."""
-    for m in re.finditer(r"\[FAILED\]([^\n]*)", log):
-        msg = m.group(1).strip()
-        if msg and "in [It]" not in msg and "seconds]" not in msg:
-            return f"[FAILED] {msg[:180]}"
-    return None
-
-
-def _match_nfd_label(log: str) -> str | None:
-    """Expected NFD node label is missing or has the wrong value."""
-    pattern = (
-        r"(?:not all \(\d+\) nodes have the label"
-        r"|NFD node label check failed to match label"
-        r"|error waiting for nodes[^\n]*label)"
-        r"\s+[\x27\x22]?([^\x27\x22 ]+)[\x27\x22]?"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return f"Missing expected node label {match.group(1)}" if match else None
-
-
-def _match_object_readiness_timeout(log: str) -> str | None:
-    """A GPU-related object did not reach its expected state in time."""
-    pattern = (
-        r"(?:error|Error)\s+waiting\s+for\s+"
-        r"(ClusterPolicy|ClusterServiceVersion|NVIDIADriver|GPUCluster)"
-        r"\s+to\s+(?:be\s+|become\s+|reach\s+)?(?:in\s+)?"
-        r"(ready|Ready|succeeded|Succeeded|running|Running)"
-        r"(?![^\n]*<nil>)[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
+def _extract_failed_step(clean_log: str) -> str | None:
+    """Extract the Prow step that failed."""
+    match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
     if not match:
         return None
-    obj, state = match.groups()
-    return f"{obj} did not become {state.lower()}: {match.group(0)[:180]}"
+    return re.sub(r"[\s.,]+$", "", match.group(1))
 
 
-def _match_operator_deployment_timeout(log: str) -> str | None:
-    """NFD or GPU operator deployment did not complete in time."""
-    pattern = (
-        r"(?:timed out|timeout)\s+waiting\s+(?:for|to deploy)\s+"
-        r"(?:NFD operator|GPU operator)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
+def _nearest_failure_anchor(lines: list[str], start_index: int | None) -> int | None:
+    """Find the nearest useful test-failure marker before the failed step."""
+    if start_index is None:
+        start_index = len(lines) - 1
+
+    for index in range(start_index, -1, -1):
+        if "• [FAILED]" in lines[index]:
+            return index
+    for index in range(start_index, -1, -1):
+        if "[FAILED]" in lines[index]:
+            return index
+    for index in range(start_index, -1, -1):
+        if re.search(r"level=fatal|level=error|panic:", lines[index], re.IGNORECASE):
+            return index
+    return start_index
 
 
-def _match_olm_csv_install(log: str) -> str | None:
-    """GPU Operator or NFD OLM/CSV installation failed."""
-    pattern = (
-        r"(?:error getting (?:NFD|GPU) packagemanifest"
-        r"|error creating custom (?:NFD|GPU) catalogsource"
-        r"|error creating operatorgroup"
-        r"|error creating subscription"
-        r"|error from deploy\.DeployBundle\(\)"
-        r"|error trying to pull GPU operator deployment"
-        r"|error getting list of CSVs"
-        r"|error pulling CSV from cluster"
-        r"|Exactly one GPU operator CSV is expected"
-        r"|CSV Phase is not succeeded"
-        r"|Error from pulling almExamples from csv)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_cluster_policy_create_pull(log: str) -> str | None:
-    """ClusterPolicy creation, patching, or lookup failed."""
-    pattern = (
-        r"(?:Failed to parse existing ClusterPolicy patch"
-        r"|Failed to marshal combined ClusterPolicy patch"
-        r"|Error Creating ClusterPolicy from csv almExamples"
-        r"|error pulling ClusterPolicy[^\n]*from cluster)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_gpu_node_discovery(log: str) -> str | None:
-    """GPU nodes or cluster architecture could not be discovered."""
-    pattern = (
-        r"(?:No GPU worker nodes found"
-        r"|Failed to list GPU worker nodes"
-        r"|error getting cluster architecture)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_gpu_count(log: str) -> str | None:
-    """GPU worker nodes did not expose a usable GPU count."""
-    pattern = (
-        r"(?:error getting GPU count from GPU nodes"
-        r"|no GPU count found on nodes matching)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_mig_state(log: str) -> str | None:
-    """MIG state or labels did not reach the expected value."""
-    pattern = (
-        r"(?:error checking MIG status on GPU nodes"
-        r"|Could not find at least one node with label[^\n]*set to 'success')"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_gpu_workload_setup(log: str) -> str | None:
-    """A gpu-burn namespace, configmap, pod, or log could not be prepared."""
-    pattern = (
-        r"(?:error|Error)\s+(?:creating|labeling|pulling|getting|deleting)"
-        r"[^\n]*gpu[- ]burn[^\n]*"
-        r"(?:namespace|configmap|pod|logs)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_gpu_workload_execution(log: str) -> str | None:
-    """The gpu-burn workload did not schedule, run, or finish successfully."""
-    pattern = (
-        r"gpu[- ]burn[^\n]*"
-        r"(?:was not scheduled"
-        r"|did not reach Running or Succeeded phase"
-        r"|timeout waiting for"
-        r"|execution was FAILED)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_precompiled_driver(log: str) -> str | None:
-    """Precompiled driver version, branch, or image selection failed."""
-    pattern = (
-        r"(?:Failed to discover precompiled driver version"
-        r"|NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH=[^\n]*produced no valid branches"
-        r"|Failed to determine precompiled driver image for kernel"
-        r"|failed to update driver branch versions file with failure markers)"
-        r"[^\n]*"
-    )
-    match = re.search(pattern, log, re.IGNORECASE)
-    return match.group(0)[:200] if match else None
-
-
-def _match_image_pull(log: str) -> str | None:
-    """Image pull errors, preferring detailed 'Failed to pull' messages."""
-    if not re.search(r"(ImagePullBackOff|ErrImagePull)", log, re.IGNORECASE):
+def _extract_root_cause(lines: list[str], anchor_index: int | None) -> str | None:
+    """Extract the first meaningful Ginkgo assertion near the failure anchor."""
+    if anchor_index is None:
         return None
-    detailed = re.search(r"Failed to pull image[^\n]+", log, re.IGNORECASE)
-    fallback = re.search(r"(ImagePullBackOff|ErrImagePull)[^\n]*", log, re.IGNORECASE)
-    return (detailed or fallback).group(0)[:200]
 
+    for index in range(anchor_index, min(len(lines), anchor_index + 40)):
+        if "[FAILED]" not in lines[index]:
+            continue
+        message = lines[index].split("[FAILED]", 1)[1].strip()
+        if message and "in [It]" not in message and "seconds]" not in message:
+            return message[:200]
 
-def _match_fatal(log: str) -> str | None:
-    """Fatal-level log messages."""
-    match = re.search(r"level=fatal msg=[^\n]+", log)
-    return match.group(0)[:200] if match else None
-
-
-# Specific GPU test signatures are intentionally before generic fallbacks.
-ERROR_PATTERNS = [
-    ("NFD Label Missing", _match_nfd_label),
-    ("GPU Node Discovery Failure", _match_gpu_node_discovery),
-    ("GPU Count Missing", _match_gpu_count),
-    ("GPU Workload Execution Failure", _match_gpu_workload_execution),
-    ("GPU Workload Setup Failure", _match_gpu_workload_setup),
-    ("Precompiled Driver Failure", _match_precompiled_driver),
-    ("ClusterPolicy Create/Pull Failure", _match_cluster_policy_create_pull),
-    ("MIG State Failure", _match_mig_state),
-    ("OLM Install Failure", _match_olm_csv_install),
-    ("Operator Deployment Timeout", _match_operator_deployment_timeout),
-    ("Object Readiness Timeout", _match_object_readiness_timeout),
-    ("Image Pull Failed", _match_image_pull),
-    ("Test Assertion Failed", _match_test_assertion),
-    ("Fatal Error", _match_fatal),
-]
+    return lines[anchor_index][:200]
 
 
 def extract_key_errors(log: str) -> dict:
     """
-    Extract GPU test failure information from build log.
+    Extract focused test-failure context for the AI summarizer.
 
-    Focused on errors relevant to GPU Operator e2e test failures — this
-    function only runs for failures already classified as 'ai_analysis'
-    (test phase). Infrastructure patterns (build timeout, bootstrap,
-    cluster provisioning) are handled by classify.py.
+    This deliberately does not classify the failure into a component-specific
+    category. It locates the failed Prow step and the nearest Ginkgo/error
+    marker so the model can summarize the actual log wording.
     """
     clean_log = strip_ansi(log)
-    result = {
-        "failed_step": None,
-        "root_cause": None,
-        "root_cause_category": None,
+    lines = clean_log.splitlines()
+    failed_step = _extract_failed_step(clean_log)
+
+    step_index = None
+    if failed_step:
+        step_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if failed_step in line and "failed" in line.lower()
+            ),
+            None,
+        )
+
+    anchor_index = _nearest_failure_anchor(lines, step_index)
+    return {
+        "failed_step": failed_step,
+        "root_cause": _extract_root_cause(lines, anchor_index),
+        "root_cause_category": "GPU test failure",
     }
 
-    step_match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
-    if step_match:
-        result["failed_step"] = re.sub(r"[\s.,]+$", "", step_match.group(1))
-
-    for category, matcher in ERROR_PATTERNS:
-        root_cause = matcher(clean_log)
-        if root_cause:
-            result["root_cause"] = root_cause
-            result["root_cause_category"] = category
-            return result
-
-    result["root_cause"] = "Could not determine specific error"
-    result["root_cause_category"] = "Unknown"
-    return result
 
 def ai_fallback_detect_error(log: str) -> dict | None:
     """
@@ -388,46 +240,39 @@ ERROR: <the specific error message from the log, max 150 chars>"""
 
 
 def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> str:
-    """Build a focused summary of the log with extracted errors."""
+    """Build a focused excerpt around the nearest test-failure marker."""
+    clean_log = strip_ansi(log)
+    lines = clean_log.splitlines()
     sections = []
 
     if key_errors.get("failed_step"):
         sections.append(f"FAILED STEP: {key_errors['failed_step']}")
     if key_errors.get("root_cause"):
-        sections.append(f"ROOT CAUSE: {key_errors['root_cause']}")
-    if key_errors.get("root_cause_category"):
-        sections.append(f"CATEGORY: {key_errors['root_cause_category']}")
+        sections.append(f"KEY ASSERTION: {key_errors['root_cause']}")
 
-    sections.append("\n--- KEY LOG LINES ---\n")
+    failed_step = key_errors.get("failed_step")
+    step_index = None
+    if failed_step:
+        step_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if failed_step in line and "failed" in line.lower()
+            ),
+            None,
+        )
 
-    lines = log.split('\n')
-    error_keywords = ['refused', 'timeout', 'failed to', 'unable to', 'fatal', 'panic', 'oomkilled', '[failed]']
-    important_lines = []
-    seen_ranges = set()
+    anchor_index = _nearest_failure_anchor(lines, step_index)
+    if anchor_index is not None:
+        start = max(0, anchor_index - 3)
+        end = min(len(lines), anchor_index + 40)
+        sections.append("\n--- FAILURE CONTEXT ---\n")
+        sections.extend(line[:200] for line in lines[start:end] if line.strip())
 
-    for i, line in enumerate(lines):
-        if '->' in line and '/' in line:
-            continue
-        line_lower = line.lower()
-        if any(kw in line_lower for kw in error_keywords):
-            start = max(0, i - 1)
-            end = min(len(lines), i + 2)
-            range_key = (start, end)
-            if range_key not in seen_ranges:
-                seen_ranges.add(range_key)
-                for j in range(start, end):
-                    clean = re.sub(r'\x1b\[[0-9;]*m', '', lines[j])
-                    important_lines.append(clean[:150])
-                important_lines.append("---")
+    sections.append("\n--- FINAL STATUS ---\n")
+    sections.extend(line[:200] for line in lines[-10:] if line.strip())
 
-    important_lines.append("\n--- FINAL STATUS ---")
-    for line in lines[-10:]:
-        clean = re.sub(r'\x1b\[[0-9;]*m', '', line)
-        important_lines.append(clean[:150])
-
-    sections.extend(important_lines[:20])
-
-    result = '\n'.join(sections)
+    result = "\n".join(sections)
     if len(result) > max_chars:
         result = result[:max_chars]
     return result
@@ -462,16 +307,12 @@ def format_comment(job_name: str, build_id: str, summary: str, prow_url: str,
     """Format the PR comment with prominent error display."""
     failed_step = key_errors.get("failed_step")
     root_cause = key_errors.get("root_cause")
-    root_cause_category = key_errors.get("root_cause_category")
-
     safe_job_name = job_name.replace("`", "'") if job_name else "Unknown"
     safe_failed_step = failed_step.replace("`", "'") if failed_step else None
 
     info_lines = []
     if safe_failed_step:
         info_lines.append(f"**Failed Step:** `{safe_failed_step}`")
-    if root_cause_category:
-        info_lines.append(f"**Failure Type:** {root_cause_category}")
 
     info_section = "\n".join(info_lines)
 
