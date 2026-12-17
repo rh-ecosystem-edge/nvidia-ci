@@ -32,6 +32,8 @@ const (
 
 // Validate image fields before writing them to public artifacts. Runtime
 // prefixes are allowed only on image IDs. Version also covers OLM semver.
+//
+//nolint:goconst // Match the field names declared in the public projections.
 var imageFields = map[string]*regexp.Regexp{
 	"repository": regexp.MustCompile(`^(?:` + registryHost + `|` + imageName + `)$`),
 	"image":      regexp.MustCompile(`^` + imageRef + `$`),

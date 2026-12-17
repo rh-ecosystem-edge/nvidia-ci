@@ -29,6 +29,7 @@ const (
 	gpuPolicyFile = "clusterpolicy.gpu-cluster-policy.yaml"
 )
 
+//nolint:goconst // Use the literal Kubernetes API keys in the fixture.
 func TestCaptureLivePolicies(t *testing.T) {
 	artifacts := t.TempDir()
 	dir := filepath.Join(artifacts, "operator-yaml", "run-test")

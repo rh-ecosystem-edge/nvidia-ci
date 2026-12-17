@@ -13,6 +13,7 @@ type resourceProjection struct {
 	config    *embeddedJSON
 }
 
+//nolint:goconst // Keep the Kubernetes field names and API identities explicit for review.
 var (
 	identity  = scalars("name", "namespace", "generation", "resourceVersion", "creationTimestamp")
 	condition = scalars("type", "status", "reason", "observedGeneration", "lastTransitionTime")
