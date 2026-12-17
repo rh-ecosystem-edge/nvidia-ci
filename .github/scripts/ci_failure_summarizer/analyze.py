@@ -101,12 +101,11 @@ def _match_test_assertion(log: str) -> str | None:
 
 
 def _match_nfd_label(log: str) -> str | None:
-    """Expected NFD or MIG node label is missing or has the wrong value."""
+    """Expected NFD node label is missing or has the wrong value."""
     pattern = (
         r"(?:not all \(\d+\) nodes have the label"
         r"|NFD node label check failed to match label"
-        r"|error waiting for nodes[^\n]*label"
-        r"|Could not find at least one node with label)"
+        r"|error waiting for nodes[^\n]*label)"
         r"\s+[\x27\x22]?([^\x27\x22 ]+)[\x27\x22]?"
     )
     match = re.search(pattern, log, re.IGNORECASE)
@@ -264,6 +263,7 @@ def _match_fatal(log: str) -> str | None:
 # Specific GPU test signatures are intentionally before generic fallbacks.
 ERROR_PATTERNS = [
     ("NFD Label Missing", _match_nfd_label),
+    ("GPU Node Discovery Failure", _match_gpu_node_discovery),
     ("GPU Count Missing", _match_gpu_count),
     ("GPU Workload Execution Failure", _match_gpu_workload_execution),
     ("GPU Workload Setup Failure", _match_gpu_workload_setup),
