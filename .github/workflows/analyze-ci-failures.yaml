@@ -65,7 +65,7 @@ jobs:
           PROW_URL=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/statuses" \
             --jq "[.[] | select(.context == \"${JOB_CONTEXT}\")] | first | .target_url")
           if [ -z "$PROW_URL" ] || [ "$PROW_URL" = "null" ]; then
-            echo "::error::No status found for context '${JOB_CONTEXT}' on PR #${PR_NUMBER}"
+            echo "::error::No Prow status found for job '${JOB_NAME}' on PR #${PR_NUMBER}"
             exit 1
           fi
           echo "Resolved Prow URL: ${PROW_URL}"
@@ -170,6 +170,7 @@ jobs:
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
           JOB_NAME: ${{ steps.classify.outputs.job_name }}
           BUILD_ID: ${{ steps.classify.outputs.build_id }}
+          GCS_BUCKET: ${{ steps.classify.outputs.bucket }}
         run: |
           # Start Ollama server (model is already cached)
           echo "Starting Ollama server..."
@@ -202,7 +203,7 @@ jobs:
             const action = process.env.ACTION;
             const failedStep = process.env.FAILED_STEP || 'unknown';
             const prNumber = process.env.PR_NUMBER;
-            const statusContext = process.env.STATUS_CONTEXT || '';
+            const jobName = process.env.JOB_NAME || '';
             const summary = process.env.SUMMARY || '';
 
             if (!prNumber) {
@@ -222,8 +223,8 @@ jobs:
               ].join('\n');
 
             } else if (action === 'retrigger') {
-              const marker = `<!-- ci-retrigger: ${statusContext} -->`;
-              const testAlias = statusContext.replace(/^ci\/prow\//, '');
+              const marker = `<!-- ci-retrigger: ${jobName} -->`;
+              const testAlias = jobName;
 
               const comments = await github.paginate(
                 github.rest.issues.listComments,
@@ -284,7 +285,7 @@ jobs:
           ACTION: ${{ steps.classify.outputs.action }}
           FAILED_STEP: ${{ steps.classify.outputs.failed_step }}
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
-          STATUS_CONTEXT: ${{ inputs.job_name && format('ci/prow/{0}', inputs.job_name) || github.event.context }}
+          JOB_NAME: ${{ steps.classify.outputs.job_name }}
           SUMMARY: ${{ steps.analyze.outputs.summary }}
 
       - name: Report analysis error

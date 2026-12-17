@@ -362,7 +362,7 @@ def main():
         job_name = os.environ.get("JOB_NAME")
         build_id = os.environ.get("BUILD_ID")
         org_repo = os.environ.get("ORG_REPO", DEFAULT_ORG_REPO)
-        bucket = GCS_BUCKET
+        bucket = os.environ.get("GCS_BUCKET", GCS_BUCKET)
 
         if not all([pr_number, job_name, build_id]):
             logger.error("Missing required parameters: PR_NUMBER, JOB_NAME, BUILD_ID")

@@ -3,7 +3,7 @@
 CI Failure Classifier — parse Prow URL, fetch build log, classify failure action.
 
 Outputs GitHub Actions step outputs:
-  pr_number, job_name, build_id, action, failed_step, error_message
+  pr_number, job_name, build_id, bucket, action, failed_step, error_message
 """
 
 import os
@@ -138,6 +138,7 @@ def main():
     set_github_output("pr_number", pr_number)
     set_github_output("job_name", job_name)
     set_github_output("build_id", build_id)
+    set_github_output("bucket", bucket)
 
     log_path = build_log_path(org_repo, pr_number, job_name, build_id)
     try:
