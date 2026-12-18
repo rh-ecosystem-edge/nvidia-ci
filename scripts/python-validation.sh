@@ -79,7 +79,7 @@ run_lint() {
   install_tools
   (
     cd "$ROOT"
-    "$VENV_DIR/bin/python" -m ruff check .github/scripts mcp/prow-analyzer scripts/nno
+    "$VENV_DIR/bin/python" -m ruff check .github/scripts mcp/prow-analyzer scripts/nno scripts/ci
   )
 }
 

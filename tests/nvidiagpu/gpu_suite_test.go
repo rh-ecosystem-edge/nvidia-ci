@@ -8,8 +8,11 @@ import (
 
 	"github.com/golang/glog"
 
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/reporter"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
@@ -33,6 +36,27 @@ var _ = JustAfterEach(func() {
 	reporter.ReportIfFailed(
 		specReport, currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump, clients.SetScheme)
 })
+
+var gpuPolicy = operatoryaml.ClusterPolicy(nvidiagpu.ClusterPolicyName)
+
+func captureGPUOperator(spec string) {
+	targets := append(gpuOLMTargets(), operatoryaml.NodeFeatureDiscovery(nfd.OperatorNamespace, nfd.CRName))
+	captureGPU(spec, "operator", targets...)
+}
+
+func gpuOLMTargets() []operatoryaml.Target {
+	return operatoryaml.OLMTargets(nvidiagpu.SubscriptionNamespace, nvidiagpu.SubscriptionName,
+		nvidiagpu.NvidiaGPUNamespace, nvidiagpu.Package)
+}
+
+func captureGPUState(spec, phase string, extra ...operatoryaml.Target) {
+	targets := append([]operatoryaml.Target{gpuPolicy}, operatoryaml.DriverTargets(nvidiagpu.NvidiaGPUNamespace, nvidiagpu.DriverComponentLabelSelector)...)
+	captureGPU(spec, phase, append(targets, extra...)...)
+}
+
+func captureGPU(spec, phase string, targets ...operatoryaml.Target) {
+	operatoryaml.Capture(inittools.APIClient.Interface, "gpu", spec, phase, targets...)
+}
 
 var _ = AfterSuite(func() {
 	scriptPath := os.Getenv("PATH_TO_MUST_GATHER_SCRIPT")

@@ -13,6 +13,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/helm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
@@ -160,6 +161,11 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-imex"), f
 				By("Cleaning up test namespace")
 				return testNamespace.DeleteAndWait(2 * time.Minute)
 			})
+
+			targets := append([]operatoryaml.Target{
+				operatoryaml.Object(nvidiadrav1beta1.GroupName, nvidiadrav1beta1.Version, "computedomains", names.Namespace(), names.ComputeDomain()),
+			}, operatoryaml.DRAWorkloadTargets(names.Namespace(), names.Pod(), names.ClaimTemplate())...)
+			defer operatoryaml.Capture(inittools.APIClient.Interface, "gpu", "dra-compute-domain", "workload", targets...)
 
 			By("Creating ComputeDomain resource")
 			computeDomain, err := createComputeDomain(inittools.APIClient, names.ComputeDomain(), names.Namespace(), names.ClaimTemplate())

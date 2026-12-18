@@ -16,11 +16,13 @@ pythonpath = [
   ".github/scripts",
   "mcp/prow-analyzer",
   "scripts/nno",
+  "scripts/ci",
 ]
 testpaths = [
   ".github/scripts",
   "mcp/prow-analyzer",
   "scripts/nno",
+  "scripts/ci",
 ]
 norecursedirs = [
   ".git",
