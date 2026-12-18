@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/dra"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/helm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
@@ -19,7 +18,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 	"github.com/rh-ecosystem-edge/nvidia-ci/tests/dra/shared"
-	"helm.sh/helm/v3/pkg/action"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,8 +73,7 @@ func hasMultiNodeClique(apiClient *clients.Settings) (bool, error) {
 }
 
 var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-imex"), func() {
-	var actionConfig *action.Configuration
-	var driver *dra.Driver
+	var nativeResult *dra.NativeDRAResult
 	var hasClique bool
 
 	BeforeAll(func() {
@@ -84,22 +81,14 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-imex"), f
 		err := shared.VerifyDRAPrerequisites(inittools.APIClient)
 		Expect(err).ToNot(HaveOccurred(), "Failed to verify DRA prerequisites")
 
-		By("Installing DRA Driver's Helm chart")
-		actionConfig, err = helm.NewActionConfig(inittools.APIClient, dra.DriverNamespace, gpuparams.GpuLogLevel)
-		Expect(err).ToNot(HaveOccurred(), "Failed to create Helm action configuration")
-
-		// For compute domain tests, disable GPU resources
-		driver, err = dra.NewDriver()
-		Expect(err).ToNot(HaveOccurred(), "Failed to create DRA driver")
-		driver.WithGPUResources(false)
+		By("Deploying native DRA driver (NVIDIADriver/GPUCluster)")
+		nativeResult, err = dra.DeployNativeDRADriver(inittools.APIClient, glog.Level(gpuparams.GpuLogLevel))
+		Expect(err).ToNot(HaveOccurred(), "Failed to deploy native DRA driver: %v", err)
 
 		DeferCleanup(func() error {
-			By("Uninstalling DRA driver")
-			return driver.Uninstall(actionConfig, shared.DriverInstallationTimeout)
+			By("Cleaning up native DRA driver")
+			return dra.CleanupNativeDRADriver(inittools.APIClient, nativeResult, dra.NativeDRAReadinessTimeout)
 		})
-
-		err = driver.Install(actionConfig, shared.DriverInstallationTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Failed to install DRA driver")
 
 		By("Verifying device plugin is enabled in ClusterPolicy")
 		isEnabled, err := shared.IsDevicePluginEnabled(inittools.APIClient)
