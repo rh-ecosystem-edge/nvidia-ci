@@ -3,19 +3,13 @@ package nvidiagpu
 import "time"
 
 const (
-	NvidiaGPUNamespace = "nvidia-gpu-operator"
-
 	NvidiaGPULabel                   = "feature.node.kubernetes.io/pci-10de.present"
-	GPUPresentLabel                  = "nvidia.com/gpu.present"
-	GPUCapacityKey                   = "nvidia.com/gpu"
 	DevicePluginLabel                = "app=nvidia-device-plugin-daemonset"
 	DriverComponentLabelSelector     = "app.kubernetes.io/component=nvidia-driver"
 	OperatorGroupName                = "gpu-og"
 	OperatorDeployment               = "gpu-operator"
 	SubscriptionName                 = "gpu-subscription"
-	SubscriptionNamespace            = "nvidia-gpu-operator"
 	CatalogSourceDefault             = "certified-operators"
-	CatalogSourceNamespace           = "openshift-marketplace"
 	Package                          = "gpu-operator-certified"
 	ClusterPolicyName                = "gpu-cluster-policy"
 	OperatorDefaultMasterBundleImage = "ghcr.io/nvidia/gpu-operator/gpu-operator-bundle:main-latest"
@@ -44,32 +38,10 @@ const (
 	NativeDRAOwnerLabelKey   = "nvidia-ci.rh-ecosystem-edge.io/created-by"
 	NativeDRAOwnerLabelValue = "native-dra-test"
 
-	// MIGDeviceClassName is the DeviceClass (resource.k8s.io) the NVIDIA DRA driver's GPU
-	// kubelet-plugin publishes for MIG-sliced devices, whether the MIG partitions were
-	// created statically (out of band, before the driver starts) or dynamically via the
-	// DynamicMIGFeatureGate.
-	MIGDeviceClassName = "mig.nvidia.com"
-
-	// DynamicMIGFeatureGate is the DRA driver feature gate name (rendered into the
-	// FEATURE_GATES environment variable via GPUCluster.spec.draDriver.featureGates) that
-	// enables on-demand MIG partition creation/teardown per ResourceClaim, using the
-	// Kubernetes Partitionable Devices feature (KEP-4815), instead of requiring MIG
-	// partitions to already exist on the node. Verified Alpha and disabled by default as
-	// of DRA driver v0.5.0 (the version bundled by GPU Operator v26.7.x); mutually
-	// exclusive with the driver's MPSSupport, PassthroughSupport and
-	// NVMLDeviceHealthCheck feature gates.
-	DynamicMIGFeatureGate = "DynamicMIG"
-
-	// MIGCapableLabel marks a node as having at least one MIG-capable GPU; set by NFD/GFD.
-	MIGCapableLabel = "nvidia.com/mig.capable"
-
-	CustomCatalogSourcePublisherName = "Red Hat"
-
-	CustomCatalogSourceDisplayName = "Certified Operators Custom"
-
-	SleepDuration = 30 * time.Second
-
-	WaitDuration = 4 * time.Minute
+	// RegularE2EOwnerLabelKey/RegularE2EOwnerLabelValue mark the regular GPU Operator
+	// e2e NVIDIADriver, keeping its cleanup separate from the native DRA testcase.
+	RegularE2EOwnerLabelKey   = "nvidia-ci.rh-ecosystem-edge.io/created-by"
+	RegularE2EOwnerLabelValue = "gpu-operator-e2e-test"
 
 	DeletionPollInterval     = 30 * time.Second
 	DeletionTimeoutDuration  = 5 * time.Minute

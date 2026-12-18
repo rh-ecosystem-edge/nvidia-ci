@@ -11,13 +11,13 @@ import (
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
 
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
 	_ "github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/machine"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 
 	nfd "github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
@@ -41,7 +41,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
@@ -167,7 +166,7 @@ func createMIGResourceClaimTemplate(namespace, name string) error {
 						{
 							Name: "mig",
 							Exactly: &resourcev1.ExactDeviceRequest{
-								DeviceClassName: nvidiagpu.MIGDeviceClassName,
+								DeviceClassName: mig.MIGDeviceClassName,
 							},
 						},
 					},
@@ -183,7 +182,7 @@ func createMIGResourceClaimTemplate(namespace, name string) error {
 	return err
 }
 
-var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
+var _ = Describe("GPU", Ordered, Label(gpuparams.Label), func() {
 
 	var (
 		deployBundle       deploy.Deploy
@@ -368,7 +367,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		It("Deploy NVIDIA GPU Operator with DTK", Label("nvidia-ci:gpu"), func() {
 
-			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(), inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
+			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(), inittools.GeneralConfig.WorkerLabelMap, nvidianetwork.LogLevel)
 
 			By("Check if at least one worker node is GPU enabled")
 			gpuNodeFound, _ := check.NodeWithLabel(inittools.APIClient, nvidiagpu.NvidiaGPULabel, inittools.GeneralConfig.WorkerLabelMap)
@@ -471,7 +470,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				gpuPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(
 					inittools.APIClient,
 					nvidiagpu.Package,
-					nvidiagpu.CatalogSourceNamespace,
+					CatalogSourceNamespace,
 					CatalogSource,
 				)
 				if err != nil {
@@ -491,8 +490,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 							"index image", CustomCatalogSource, CustomCatalogsourceIndexImage)
 
 						gpuCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
-							CustomCatalogSource, nvidiagpu.CatalogSourceNamespace, CustomCatalogsourceIndexImage,
-							nvidiagpu.CustomCatalogSourceDisplayName, nvidiagpu.CustomCatalogSourcePublisherName)
+							CustomCatalogSource, CatalogSourceNamespace, CustomCatalogsourceIndexImage,
+							CustomCatalogSourceDisplayName, CustomCatalogSourcePublisherName)
 
 						Expect(gpuCustomCatalogSourceBuilder).NotTo(BeNil(), "Failed to Initialize "+
 							"CatalogSourceBuilder for custom GPU catalogsource '%s'", CustomCatalogSource)
@@ -516,7 +515,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 							createdGPUCustomCatalogSourceBuilder.Definition.Name)
 
 						gpuPkgManifestBuilderByCustomCatalog, err := olm.PullPackageManifestByCatalogWithTimeout(inittools.APIClient,
-							nvidiagpu.Package, nvidiagpu.CatalogSourceNamespace, CustomCatalogSource,
+							nvidiagpu.Package, CatalogSourceNamespace, CustomCatalogSource,
 							nvidiagpu.PackageManifestCheckInterval, nvidiagpu.PackageManifestTimeout)
 
 						Expect(err).ToNot(HaveOccurred(), "error getting GPU packagemanifest '%s' "+
@@ -545,12 +544,12 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			By("Check if NVIDIA GPU Operator namespace exists, otherwise created it and label it")
-			nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.NvidiaGPUNamespace)
+			nsBuilder := namespace.NewBuilder(inittools.APIClient, GPUOperatorNamespace)
 			if nsBuilder.Exists() {
 				glog.V(gpuparams.GpuLogLevel).Infof("The namespace '%s' already exists",
 					nsBuilder.Object.Name)
 			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("Creating the namespace:  %v", nvidiagpu.NvidiaGPUNamespace)
+				glog.V(gpuparams.GpuLogLevel).Infof("Creating the namespace:  %v", GPUOperatorNamespace)
 				createdNsBuilder, err := nsBuilder.Create()
 				Expect(err).ToNot(HaveOccurred(), "error creating namespace '%s' :  %v ",
 					nsBuilder.Definition.Name, err)
@@ -586,15 +585,15 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("Deploy the GPU Operator bundle image '%s'",
 					deployBundleConfig.BundleImage)
 
-				err = deployBundle.DeployBundle(gpuparams.GpuLogLevel, &deployBundleConfig, nvidiagpu.NvidiaGPUNamespace,
+				err = deployBundle.DeployBundle(gpuparams.GpuLogLevel, &deployBundleConfig, GPUOperatorNamespace,
 					nvidiagpu.GpuBundleDeploymentTimeout)
 				Expect(err).ToNot(HaveOccurred(), "error from deploy.DeployBundle():  '%v' ", err)
 
 				glog.V(gpuparams.GpuLogLevel).Infof("GPU Operator bundle image '%s' deployed successfully "+
-					"in namespace '%s", deployBundleConfig.BundleImage, nvidiagpu.NvidiaGPUNamespace)
+					"in namespace '%s", deployBundleConfig.BundleImage, GPUOperatorNamespace)
 			} else {
 				By("Create OperatorGroup in NVIDIA GPU Operator Namespace")
-				ogBuilder := olm.NewOperatorGroupBuilder(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.NvidiaGPUNamespace)
+				ogBuilder := olm.NewOperatorGroupBuilder(inittools.APIClient, nvidiagpu.OperatorGroupName, GPUOperatorNamespace)
 				if ogBuilder.Exists() {
 					glog.V(gpuparams.GpuLogLevel).Infof("The ogBuilder that exists has name:  %v",
 						ogBuilder.Object.Name)
@@ -616,8 +615,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				}()
 
 				By("Create Subscription in NVIDIA GPU Operator Namespace")
-				subBuilder := olm.NewSubscriptionBuilder(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace,
-					CatalogSource, nvidiagpu.CatalogSourceNamespace, nvidiagpu.Package)
+				subBuilder := olm.NewSubscriptionBuilder(inittools.APIClient, nvidiagpu.SubscriptionName, GPUOperatorNamespace,
+					CatalogSource, CatalogSourceNamespace, nvidiagpu.Package)
 
 				if SubscriptionChannel != UndefinedValue {
 					glog.V(gpuparams.GpuLogLevel).Infof("Setting the subscription channel to: '%s'",
@@ -664,14 +663,14 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			gpuDeploymentCreated := wait.DeploymentCreated(
 				inittools.APIClient,
 				nvidiagpu.OperatorDeployment,
-				nvidiagpu.NvidiaGPUNamespace,
+				GPUOperatorNamespace,
 				nvidiagpu.DeploymentCreationCheckInterval,
 				nvidiagpu.DeploymentCreationTimeout)
 
 			Expect(gpuDeploymentCreated).ToNot(BeFalse(), "timed out waiting to deploy GPU operator")
 
 			By("Check if the GPU operator deployment is ready")
-			gpuOperatorDeployment, err := deployment.Pull(inittools.APIClient, nvidiagpu.OperatorDeployment, nvidiagpu.NvidiaGPUNamespace)
+			gpuOperatorDeployment, err := deployment.Pull(inittools.APIClient, nvidiagpu.OperatorDeployment, GPUOperatorNamespace)
 
 			Expect(err).ToNot(HaveOccurred(), "Error trying to pull GPU operator "+
 				"deployment is: %v", err)
@@ -685,7 +684,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			By("Get the CSV deployed in NVIDIA GPU Operator namespace")
-			csvBuilderList, err := olm.ListClusterServiceVersionWithNamePattern(inittools.APIClient, nvidiagpu.Package, nvidiagpu.NvidiaGPUNamespace)
+			csvBuilderList, err := olm.ListClusterServiceVersionWithNamePattern(inittools.APIClient, nvidiagpu.Package, GPUOperatorNamespace)
 
 			Expect(err).ToNot(HaveOccurred(), "Error getting list of CSVs in GPU operator "+
 				"namespace: '%v'", err)
@@ -713,7 +712,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			By("Wait for deployed ClusterServiceVersion to be in Succeeded phase")
 			glog.V(gpuparams.GpuLogLevel).Infof("Waiting for ClusterServiceVersion '%s' to be in Succeeded phase",
 				CurrentCSV)
-			err = wait.CSVSucceeded(inittools.APIClient, CurrentCSV, nvidiagpu.NvidiaGPUNamespace,
+			err = wait.CSVSucceeded(inittools.APIClient, CurrentCSV, GPUOperatorNamespace,
 				nvidiagpu.CsvSucceededCheckInterval, nvidiagpu.CsvSucceededTimeout)
 			glog.V(gpuparams.GpuLogLevel).Info("error waiting for ClusterServiceVersion '%s' to be "+
 				"in Succeeded phase:  %v ", CurrentCSV, err)
@@ -721,7 +720,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				"in Succeeded phase: ", err)
 
 			By("Pull existing CSV in NVIDIA GPU Operator Namespace")
-			clusterCSV, err := olm.PullClusterServiceVersion(inittools.APIClient, CurrentCSV, nvidiagpu.NvidiaGPUNamespace)
+			clusterCSV, err := olm.PullClusterServiceVersion(inittools.APIClient, CurrentCSV, GPUOperatorNamespace)
 			Expect(err).ToNot(HaveOccurred(), "error pulling CSV from cluster:  %v", err)
 
 			glog.V(gpuparams.GpuLogLevel).Infof("clusterCSV from cluster lastUpdatedTime is : %v ",
@@ -1108,7 +1107,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			nativeDRAChannel := SubscriptionChannel
 			if nativeDRAChannel == UndefinedValue {
 				pkgManifest, err := olm.PullPackageManifestByCatalog(inittools.APIClient, nvidiagpu.Package,
-					nvidiagpu.CatalogSourceNamespace, CatalogSource)
+					CatalogSourceNamespace, CatalogSource)
 				Expect(err).ToNot(HaveOccurred(), "error pulling GPU packagemanifest '%s' from catalog '%s': %v",
 					nvidiagpu.Package, CatalogSource, err)
 
@@ -1118,13 +1117,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			By("Deploy GPU Operator via OLM")
 
 			result, err := deploy.InstallOperatorFromCatalog(inittools.APIClient, gpuparams.GpuLogLevel, deploy.OLMInstallConfig{
-				Namespace:              nvidiagpu.NvidiaGPUNamespace,
+				Namespace:              GPUOperatorNamespace,
 				NamespaceLabels:        commonNamespaceLabels,
 				OperatorGroupName:      nvidiagpu.OperatorGroupName,
 				SubscriptionName:       nvidiagpu.SubscriptionName,
 				PackageName:            nvidiagpu.Package,
 				CatalogSource:          CatalogSource,
-				CatalogSourceNamespace: nvidiagpu.CatalogSourceNamespace,
+				CatalogSourceNamespace: CatalogSourceNamespace,
 				Channel:                nativeDRAChannel,
 				InstallPlanApproval:    InstallPlanApproval,
 				DeploymentName:         nvidiagpu.OperatorDeployment,
@@ -1215,17 +1214,17 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Verify GPU functionality via nvidia-smi on driver pods")
 
-			driverPods, err := inittools.APIClient.Pods(nvidiagpu.NvidiaGPUNamespace).List(context.TODO(), metav1.ListOptions{
+			driverPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(context.TODO(), metav1.ListOptions{
 				LabelSelector: "app.kubernetes.io/component=nvidia-driver",
 			})
 			Expect(err).ToNot(HaveOccurred(), "error listing NVIDIA driver pods: %v", err)
 			Expect(driverPods.Items).ToNot(BeEmpty(), "No NVIDIA driver pods found in namespace %s",
-				nvidiagpu.NvidiaGPUNamespace)
+				GPUOperatorNamespace)
 
 			for _, driverPod := range driverPods.Items {
 				glog.V(gpuparams.GpuLogLevel).Infof("Executing nvidia-smi on driver pod %s", driverPod.Name)
 
-				output, err := mig.ExecCmdInPod(inittools.APIClient, driverPod.Name, nvidiagpu.NvidiaGPUNamespace,
+				output, err := mig.ExecCmdInPod(inittools.APIClient, driverPod.Name, GPUOperatorNamespace,
 					[]string{"nvidia-smi"}, nativeDRASmiExecTimeout)
 				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi on pod %s: %v", driverPod.Name, err)
 				Expect(output).ToNot(BeEmpty(), "nvidia-smi output is empty from pod %s", driverPod.Name)
@@ -1279,7 +1278,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Verify at least one MIG-capable GPU node is present")
 
-			err = wait.NodeLabelExists(inittools.APIClient, nvidiagpu.MIGCapableLabel, "true",
+			err = wait.NodeLabelExists(inittools.APIClient, mig.MIGCapableLabel, "true",
 				labels.Set(WorkerNodeSelector), nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
 			if err != nil {
 				Skip(fmt.Sprintf("No MIG-capable GPU worker node found: %v", err))
@@ -1287,9 +1286,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Enable the DynamicMIG feature gate on GPUCluster")
 
-			_, err = gpuClusterBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, true).Update()
+			_, err = gpuClusterBuilder.WithFeatureGate(mig.DynamicMIGFeatureGate, true).Update()
 			Expect(err).ToNot(HaveOccurred(), "error enabling '%s' feature gate on GPUCluster: %v",
-				nvidiagpu.DynamicMIGFeatureGate, err)
+				mig.DynamicMIGFeatureGate, err)
 
 			DeferCleanup(func() error {
 				By("Disable the DynamicMIG feature gate on GPUCluster")
@@ -1302,7 +1301,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					return nil
 				}
 
-				_, err = pulledBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, false).Update()
+				_, err = pulledBuilder.WithFeatureGate(mig.DynamicMIGFeatureGate, false).Update()
 
 				return err
 			})
@@ -1316,13 +1315,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Verify the mig.nvidia.com DeviceClass is being served")
 
-			migDeviceClassServed, err := check.DeviceClassServed(inittools.APIClient, nvidiagpu.MIGDeviceClassName)
+			migDeviceClassServed, err := check.DeviceClassServed(inittools.APIClient, mig.MIGDeviceClassName)
 			Expect(err).ToNot(HaveOccurred(), "error checking '%s' DeviceClass availability: %v",
-				nvidiagpu.MIGDeviceClassName, err)
+				mig.MIGDeviceClassName, err)
 
 			if !migDeviceClassServed {
 				Skip(fmt.Sprintf("'%s' DeviceClass is not being served; the DRA driver's GPU capability may "+
-					"not be deployed on this GPU Operator version", nvidiagpu.MIGDeviceClassName))
+					"not be deployed on this GPU Operator version", mig.MIGDeviceClassName))
 			}
 
 			By("Creating test namespace")
@@ -1498,13 +1497,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			glog.V(100).Infof(
 				"Pulling SubscriptionBuilder structure with the following params: %s, %s", nvidiagpu.SubscriptionName,
-				nvidiagpu.SubscriptionNamespace)
+				GPUOperatorNamespace)
 
 			pulledSubBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName,
-				nvidiagpu.SubscriptionNamespace)
+				GPUOperatorNamespace)
 
 			Expect(err).ToNot(HaveOccurred(), "Error pulling subscription '%s' in "+
-				"namespace '%s': %v", nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace, err)
+				"namespace '%s': %v", nvidiagpu.SubscriptionName, GPUOperatorNamespace, err)
 
 			glog.V(100).Infof(
 				"Successfully Initialized pulledNodeBuilder with name: %s", pulledSubBuilder.Definition.Name)
@@ -1523,7 +1522,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			updatedPulledSubBuilder, err := pulledSubBuilder.Update()
 
 			Expect(err).ToNot(HaveOccurred(), "Error updating pulled subscription '%s' in "+
-				"namespace '%s': %v", nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace, err)
+				"namespace '%s': %v", nvidiagpu.SubscriptionName, GPUOperatorNamespace, err)
 
 			glog.V(100).Infof("Successfully updated Subscription Channel to upgrade to '%s'",
 				updatedPulledSubBuilder.Definition.Spec.Channel)
@@ -1828,7 +1827,7 @@ func cleanupClusterPolicy() {
 func cleanupCSV() {
 	By("Deleting CSV")
 	// Since this is out of defer functions, the CSV need to be listed before deleting gpu-operator CSV.
-	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
+	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, GPUOperatorNamespace)
 	Expect(err).ToNot(HaveOccurred(), "Error listing CSV: %v", err)
 	for _, csv := range csvList {
 		if strings.Contains(csv.Definition.Name, "gpu-operator") {
@@ -1842,7 +1841,7 @@ func cleanupCSV() {
 // cleanupSubscription deletes the Subscription resource
 func cleanupSubscription() {
 	By("Deleting Subscription")
-	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace)
+	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, GPUOperatorNamespace)
 	if err == nil && subBuilder.Exists() {
 		err = subBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting Subscription: %v", err)
@@ -1855,7 +1854,7 @@ func cleanupSubscription() {
 // cleanupOperatorGroup deletes the OperatorGroup resource
 func cleanupOperatorGroup() {
 	By("Deleting OperatorGroup")
-	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.SubscriptionNamespace)
+	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, GPUOperatorNamespace)
 	if err == nil && ogBuilder.Exists() {
 		err = ogBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting OperatorGroup: %v", err)
@@ -1868,13 +1867,13 @@ func cleanupOperatorGroup() {
 // cleanupGPUOperatorNamespace deletes the GPU Operator namespace
 func cleanupGPUOperatorNamespace() {
 	By("Deleting GPU Operator Namespace")
-	nsBuilder, err := namespace.Pull(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
+	nsBuilder, err := namespace.Pull(inittools.APIClient, GPUOperatorNamespace)
 	if err == nil && nsBuilder.Exists() {
 		err = nsBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting namespace: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", nvidiagpu.SubscriptionNamespace)
+		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", GPUOperatorNamespace)
 	} else {
-		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s not found or already deleted", nvidiagpu.SubscriptionNamespace)
+		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s not found or already deleted", GPUOperatorNamespace)
 	}
 }
 
@@ -1930,7 +1929,7 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 
 	for elapsed := 0; elapsed < 300; elapsed += 10 {
 		driverPods, listErr := pod.ListByNamePattern(
-			inittools.APIClient, "nvidia-driver-daemonset", nvidiagpu.NvidiaGPUNamespace)
+			inittools.APIClient, "nvidia-driver-daemonset", GPUOperatorNamespace)
 		if listErr == nil && len(driverPods) == 0 {
 			terminated = true
 
@@ -1962,7 +1961,7 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 		cleanupPodSpec := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      cleanupPodName,
-				Namespace: nvidiagpu.NvidiaGPUNamespace,
+				Namespace: GPUOperatorNamespace,
 			},
 			Spec: corev1.PodSpec{
 				HostPID:       true,
@@ -1989,14 +1988,14 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 		glog.V(gpuparams.GpuLogLevel).Infof(
 			"Creating cleanup pod %s on node %s", cleanupPodName, gpuNode.Object.Name)
 
-		_, err = inittools.APIClient.Pods(nvidiagpu.NvidiaGPUNamespace).Create(
+		_, err = inittools.APIClient.Pods(GPUOperatorNamespace).Create(
 			context.TODO(), cleanupPodSpec, metav1.CreateOptions{})
 		if err != nil {
 			return fmt.Errorf("failed to create cleanup pod on node %s: %w", gpuNode.Object.Name, err)
 		}
 
 		cleanupPodPulled, err := pod.Pull(
-			inittools.APIClient, cleanupPodName, nvidiagpu.NvidiaGPUNamespace)
+			inittools.APIClient, cleanupPodName, GPUOperatorNamespace)
 		if err != nil {
 			return fmt.Errorf("failed to pull cleanup pod: %w", err)
 		}

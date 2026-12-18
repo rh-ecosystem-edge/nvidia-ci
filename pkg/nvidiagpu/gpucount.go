@@ -11,18 +11,15 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
 
-// GPUCountLabelKey is the GFD node label that holds the physical GPU count.
-const GPUCountLabelKey = "nvidia.com/gpu.count"
-
-// GPUProductLabelKey is the GFD node label for the GPU product name.
-const GPUProductLabelKey = "nvidia.com/gpu.product"
-
+// global.GPUCountLabelKey is the GFD node label that holds the physical GPU count.
+// global.GPUProductLabelKey is the GFD node label for the GPU product name.
 // MaxGPUParam is the raw --nvidia-ci.max-gpu CLI parameter value, before clamping.
 var MaxGPUParam int
 
@@ -70,7 +67,7 @@ func GPUCountFromNode(apiClient *clients.Settings, nodeSelector map[string]strin
 	}
 
 	return 0, fmt.Errorf("no GPU count found on nodes matching %v (looked at %s and capacity %s)",
-		nodeSelector, GPUCountLabelKey, GPUCapacityKey)
+		nodeSelector, global.GPUCountLabelKey, global.GPUCapacityKey)
 }
 
 // EffectiveGPUCount reads the physical GPU count from a worker node, clamps it
@@ -124,31 +121,31 @@ func gpuCountFromNodeObject(node *corev1.Node) (int, string, error) {
 	}
 
 	if node.Labels != nil {
-		if s := node.Labels[GPUCountLabelKey]; s != "" {
+		if s := node.Labels[global.GPUCountLabelKey]; s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil {
-				return 0, "", fmt.Errorf("label %s=%q is not an integer: %w", GPUCountLabelKey, s, err)
+				return 0, "", fmt.Errorf("label %s=%q is not an integer: %w", global.GPUCountLabelKey, s, err)
 			}
 
 			if n <= 0 {
-				return 0, "", fmt.Errorf("label %s=%d, expected > 0", GPUCountLabelKey, n)
+				return 0, "", fmt.Errorf("label %s=%d, expected > 0", global.GPUCountLabelKey, n)
 			}
 
-			return n, GPUCountLabelKey, nil
+			return n, global.GPUCountLabelKey, nil
 		}
 	}
 
-	qty, ok := node.Status.Capacity[corev1.ResourceName(GPUCapacityKey)]
+	qty, ok := node.Status.Capacity[corev1.ResourceName(global.GPUCapacityKey)]
 	if !ok {
-		return 0, "", fmt.Errorf("missing %s label and %s capacity", GPUCountLabelKey, GPUCapacityKey)
+		return 0, "", fmt.Errorf("missing %s label and %s capacity", global.GPUCountLabelKey, global.GPUCapacityKey)
 	}
 
 	n := int(qty.Value())
 	if n <= 0 {
-		return 0, "", fmt.Errorf("capacity %s=%d, expected > 0", GPUCapacityKey, n)
+		return 0, "", fmt.Errorf("capacity %s=%d, expected > 0", global.GPUCapacityKey, n)
 	}
 
-	return n, "status.capacity " + GPUCapacityKey, nil
+	return n, "status.capacity " + global.GPUCapacityKey, nil
 }
 
 // FirstGPUProductFromNodes returns the GPU product name from the first matching node
@@ -166,7 +163,7 @@ func FirstGPUProductFromNodes(apiClient *clients.Settings, nodeSelector map[stri
 			continue
 		}
 
-		if v := nb.Definition.Labels[GPUProductLabelKey]; v != "" {
+		if v := nb.Definition.Labels[global.GPUProductLabelKey]; v != "" {
 			return v
 		}
 	}
@@ -190,5 +187,5 @@ func WaitForGPUProductLabel(apiClient *clients.Settings, nodeSelector map[string
 	}
 
 	return "", fmt.Errorf("timeout after %v waiting for label %s on nodes matching %v",
-		timeout, GPUProductLabelKey, nodeSelector)
+		timeout, global.GPUProductLabelKey, nodeSelector)
 }

@@ -257,7 +257,7 @@ func observedOFEDDriver() *nnopairreport.StepOFEDDriver {
 	repository := nnoStepOFEDRepo
 	image := nnoStepOFEDImage
 	if version == "" && repository == "" && image == "" {
-		policy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient, nnoNicClusterPolicyName)
+		policy, err := nvidianetwork.PullNicClusterPolicy(inittools.APIClient, nvidianetwork.NicClusterPolicyName)
 		if err == nil && policy != nil && policy.Definition != nil {
 			driver := policy.Definition.Spec.OFEDDriver
 			version = driver.Version
@@ -290,7 +290,7 @@ func observedOFEDImageID(configuredImage, selectedPullSpec string) string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pods, err := inittools.APIClient.Pods(nnoNamespace).List(ctx, metav1.ListOptions{})
+	pods, err := inittools.APIClient.Pods(nvidianetwork.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return ""
 	}

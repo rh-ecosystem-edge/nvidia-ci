@@ -14,7 +14,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 )
 
 var (
@@ -43,7 +42,7 @@ var (
 	cleanupAfterTest = false
 )
 
-var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
+var _ = Describe("MIG", Ordered, Label(gpuparams.Label), func() {
 
 	Context("MIG Test Cases", Label("mig-test-cases"), func() {
 

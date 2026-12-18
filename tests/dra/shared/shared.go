@@ -11,6 +11,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 	corev1 "k8s.io/api/core/v1"
@@ -259,7 +260,7 @@ func gpuGroundTruthUUIDs(apiClient *clients.Settings, nodeName string) (map[stri
 
 	pollErr := k8swait.PollUntilContextTimeout(context.TODO(), 5*time.Second, time.Minute, true,
 		func(ctx context.Context) (bool, error) {
-			driverPod, err := findRunningPodOnNode(apiClient, nvidiagpu.NvidiaGPUNamespace, nvidiagpu.DriverComponentLabelSelector, nodeName)
+			driverPod, err := findRunningPodOnNode(apiClient, global.GPUOperatorNamespace, nvidiagpu.DriverComponentLabelSelector, nodeName)
 			if err != nil {
 				lastErr = err
 

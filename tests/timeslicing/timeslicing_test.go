@@ -12,9 +12,9 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/timeslicing"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
@@ -26,14 +26,13 @@ import (
 const (
 	TestNamespace             = "test-timeslicing"
 	DevicePluginConfigMapName = "plugin-config"
-	GPUOperatorNamespace      = "nvidia-gpu-operator"
 	TimeSlicingReplicas       = 4
 	TimeSlicingImage          = "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0"
 	EnsurePodsReadyTimeout    = "25m"
 	EnsurePodsReadyInterval   = "30s"
 )
 
-var _ = Describe("TimeSlicing", Ordered, Label(tsparams.LabelSuite), func() {
+var _ = Describe("TimeSlicing", Ordered, Label(gpuparams.Label), func() {
 	var (
 		nsBuilder     *namespace.Builder
 		configMap     *configmap.Builder
@@ -100,14 +99,14 @@ var _ = Describe("TimeSlicing", Ordered, Label(tsparams.LabelSuite), func() {
 				inittools.APIClient,
 				TimeSlicingReplicas,
 				DevicePluginConfigMapName,
-				GPUOperatorNamespace,
+				global.GPUOperatorNamespace,
 				false,
 			)
 			Expect(err).ToNot(HaveOccurred(), "error creating device plugin ConfigMap: %v", err)
 
 			By("Creating ClusterPolicy from CSV with time-slicing device plugin config")
 			clusterPolicy, err = timeslicing.CreateClusterPolicyFromCSV(
-				inittools.APIClient, GPUOperatorNamespace, nvidiagpu.ClusterPolicyName,
+				inittools.APIClient, global.GPUOperatorNamespace, nvidiagpu.ClusterPolicyName,
 				DevicePluginConfigMapName)
 			Expect(err).ToNot(HaveOccurred(), "error creating cluster policy: %v", err)
 
@@ -132,7 +131,7 @@ var _ = Describe("TimeSlicing", Ordered, Label(tsparams.LabelSuite), func() {
 						"expected %d replicas on node %s, got %s",
 						TimeSlicingReplicas, clusterNode.Object.Name, replicas)
 
-					allocatable := clusterNode.Object.Status.Allocatable["nvidia.com/gpu"]
+					allocatable := clusterNode.Object.Status.Allocatable[corev1.ResourceName(global.GPUCapacityKey)]
 					allocatableGPUs := allocatable.Value()
 					Expect(allocatableGPUs).To(Equal(int64(TimeSlicingReplicas)),
 						"expected %d allocatable GPUs on node %s, got %d",
@@ -205,7 +204,7 @@ var _ = Describe("TimeSlicing", Ordered, Label(tsparams.LabelSuite), func() {
 
 func EnsureOnlyOperatorIsRunning() {
 	Eventually(func() bool {
-		gpuPods, err := inittools.APIClient.Pods(GPUOperatorNamespace).List(
+		gpuPods, err := inittools.APIClient.Pods(global.GPUOperatorNamespace).List(
 			context.TODO(), metav1.ListOptions{})
 		if err != nil {
 			glog.Errorf("Error listing GPU operator pods: %v", err)

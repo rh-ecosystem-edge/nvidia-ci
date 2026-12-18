@@ -21,8 +21,6 @@ const (
 	ofedVersionLabel   = "ofed_version"
 )
 
-const nnoPackageName = "nvidia-network-operator"
-
 var (
 	elMajorRegexp = regexp.MustCompile(`\.el(\d+)`)
 
@@ -327,7 +325,7 @@ func FindNNOCSV(csvs []v1alpha1.ClusterServiceVersion, ready bool) (*v1alpha1.Cl
 	found := false
 	for i := range csvs {
 		csv := &csvs[i]
-		if !strings.HasPrefix(csv.Name, nnoPackageName+".") {
+		if !strings.HasPrefix(csv.Name, Package+".") {
 			continue
 		}
 		found = true
