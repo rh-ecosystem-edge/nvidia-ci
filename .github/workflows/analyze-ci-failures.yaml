@@ -173,6 +173,7 @@ jobs:
           BUILD_ID: ${{ steps.classify.outputs.build_id }}
           ORG_REPO: ${{ steps.classify.outputs.org_repo }}
           GCS_BUCKET: ${{ steps.classify.outputs.bucket }}
+          FAILED_STEP: ${{ steps.classify.outputs.failed_step }}
         run: |
           # Start Ollama server (model is already cached)
           echo "Starting Ollama server..."

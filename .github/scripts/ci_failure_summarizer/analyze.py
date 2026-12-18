@@ -9,7 +9,7 @@ Only runs for failures classified as 'ai_analysis' by classify.py (GPU test
 failures in the 'test' phase). Pre/post infrastructure failures are handled
 by classify.py directly (retrigger / merge_advice).
 
-Expects PR_NUMBER, JOB_NAME, BUILD_ID env vars (from classify step outputs).
+Expects PR_NUMBER, JOB_NAME, BUILD_ID, and optionally FAILED_STEP env vars.
 Outputs: summary, error_message via GitHub Actions step outputs.
 """
 
@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import urllib.parse
+import xml.etree.ElementTree as ET
 import uuid
 from pathlib import Path
 
@@ -27,26 +28,23 @@ from common.utils import get_logger
 
 logger = get_logger(__name__)
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences before deterministic matching."""
+    return ANSI_RE.sub("", text)
+
 # Configuration
 GCS_BUCKET = "test-platform-results-public"
 DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
+JUNIT_FILENAME = "gpu_suite_test_junit.xml"
 OLLAMA_MODEL = "llama3.2:1b"
 OLLAMA_URL = "http://localhost:11434"
 
-SYSTEM_PROMPT = """You are analyzing a CI failure from NVIDIA GPU Operator end-to-end tests on OpenShift.
+SYSTEM_PROMPT = """Summarize this NVIDIA GPU Operator end-to-end test failure in 1-2 sentences.
 
-Identify:
-1. Which test(s) failed
-2. The GPU component involved (driver/DTK build, ClusterPolicy, GPU device plugin, CUDA validation, NFD labeling, operator deployment)
-3. The key error message
-
-Respond in this format:
-**Failed test:** <test name>
-**Component:** <GPU component>
-**Error:** <key error message or timeout>
-**Summary:** <1-2 sentence description of what went wrong>
-
-Focus only on GPU-related failures. Ignore infrastructure noise (AWS, networking, DNS).
+Mention the failed test and the key error. Focus only on the GPU test failure and ignore infrastructure noise.
 Do NOT suggest fixes or next steps."""
 
 
@@ -84,94 +82,126 @@ def build_prow_url(org_repo: str, pr_number: str, job_name: str, build_id: str,
     )
 
 
-def _match_test_assertion(log: str) -> str | None:
-    """[FAILED] lines with meaningful error messages."""
-    for m in re.finditer(r'\[FAILED\]([^\n]*)', log):
-        msg = re.sub(r'\x1b\[[0-9;]*m', '', m.group(1)).strip()
-        if msg and 'in [It]' not in msg and 'seconds]' not in msg:
-            return f"[FAILED] {msg[:180]}"
+def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str,
+                    failed_step: str) -> str:
+    """Construct the GCS path for the GPU suite JUnit XML artifact."""
+    return (
+        f"pr-logs/pull/{org_repo}/{pr_number}/{job_name}/{build_id}/"
+        f"artifacts/{failed_step}/gpu-operator-e2e/artifacts/{JUNIT_FILENAME}"
+    )
+
+
+def fetch_junit_xml(bucket: str, path: str) -> str | None:
+    """Fetch a JUnit XML artifact, returning None when it is unavailable."""
+    try:
+        return fetch_file_from_gcs(bucket, path)
+    except requests.RequestException:
+        logger.info("JUnit XML artifact not available at %s", path)
+        return None
+
+
+def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
+    """Extract the first failed testcase from a JUnit XML artifact."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        logger.warning("Could not parse JUnit XML artifact")
+        return None
+
+    for testcase in root.iter("testcase"):
+        failure = testcase.find("failure")
+        if failure is None:
+            continue
+
+        test_name = testcase.get("name") or "Unknown GPU test"
+        failure_message = failure.get("message") or (failure.text or "").strip()
+        if not failure_message:
+            continue
+
+        return {
+            "failed_step": failed_step or "unknown",
+            "failed_test": test_name,
+            "root_cause": failure_message,
+            "root_cause_category": "GPU test failure",
+            "context": (
+                f"FAILED STEP: {failed_step or 'unknown'}\n"
+                f"FAILED TEST: {test_name}\nFAILURE: {failure_message}"
+            ),
+        }
+
     return None
 
 
-def _match_image_pull(log: str) -> str | None:
-    """Image pull errors, preferring detailed 'Failed to pull' messages."""
-    if not re.search(r'(ImagePullBackOff|ErrImagePull)', log, re.IGNORECASE):
+def _extract_failed_step(clean_log: str) -> str | None:
+    """Extract the Prow step that failed."""
+    match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
+    if not match:
         return None
-    detailed = re.search(r'Failed to pull image[^\n]+', log, re.IGNORECASE)
-    fallback = re.search(r'(ImagePullBackOff|ErrImagePull)[^\n]*', log, re.IGNORECASE)
-    return (detailed or fallback).group(0)[:200]
+    return re.sub(r"[\s.,]+$", "", match.group(1))
 
 
-def _match_connection_error(log: str) -> str | None:
-    """Cluster became unreachable during test."""
-    m = re.search(r'Unable to connect to the server:[^\n]+', log)
-    return m and m.group(0)[:200]
+def _nearest_failure_anchor(lines: list[str], start_index: int | None) -> int | None:
+    """Find the nearest useful test-failure marker before the failed step."""
+    if not lines:
+        return None
+    if start_index is None:
+        start_index = len(lines) - 1
 
-
-def _match_oom(log: str) -> str | None:
-    """Container OOMKilled."""
-    if re.search(r'OOMKilled', log, re.IGNORECASE):
-        return "Container killed due to Out of Memory (OOMKilled)"
+    for index in range(start_index, -1, -1):
+        if "• [FAILED]" in lines[index]:
+            return index
+    for index in range(start_index, -1, -1):
+        if "[FAILED]" in lines[index]:
+            return index
+    for index in range(start_index, -1, -1):
+        if re.search(r"level=fatal|level=error|panic:", lines[index], re.IGNORECASE):
+            return index
     return None
 
 
-def _match_pod_pending(log: str) -> str | None:
-    """Pod stuck pending, with optional container reason detail."""
-    pending = re.search(r'pod pending for more than[^\n]+', log, re.IGNORECASE)
-    if not pending:
+def _find_failed_step_index(lines: list[str], failed_step: str | None) -> int | None:
+    """Find the actual `Step ... failed` record for the extracted step."""
+    if not failed_step:
         return None
-    reason = re.search(r'Container \w+ is not ready with reason ([\w-]+)', log)
-    return f"Pod stuck pending: {reason.group(1)}" if reason else pending.group(0)[:200]
+    pattern = re.compile(rf"Step\s+{re.escape(failed_step)}\s+failed", re.IGNORECASE)
+    return next((index for index, line in enumerate(lines) if pattern.search(line)), None)
 
 
-def _match_fatal(log: str) -> str | None:
-    """Fatal-level log messages."""
-    m = re.search(r'level=fatal msg=[^\n]+', log)
-    return m and m.group(0)[:200]
+def _extract_root_cause(lines: list[str], anchor_index: int | None) -> str | None:
+    """Extract the first meaningful Ginkgo assertion near the failure anchor."""
+    if anchor_index is None:
+        return None
 
+    for index in range(anchor_index, min(len(lines), anchor_index + 40)):
+        if "[FAILED]" not in lines[index]:
+            continue
+        message = lines[index].split("[FAILED]", 1)[1].strip()
+        if message and "in [It]" not in message and "seconds]" not in message:
+            return message[:200]
 
-# Error patterns checked in priority order. Each matcher takes a log string
-# and returns a root_cause description (str) or None.
-ERROR_PATTERNS = [
-    ("Test Assertion Failed", _match_test_assertion),
-    ("Image Pull Failed",     _match_image_pull),
-    ("Connection Error",      _match_connection_error),
-    ("Out of Memory",         _match_oom),
-    ("Pod Pending Timeout",   _match_pod_pending),
-    ("Fatal Error",           _match_fatal),
-]
+    return lines[anchor_index][:200]
 
 
 def extract_key_errors(log: str) -> dict:
     """
-    Extract GPU test failure information from build log.
+    Extract focused test-failure context for the AI summarizer.
 
-    Focused on errors relevant to GPU Operator e2e test failures — this
-    function only runs for failures already classified as 'ai_analysis'
-    (test phase). Infrastructure patterns (build timeout, bootstrap,
-    cluster provisioning) are handled by classify.py.
+    This deliberately does not classify the failure into a component-specific
+    category. It locates the failed Prow step and the nearest Ginkgo/error
+    marker so the model can summarize the actual log wording.
     """
-    result = {
-        "failed_step": None,
-        "root_cause": None,
-        "root_cause_category": None,
+    clean_log = strip_ansi(log)
+    lines = clean_log.splitlines()
+    failed_step = _extract_failed_step(clean_log)
+
+    step_index = _find_failed_step_index(lines, failed_step)
+    anchor_index = _nearest_failure_anchor(lines, step_index)
+    root_cause = _extract_root_cause(lines, anchor_index)
+    return {
+        "failed_step": failed_step,
+        "root_cause": root_cause,
+        "root_cause_category": "GPU test failure" if root_cause else "Unknown",
     }
-
-    # Find the failed step name
-    step_match = re.search(r'Step\s+(\S+)\s+failed', log, re.IGNORECASE)
-    if step_match:
-        result["failed_step"] = re.sub(r'[\s\.\,]+$', '', step_match.group(1))
-
-    for category, matcher in ERROR_PATTERNS:
-        root_cause = matcher(log)
-        if root_cause:
-            result["root_cause"] = root_cause
-            result["root_cause_category"] = category
-            return result
-
-    result["root_cause"] = "Could not determine specific error"
-    result["root_cause_category"] = "Unknown"
-    return result
 
 
 def ai_fallback_detect_error(log: str) -> dict | None:
@@ -252,46 +282,32 @@ ERROR: <the specific error message from the log, max 150 chars>"""
 
 
 def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> str:
-    """Build a focused summary of the log with extracted errors."""
+    """Build a focused excerpt around the nearest test-failure marker."""
+    if key_errors.get("context"):
+        return key_errors["context"][:max_chars]
+
+    clean_log = strip_ansi(log)
+    lines = clean_log.splitlines()
     sections = []
 
     if key_errors.get("failed_step"):
         sections.append(f"FAILED STEP: {key_errors['failed_step']}")
     if key_errors.get("root_cause"):
-        sections.append(f"ROOT CAUSE: {key_errors['root_cause']}")
-    if key_errors.get("root_cause_category"):
-        sections.append(f"CATEGORY: {key_errors['root_cause_category']}")
+        sections.append(f"KEY ASSERTION: {key_errors['root_cause']}")
 
-    sections.append("\n--- KEY LOG LINES ---\n")
+    failed_step = key_errors.get("failed_step")
+    step_index = _find_failed_step_index(lines, failed_step)
+    anchor_index = _nearest_failure_anchor(lines, step_index)
+    if anchor_index is not None:
+        start = max(0, anchor_index - 3)
+        end = min(len(lines), anchor_index + 40)
+        sections.append("\n--- FAILURE CONTEXT ---\n")
+        sections.extend(line[:200] for line in lines[start:end] if line.strip())
 
-    lines = log.split('\n')
-    error_keywords = ['refused', 'timeout', 'failed to', 'unable to', 'fatal', 'panic', 'oomkilled', '[failed]']
-    important_lines = []
-    seen_ranges = set()
+    sections.append("\n--- FINAL STATUS ---\n")
+    sections.extend(line[:200] for line in lines[-10:] if line.strip())
 
-    for i, line in enumerate(lines):
-        if '->' in line and '/' in line:
-            continue
-        line_lower = line.lower()
-        if any(kw in line_lower for kw in error_keywords):
-            start = max(0, i - 1)
-            end = min(len(lines), i + 2)
-            range_key = (start, end)
-            if range_key not in seen_ranges:
-                seen_ranges.add(range_key)
-                for j in range(start, end):
-                    clean = re.sub(r'\x1b\[[0-9;]*m', '', lines[j])
-                    important_lines.append(clean[:150])
-                important_lines.append("---")
-
-    important_lines.append("\n--- FINAL STATUS ---")
-    for line in lines[-10:]:
-        clean = re.sub(r'\x1b\[[0-9;]*m', '', line)
-        important_lines.append(clean[:150])
-
-    sections.extend(important_lines[:20])
-
-    result = '\n'.join(sections)
+    result = "\n".join(sections)
     if len(result) > max_chars:
         result = result[:max_chars]
     return result
@@ -323,30 +339,20 @@ def summarize_with_ollama(job_name: str, build_log: str, key_errors: dict) -> st
 
 def format_comment(job_name: str, build_id: str, summary: str, prow_url: str,
                    key_errors: dict) -> str:
-    """Format the PR comment with prominent error display."""
+    """Format a concise summary-only PR comment."""
     failed_step = key_errors.get("failed_step")
-    root_cause = key_errors.get("root_cause")
-    root_cause_category = key_errors.get("root_cause_category")
-
     safe_job_name = job_name.replace("`", "'") if job_name else "Unknown"
     safe_failed_step = failed_step.replace("`", "'") if failed_step else None
 
     info_lines = []
     if safe_failed_step:
         info_lines.append(f"**Failed Step:** `{safe_failed_step}`")
-    if root_cause_category:
-        info_lines.append(f"**Failure Type:** {root_cause_category}")
 
     info_section = "\n".join(info_lines)
 
-    root_cause_section = ""
-    if root_cause and root_cause != "Could not determine specific error":
-        safe_root_cause = root_cause.replace("```", "``​`")
-        root_cause_section = f"\n\n**Error:**\n```\n{safe_root_cause}\n```"
-
     return f"""## 🔴 CI Failure: `{safe_job_name}`
 
-{info_section}{root_cause_section}
+{info_section}
 
 **Analysis:** {summary}
 
@@ -368,10 +374,23 @@ def main():
             logger.error("Missing required parameters: PR_NUMBER, JOB_NAME, BUILD_ID")
             sys.exit(1)
 
-        log_path = build_log_path(org_repo, pr_number, job_name, build_id)
-        build_log = fetch_file_from_gcs(bucket, log_path)
+        failed_step = os.environ.get("FAILED_STEP")
+        junit_result = None
+        if failed_step:
+            junit_path = build_junit_path(
+                org_repo, pr_number, job_name, build_id, failed_step
+            )
+            junit_xml = fetch_junit_xml(bucket, junit_path)
+            junit_result = extract_junit_failure(junit_xml, failed_step) if junit_xml else None
 
-        key_errors = extract_key_errors(build_log)
+        if junit_result:
+            logger.info("Using JUnit XML artifact for failure extraction")
+            key_errors = junit_result
+            build_log = ""
+        else:
+            log_path = build_log_path(org_repo, pr_number, job_name, build_id)
+            build_log = fetch_file_from_gcs(bucket, log_path)
+            key_errors = extract_key_errors(build_log)
 
         if key_errors.get("root_cause_category") == "Unknown":
             ai_result = ai_fallback_detect_error(build_log)
