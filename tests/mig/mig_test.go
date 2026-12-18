@@ -72,14 +72,15 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
+			// Register before fallible cleanup so a failed Expect still tears down
+			// GPU Operator resources (and still reports the NFD/pod failure).
+			defer mig.CleanupGPUOperatorResources(cleanupAfterTest, burn.Namespace)
 			err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
 			Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
-			// Cleanup GPU Operator Resources
-			mig.CleanupGPUOperatorResources(cleanupAfterTest, burn.Namespace)
 		})
 
 		It("Test GPU workload with single strategy MIG Configuration", Label("single-mig"), func() {

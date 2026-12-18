@@ -43,6 +43,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/dcgm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -104,10 +105,15 @@ var (
 	CurrentCSVVersion          = ""
 	clusterArchitecture        = UndefinedValue
 	labelsToCheck              = []string{}
+	// scaledGPUMachineSet is set when Deploy creates a GPU MachineSet (ScaleCluster).
+	// Deferred Deploy cleanup may keep it for Ordered siblings; BeforeAll DeferCleanup
+	// (CleanupAfterAll) deletes it for the plain gpu / nvidia-ci:gpu path when
+	// cleanupAfterTest is set.
+	scaledGPUMachineSet *machine.SetBuilder
 
 	// nativeDRAInstallResult and nativeDRANVIDIADriverName are populated by the "native DRA"
-	// It below and consumed by cleanupNativeDRAResources in AfterAll; they stay nil/empty if
-	// that It never runs or is skipped before reaching the corresponding step.
+	// It below and consumed by cleanupNativeDRAResources (BeforeAll DeferCleanup); they
+	// stay nil/empty if that It never runs or is skipped before reaching that step.
 	nativeDRAInstallResult    *deploy.OLMInstallResult
 	nativeDRANVIDIADriverName = ""
 
@@ -240,8 +246,30 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
 
-			// if any of the following labels are present, the operator should be kept
-			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot"}
+			// Register MachineSet + operator/OLM teardown as soon as cleanupAfterTest
+			// is known (CleanupAfterAll), before EnsureNFDIsInstalled or later BeforeAll
+			// steps can fail and skip registration. On Ginkgo v2.32.1, AfterAll runs
+			// before the final It's DeferCleanup (onsi/ginkgo#1284); tearing down
+			// ClusterPolicy or a ScaleCluster MachineSet in AfterAll would race DCGM's
+			// metrics-config restore. CleanupAfterEach (DCGM restore) runs before
+			// CleanupAfterAll; then LIFO: MachineSet, ClusterPolicy, native-DRA+OLM.
+			// Still runs for standalone dcgm-monitoring when cleanupAfterTest is set.
+			if cleanupAfterTest {
+				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
+				DeferCleanup(cleanupClusterPolicy)
+				DeferCleanup(cleanupScaledGPUMachineSet)
+			}
+
+			// Chained follow-on labels: if any appear in the Ginkgo filter, Deploy
+			// deferred cleanup keeps the GPU Operator. DCGM retention is handled in
+			// ShouldKeepOperator via the DCGM monitoring spec's complete inherited
+			// label set (gpu + deploy-gpu-with-dtk + nvidia-ci:gpu + dcgm-monitoring),
+			// so DCGM can be excluded without a false keep from a bare "gpu"
+			// substring, and filters like deploy-gpu-with-dtk still retain the
+			// operator. Empty/unset TEST_LABELS still keeps the operator for the
+			// full Ordered suite.
+			labelsToCheck = []string{"operator-upgrade", "single-mig", "mixed-mig",
+				"time-slicing", "reboot"}
 			glog.V(0).Infof("LabelsToCheck: %v", labelsToCheck)
 
 			if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
@@ -356,13 +384,17 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
+			// Burn + NFD stay here (independent of MachineSet/operator CleanupAfterAll).
+			// MachineSet is BeforeAll DeferCleanup so DCGM restore still has a GPU node
+			// on ScaleCluster; retain labels remain inside cleanupScaledGPUMachineSet.
+			if cleanupAfterTest {
+				defer cleanupGPUBurnNamespace()
+				defer cleanupGPUBurnConfigmap()
+				defer cleanupGPUBurnPod()
+			}
 			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
-			}
-			// Cleanup GPU Operator Resources, if requested
-			if cleanupAfterTest {
-				cleanupGPUOperatorResources()
 			}
 		})
 
@@ -429,13 +461,17 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					" of MachineSet %s in Ready state during 15 min polling interval: %v",
 					pulledMachineSetBuilder.Definition.Name, err)
 
+				scaledGPUMachineSet = pulledMachineSetBuilder
 				defer func() {
 					defer GinkgoRecover()
+					// Keep MachineSet for Ordered siblings (e.g. DCGM under gpu /
+					// nvidia-ci:gpu). CleanupAfterAll deletes it for the plain path;
+					// chained labels such as reboot continue to retain it.
 					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
 						err := pulledMachineSetBuilder.Delete()
 						Expect(err).ToNot(HaveOccurred())
+						scaledGPUMachineSet = nil
 					}
-					// later add wait for machineset to be deleted
 				}()
 			}
 
@@ -1700,30 +1736,223 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			cleanup := cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck)
 			mig.TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig, burn, BurnImageName, WorkerNodeSelector, cleanup)
 		})
+
+		// Shares nvidia-ci:gpu with the Deploy DTK It so both run under the same
+		// label filter; dcgm-monitoring remains available for standalone selection.
+		// Two phases (default collectors, then custom ConfigMap) share this It today
+		// and can be split into separate Its later via the exported helpers.
+		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
+			burnTimeSec := mig.ReadBurnTime()
+			DeferCleanup(stopDCGMGPUBurn)
+			dcgm.RunDefaultThenCustomMetricsPhases(
+				dcgmGPUBurnWorkloadStatus, burnTimeSec, startDCGMGPUBurn, stopDCGMGPUBurn)
+		})
 	})
 })
 
-// cleanupGPUOperatorResources performs cleanup of GPU Operator resources
-// It checks if cleanup should run based on cleanupAfterTest and cleanup label
-func cleanupGPUOperatorResources() {
-	cleanupClusterPolicy()
-	cleanupNativeDRAResources()
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
-	cleanupGPUBurnPod()
-	cleanupGPUBurnConfigmap()
-	cleanupGPUBurnNamespace()
+// ensureDCGMGPUBurnNamespace creates the gpu-burn namespace (with monitoring/PSA
+// labels) and entrypoint ConfigMap if they are not already present.
+func ensureDCGMGPUBurnNamespace() {
+	By("Ensure GPU Burn namespace and ConfigMap exist for DCGM metrics test")
+	gpuBurnNsBuilder := namespace.NewBuilder(inittools.APIClient, burn.Namespace)
+	if !gpuBurnNsBuilder.Exists() {
+		createdNs, err := gpuBurnNsBuilder.Create()
+		Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn namespace %q: %v", burn.Namespace, err)
+		labeledNs := createdNs.WithMultipleLabels(commonNamespaceLabels)
+		_, err = labeledNs.Update()
+		Expect(err).ToNot(HaveOccurred(), "error labeling gpu-burn namespace %q: %v", burn.Namespace, err)
+	}
 
-	glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
+	_, err := gpuburn.CreateGPUBurnConfigMap(inittools.APIClient, burn.ConfigMapName,
+		burn.Namespace, mig.ReadBurnTime())
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn ConfigMap: %v", err)
+}
+
+// startDCGMGPUBurn creates a gpu-burn pod the same way as the nvidia-ci:gpu path
+// and waits until it is Running.
+func startDCGMGPUBurn() {
+	By("Start gpu-burn for DCGM metrics test")
+	ensureDCGMGPUBurnNamespace()
+	stopDCGMGPUBurn()
+
+	if clusterArchitecture == UndefinedValue || clusterArchitecture == "" {
+		clusterArch, err := get.GetClusterArchitecture(inittools.APIClient, WorkerNodeSelector)
+		Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture: %v", err)
+		clusterArchitecture = clusterArch
+	}
+	if gpuCount <= 0 {
+		gpuCount = nvidiagpu.EffectiveGPUCount(WorkerNodeSelector)
+	}
+	Expect(gpuCount).To(BeNumerically(">", 0), "expected at least one GPU for gpu-burn")
+
+	image := BurnImageName[clusterArchitecture]
+	Expect(image).ToNot(BeEmpty(), "no gpu-burn image for architecture %q", clusterArchitecture)
+	glog.V(gpuparams.GpuLogLevel).Infof(
+		"DCGM gpu-burn image=%s namespace=%s gpus=%d duration=%ds",
+		image, burn.Namespace, gpuCount, mig.ReadBurnTime())
+
+	gpuBurnPod, err := gpuburn.CreateGPUBurnPodWithParam(inittools.APIClient, burn.PodName, burn.Namespace,
+		image, "gpu", gpuCount, nvidiagpu.BurnPodCreationTimeout)
+	Expect(err).ToNot(HaveOccurred(), "error building gpu-burn pod: %v", err)
+
+	_, err = inittools.APIClient.Pods(gpuBurnPod.Namespace).Create(context.TODO(), gpuBurnPod, metav1.CreateOptions{})
+	Expect(err).ToNot(HaveOccurred(), "error creating gpu-burn pod: %v", err)
+
+	// Use the created pod name (burn.PodName), not a label listing that can pick up a
+	// leftover sibling. dcgmGPUBurnWorkloadStatus monitors the same burn.PodName.
+	gpuPodName := gpuBurnPod.Name
+	Expect(gpuPodName).To(Equal(burn.PodName),
+		"created gpu-burn pod name %q must match burn.PodName %q used by status callback",
+		gpuPodName, burn.PodName)
+
+	gpuPodPulled, err := pod.Pull(inittools.APIClient, gpuPodName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error pulling gpu-burn pod: %v", err)
+
+	err = gpuPodPulled.WaitUntilScheduled(nvidiagpu.BurnPodScheduledTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod was not scheduled: %v", err)
+
+	err = gpuPodPulled.WaitUntilRunningOrSucceeded(nvidiagpu.BurnPodRunningTimeout)
+	Expect(err).ToNot(HaveOccurred(), "gpu-burn pod did not reach Running/Succeeded: %v", err)
+
+	// DCGM monitoring needs concurrent load; an already-completed pod is not usable.
+	gpuPodPulled, err = pod.Pull(inittools.APIClient, gpuPodName, burn.Namespace)
+	Expect(err).ToNot(HaveOccurred(), "error re-pulling gpu-burn pod after start: %v", err)
+	Expect(gpuPodPulled.Object).ToNot(BeNil(), "gpu-burn pod object is nil after start")
+	Expect(gpuPodPulled.Object.Status.Phase).To(Equal(corev1.PodRunning),
+		"gpu-burn pod %s is %s after start; need Running for concurrent DCGM load (not already completed)",
+		gpuPodName, gpuPodPulled.Object.Status.Phase)
+	glog.V(gpuparams.GpuLogLevel).Infof("gpu-burn pod %s is Running", gpuPodName)
+}
+
+// dcgmGPUBurnWorkloadStatus reports gpu-burn pod state for DCGM metrics polling.
+// Lookup failures and Failed are returned distinctly from normal Succeeded completion.
+func dcgmGPUBurnWorkloadStatus() (dcgm.WorkloadStatus, error) {
+	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
+	if err != nil || existing == nil || existing.Object == nil {
+		if err != nil {
+			return 0, fmt.Errorf("gpu-burn pod lookup failed: %w", err)
+		}
+		return 0, fmt.Errorf("gpu-burn pod %q not found in namespace %q", burn.PodName, burn.Namespace)
+	}
+	phase := existing.Object.Status.Phase
+	glog.V(gpuparams.Gpu100LogLevel).Infof("gpu-burn pod phase=%s", phase)
+	switch phase {
+	case corev1.PodRunning:
+		return dcgm.WorkloadRunning, nil
+	case corev1.PodSucceeded:
+		return dcgm.WorkloadCompleted, nil
+	case corev1.PodFailed:
+		return dcgm.WorkloadFailed, nil
+	case corev1.PodPending, corev1.PodUnknown:
+		return 0, fmt.Errorf("gpu-burn pod %q in unexpected phase %s", existing.Definition.Name, phase)
+	default:
+		return 0, fmt.Errorf("gpu-burn pod %q in unexpected phase %s", existing.Definition.Name, phase)
+	}
+}
+
+// stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.
+// Confirmed absence is a no-op; lookup API failures fail cleanup so a skipped
+// AfterAll (cleanupAfterTest=false) cannot silently leave the workload behind.
+func stopDCGMGPUBurn() {
+	By("Stop/delete gpu-burn pod for DCGM metrics test")
+	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
+	if err != nil && !isGPUBurnPodMissing(err) {
+		Expect(err).ToNot(HaveOccurred(),
+			"error looking up gpu-burn pod %q for cleanup: %v", burn.PodName, err)
+	}
+	if existing == nil {
+		named, nameErr := get.GetFirstPodNameWithLabel(inittools.APIClient, burn.Namespace, burn.PodLabel)
+		if nameErr != nil {
+			if isGPUBurnPodMissing(nameErr) {
+				glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+				return
+			}
+			Expect(nameErr).ToNot(HaveOccurred(),
+				"error listing gpu-burn pods for cleanup: %v", nameErr)
+		}
+		if named == "" {
+			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+			return
+		}
+		existing, err = pod.Pull(inittools.APIClient, named, burn.Namespace)
+		if err != nil && !isGPUBurnPodMissing(err) {
+			Expect(err).ToNot(HaveOccurred(),
+				"error looking up gpu-burn pod %q for cleanup: %v", named, err)
+		}
+		if existing == nil {
+			glog.V(gpuparams.GpuLogLevel).Infof("No gpu-burn pod to delete")
+			return
+		}
+	}
+
+	_, err = existing.DeleteAndWait(2 * time.Minute)
+	Expect(err).ToNot(HaveOccurred(), "error deleting gpu-burn pod: %v", err)
+	glog.V(gpuparams.GpuLogLevel).Infof("Deleted gpu-burn pod %s", existing.Definition.Name)
+}
+
+// isGPUBurnPodMissing reports whether err indicates confirmed absence from
+// pod.Pull ("doesn't exist") or get.GetFirstPodNameWithLabel ("no pods found").
+func isGPUBurnPodMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "no pods found")
+}
+
+// machineSetRetainLabels keep a Deploy-created MachineSet across CleanupAfterAll
+// when present in the Ginkgo filter (chained follow-on cases). Excludes suite
+// label "gpu" / nvidia-ci:gpu so the plain path still deletes the MachineSet
+// once DCGM and other same-suite siblings have finished.
+var machineSetRetainLabels = []string{
+	"operator-upgrade", "single-mig", "mixed-mig", "time-slicing", "reboot",
+}
+
+// cleanupScaledGPUMachineSet deletes the MachineSet created by Deploy when
+// cleanupAfterTest is set and no retain/chain label is in the filter.
+// Uses AnyLabelInFilter (not ShouldKeepOperator) so an empty/unset TEST_LABELS
+// filter still deletes the MachineSet after the suite; only explicit chain
+// labels retain it. Registered from BeforeAll via DeferCleanup (CleanupAfterAll)
+// so it runs after the final It's DCGM restore on Ginkgo v2.32.1.
+func cleanupScaledGPUMachineSet() {
+	if scaledGPUMachineSet == nil {
+		return
+	}
+	if mig.AnyLabelInFilter(machineSetRetainLabels...) {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Retaining GPU MachineSet %s for chained label filter", scaledGPUMachineSet.Definition.Name)
+		return
+	}
+	By(fmt.Sprintf("Deleting GPU MachineSet %s", scaledGPUMachineSet.Definition.Name))
+	err := scaledGPUMachineSet.Delete()
+	Expect(err).ToNot(HaveOccurred(), "error deleting GPU MachineSet %s: %v",
+		scaledGPUMachineSet.Definition.Name, err)
+	scaledGPUMachineSet = nil
+}
+
+// cleanupOLMResourcesAfterNativeDRA deletes owned GPUCluster/NVIDIADriver first
+// (hard prerequisite: on Expect failure the operator must remain to clear
+// finalizers, so OLM teardown is not registered). After that succeeds, CSV,
+// Subscription, OperatorGroup, and namespace cleanup run as independent deferred
+// steps in that order so a failure in one does not skip the later ones.
+// Registered from BeforeAll via DeferCleanup after cleanupClusterPolicy so
+// ClusterPolicy is removed first; burn-resource cleanup stays in AfterAll.
+// MachineSet is a separate BeforeAll DeferCleanup (LIFO: MachineSet, then policy).
+func cleanupOLMResourcesAfterNativeDRA() {
+	cleanupNativeDRAResources()
+	// Reverse defer registration preserves CSV → Subscription → OperatorGroup →
+	// namespace order while still running later steps if an earlier Expect fails.
+	defer cleanupGPUOperatorNamespace()
+	defer cleanupOperatorGroup()
+	defer cleanupSubscription()
+	defer cleanupCSV()
 }
 
 // cleanupNativeDRAResources deletes the GPUCluster/NVIDIADriver created by the "native DRA"
 // It, if present; it is a no-op if that It never ran or never got that far. The CSV,
 // Subscription, OperatorGroup and Namespace created by that It are torn down by
-// cleanupCSV/cleanupSubscription/cleanupOperatorGroup/cleanupGPUOperatorNamespace above,
-// since those operate on the same names regardless of which CR flavor (ClusterPolicy vs
+// cleanupOLMResourcesAfterNativeDRA only after this returns successfully, since those
+// operate on the same names regardless of which CR flavor (ClusterPolicy vs
 // NVIDIADriver+GPUCluster) was deployed into them.
 func cleanupNativeDRAResources() {
 	// GPUCluster and NVIDIADriver both carry finalizers that only the GPU Operator's own
