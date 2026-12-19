@@ -31,15 +31,61 @@ jobs:
         with:
           ref: main
 
-      - name: Fetch DSX AI Factory packages
-        env:
-          GH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+      - name: Fetch DSX AI Factory packages from Quay.io
         shell: bash
         run: |
           mkdir -p "$OUTPUT_DIR"
-          gh api 'orgs/rh-ecosystem-edge/packages?package_type=container' --paginate \
-            --jq '.[] | select(.repository.name == "dsx-ai-factory") | {name, html_url, updated_at, visibility}' \
-            | jq -s '{packages: (sort_by(.name)), updated: (now | todate)}' \
+          QUAY_NS="redhat-user-workloads"
+          QUAY_TENANT="dsx-ai-factory-tenant"
+          QUAY_TAG="main"
+
+          # Discover repos via Quay.io search API (paginate using has_additional)
+          repos=""
+          page=1
+          while true; do
+            response=$(curl -sf "https://quay.io/api/v1/find/repositories?query=${QUAY_TENANT}&page=${page}")
+            batch=$(echo "$response" \
+              | jq -r --arg ns "$QUAY_NS" --arg prefix "${QUAY_TENANT}/" \
+                '[.results[] | select(.namespace.name == $ns and (.name | startswith($prefix))) | .name | ltrimstr($prefix)] | .[]')
+            [ -n "$batch" ] && repos=$(printf '%s\n%s' "$repos" "$batch")
+            has_more=$(echo "$response" | jq -r '.has_additional // false')
+            [ "$has_more" != "true" ] && break
+            page=$((page + 1))
+          done
+          repos=$(echo "$repos" | sort -u | sed '/^$/d')
+
+          # For each repo, get tag date and component-group label
+          > /tmp/packages.jsonl
+          while IFS= read -r repo; do
+            [ -z "$repo" ] && continue
+
+            # Get last_modified from the tag API and convert to ISO 8601
+            raw_date=$(curl -sf "https://quay.io/api/v1/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}/tag/?specificTag=${QUAY_TAG}" \
+              | jq -r '.tags[0].last_modified // ""')
+            updated_at=""
+            [ -n "$raw_date" ] && updated_at=$(date -u -d "$raw_date" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
+
+            # Get component-group label via skopeo
+            group=$(skopeo inspect "docker://quay.io/${QUAY_NS}/${QUAY_TENANT}/${repo}:${QUAY_TAG}" 2>/dev/null \
+              | jq -r '.Labels["com.redhat.component-group"] // ""') || group=""
+
+            # Classify as chart or container image
+            type="container"
+            case "$repo" in *-chart) type="chart" ;; esac
+
+            html_url="https://quay.io/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}"
+
+            jq -cn \
+              --arg name "$repo" \
+              --arg html_url "$html_url" \
+              --arg updated_at "$updated_at" \
+              --arg component_group "$group" \
+              --arg type "$type" \
+              '{name: $name, html_url: $html_url, updated_at: $updated_at, component_group: $component_group, type: $type}' \
+              >> /tmp/packages.jsonl
+          done <<< "$repos"
+
+          jq -s '{packages: (sort_by(.name)), updated: (now | todate)}' /tmp/packages.jsonl \
             > "$OUTPUT_DIR/dsx_packages.json"
 
       - name: Deploy to GitHub Pages
