@@ -31,15 +31,50 @@ jobs:
         with:
           ref: main
 
-      - name: Fetch DSX AI Factory packages
-        env:
-          GH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+      - name: Fetch DSX AI Factory packages from Quay.io
         shell: bash
         run: |
           mkdir -p "$OUTPUT_DIR"
-          gh api 'orgs/rh-ecosystem-edge/packages?package_type=container' --paginate \
-            --jq '.[] | select(.repository.name == "dsx-ai-factory") | {name, html_url, updated_at, visibility}' \
-            | jq -s '{packages: (sort_by(.name)), updated: (now | todate)}' \
+          QUAY_NS="redhat-user-workloads"
+          QUAY_TENANT="dsx-ai-factory-tenant"
+          QUAY_TAG="main"
+
+          # Discover repos via Quay.io search API (paginate)
+          repos=""
+          for page in 1 2 3 4 5; do
+            batch=$(curl -sf "https://quay.io/api/v1/find/repositories?query=${QUAY_TENANT}&page=${page}" \
+              | jq -r --arg ns "$QUAY_NS" --arg prefix "${QUAY_TENANT}/" \
+                '[.results[] | select(.namespace.name == $ns and (.name | startswith($prefix))) | .name | ltrimstr($prefix)] | .[]')
+            if [ -z "$batch" ]; then break; fi
+            repos=$(printf '%s\n%s' "$repos" "$batch")
+          done
+          repos=$(echo "$repos" | sort -u | sed '/^$/d')
+
+          # For each repo, get tag date and component-group label
+          > /tmp/packages.jsonl
+          while IFS= read -r repo; do
+            [ -z "$repo" ] && continue
+
+            # Get last_modified from the tag API
+            updated_at=$(curl -sf "https://quay.io/api/v1/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}/tag/?specificTag=${QUAY_TAG}" \
+              | jq -r '.tags[0].last_modified // ""')
+
+            # Get component-group label via skopeo
+            group=$(skopeo inspect "docker://quay.io/${QUAY_NS}/${QUAY_TENANT}/${repo}:${QUAY_TAG}" 2>/dev/null \
+              | jq -r '.Labels["com.redhat.component-group"] // ""') || group=""
+
+            html_url="https://quay.io/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}"
+
+            jq -cn \
+              --arg name "$repo" \
+              --arg html_url "$html_url" \
+              --arg updated_at "$updated_at" \
+              --arg component_group "$group" \
+              '{name: $name, html_url: $html_url, updated_at: $updated_at, component_group: $component_group}' \
+              >> /tmp/packages.jsonl
+          done <<< "$repos"
+
+          jq -s '{packages: (sort_by(.name)), updated: (now | todate)}' /tmp/packages.jsonl \
             > "$OUTPUT_DIR/dsx_packages.json"
 
       - name: Deploy to GitHub Pages
