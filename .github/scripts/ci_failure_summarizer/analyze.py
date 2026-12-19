@@ -248,7 +248,7 @@ ERROR: <the specific error message from the log, max 150 chars>"""
         )
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"].strip()
-    except (requests.RequestException, KeyError, IndexError):
+    except requests.RequestException:
         logger.warning("llama.cpp fallback unavailable", exc_info=True)
         return None
     category_match = re.search(r"CATEGORY:\s*(.+)", content)
