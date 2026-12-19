@@ -111,6 +111,21 @@ make generate               # runs mockgen + go generate
 make build-container-image  # podman build
 ```
 
+## Error handling
+
+- Treat failure as part of a function or command contract. Before you write a call, decide what failure means to callers.
+- Preserve the true outcome of an operation. Do not replace an error with empty data, fake success, or silent continuation.
+- Give each error one owner. The owner either handles the error or propagates it to a caller that can handle it.
+- Handle an error only at the first boundary where handling can change the outcome. Do not handle the same error again at another layer.
+- Meaningful handling changes the outcome or ends the flow with actionable information. Retry, declared fallback, and terminal user-visible error are examples.
+- Do not treat logging as error handling. Logging may support an error report, but it does not complete handling.
+- Preserve the useful information in the original error. Wrap or translate an error only when the new error adds context.
+- Never include secrets in error text.
+- Distinguish expected operational conditions from bugs and invalid states. Handle expected conditions. Let bugs and invalid states fail.
+- If a design permits partial success, identify that state explicitly. Do not hide a failed subtask inside a successful result.
+- Do not let cleanup mask the primary error. Preserve important cleanup failures separately, for example by joining errors.
+- Never copy a bad pattern because nearby code uses it. When you edit an error flow, fix violations in that flow. Do not make an unrelated refactor.
+
 ## Running tests
 
 Tests are Ginkgo suites under `tests/`. The test-runner script (`scripts/test-runner.sh`) wraps ginkgo with env-var-driven configuration:
