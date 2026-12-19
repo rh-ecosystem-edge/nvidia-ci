@@ -59,13 +59,19 @@ jobs:
           while IFS= read -r repo; do
             [ -z "$repo" ] && continue
 
-            # Get last_modified from the tag API
-            updated_at=$(curl -sf "https://quay.io/api/v1/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}/tag/?specificTag=${QUAY_TAG}" \
+            # Get last_modified from the tag API and convert to ISO 8601
+            raw_date=$(curl -sf "https://quay.io/api/v1/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}/tag/?specificTag=${QUAY_TAG}" \
               | jq -r '.tags[0].last_modified // ""')
+            updated_at=""
+            [ -n "$raw_date" ] && updated_at=$(date -u -d "$raw_date" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
 
             # Get component-group label via skopeo
             group=$(skopeo inspect "docker://quay.io/${QUAY_NS}/${QUAY_TENANT}/${repo}:${QUAY_TAG}" 2>/dev/null \
               | jq -r '.Labels["com.redhat.component-group"] // ""') || group=""
+
+            # Classify as chart or container image
+            type="container"
+            case "$repo" in *-chart) type="chart" ;; esac
 
             html_url="https://quay.io/repository/${QUAY_NS}/${QUAY_TENANT}/${repo}"
 
@@ -74,7 +80,8 @@ jobs:
               --arg html_url "$html_url" \
               --arg updated_at "$updated_at" \
               --arg component_group "$group" \
-              '{name: $name, html_url: $html_url, updated_at: $updated_at, component_group: $component_group}' \
+              --arg type "$type" \
+              '{name: $name, html_url: $html_url, updated_at: $updated_at, component_group: $component_group, type: $type}' \
               >> /tmp/packages.jsonl
           done <<< "$repos"
 
