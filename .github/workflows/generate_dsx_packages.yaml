@@ -39,14 +39,18 @@ jobs:
           QUAY_TENANT="dsx-ai-factory-tenant"
           QUAY_TAG="main"
 
-          # Discover repos via Quay.io search API (paginate)
+          # Discover repos via Quay.io search API (paginate using has_additional)
           repos=""
-          for page in 1 2 3 4 5; do
-            batch=$(curl -sf "https://quay.io/api/v1/find/repositories?query=${QUAY_TENANT}&page=${page}" \
+          page=1
+          while true; do
+            response=$(curl -sf "https://quay.io/api/v1/find/repositories?query=${QUAY_TENANT}&page=${page}")
+            batch=$(echo "$response" \
               | jq -r --arg ns "$QUAY_NS" --arg prefix "${QUAY_TENANT}/" \
                 '[.results[] | select(.namespace.name == $ns and (.name | startswith($prefix))) | .name | ltrimstr($prefix)] | .[]')
-            if [ -z "$batch" ]; then break; fi
-            repos=$(printf '%s\n%s' "$repos" "$batch")
+            [ -n "$batch" ] && repos=$(printf '%s\n%s' "$repos" "$batch")
+            has_more=$(echo "$response" | jq -r '.has_additional // false')
+            [ "$has_more" != "true" ] && break
+            page=$((page + 1))
           done
           repos=$(echo "$repos" | sort -u | sed '/^$/d')
 
