@@ -2,7 +2,7 @@
 """
 CI Failure Analyzer — AI-powered analysis of GPU Operator test failures.
 
-Uses a local Ollama instance with Llama 3.2 1B to generate concise summaries.
+Uses a local llama.cpp server with Qwen3 1.7B Q8_0 to generate concise summaries.
 No external API keys required — model runs locally and is cached between runs.
 
 Only runs for failures classified as 'ai_analysis' by classify.py (GPU test
@@ -38,10 +38,9 @@ def strip_ansi(text: str) -> str:
 # Configuration
 GCS_BUCKET = "test-platform-results-public"
 DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
+LLAMA_CPP_MODEL = os.environ.get("LLAMA_CPP_MODEL", "Qwen3-1.7B-Q8_0")
+LLAMA_CPP_URL = os.environ.get("LLAMA_CPP_URL", "http://localhost:8080/v1")
 JUNIT_FILENAME = "gpu_suite_test_junit.xml"
-OLLAMA_MODEL = "llama3.2:1b"
-OLLAMA_URL = "http://localhost:11434"
-
 SYSTEM_PROMPT = """Summarize this NVIDIA GPU Operator end-to-end test failure in 1-2 sentences.
 
 Mention the failed test and the key error. Focus only on the GPU test failure and ignore infrastructure noise.
@@ -205,79 +204,63 @@ def extract_key_errors(log: str) -> dict:
 
 
 def ai_fallback_detect_error(log: str) -> dict | None:
-    """
-    AI fallback for when deterministic patterns fail to detect the error.
-    Returns dict with 'root_cause' and 'root_cause_category' or None if AI unavailable.
-    """
-    VALID_CATEGORIES = {
+    """AI fallback when deterministic patterns miss the root cause."""
+    valid_categories = {
         "Image Pull Failed", "Out of Memory", "Connection Error",
-        "Timeout", "Test Failed", "Unknown"
+        "Timeout", "Test Failed", "Unknown",
     }
-
-    # Check if Ollama is available — return None if not (expected during setup)
-    response = requests.get(f"{OLLAMA_URL}/api/tags", timeout=5)
-    if response.status_code != 200:
-        return None
-
-    lines = log.split('\n')
+    lines = log.split("\n")
     error_lines = []
-    error_keywords = ['error', 'failed', 'fatal', 'unable', 'timeout', 'refused',
-                      'backoff', 'crash', 'panic', 'oom']
-
+    error_keywords = ["error", "failed", "fatal", "unable", "timeout", "refused",
+                      "backoff", "crash", "panic", "oom"]
     for i, line in enumerate(lines):
-        if any(kw in line.lower() for kw in error_keywords):
+        if any(keyword in line.lower() for keyword in error_keywords):
             start = max(0, i - 1)
             end = min(len(lines), i + 2)
             for j in range(start, end):
-                clean = re.sub(r'\x1b\[[0-9;]*m', '', lines[j])[:200]
+                clean = re.sub(r"\x1b\[[0-9;]*m", "", lines[j])[:200]
                 if clean.strip() and clean not in error_lines:
                     error_lines.append(clean)
-
     error_lines.append("\n--- FINAL OUTPUT ---")
     for line in lines[-30:]:
-        clean = re.sub(r'\x1b\[[0-9;]*m', '', line)[:200]
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)[:200]
         if clean.strip():
             error_lines.append(clean)
-
-    log_excerpt = '\n'.join(error_lines[-50:])[:3000]
-
+    log_excerpt = "\n".join(error_lines[-50:])[:3000]
     detect_prompt = """You are analyzing a GPU Operator e2e test failure log.
 Find the MOST SPECIFIC error — not just "failed" but WHY it failed.
 
 Respond with ONLY these 2 lines (no other text):
 CATEGORY: <one of: Image Pull Failed, Out of Memory, Connection Error, Timeout, Test Failed, Unknown>
 ERROR: <the specific error message from the log, max 150 chars>"""
-
     payload = {
-        "model": OLLAMA_MODEL,
+        "model": LLAMA_CPP_MODEL,
         "messages": [
             {"role": "system", "content": detect_prompt},
-            {"role": "user", "content": f"Find the root cause error in this log:\n\n{log_excerpt}"}
+            {"role": "user", "content": f"Find the root cause error in this log:\n\n{log_excerpt}"},
         ],
-        "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 100},
+        "temperature": 0.1,
+        "max_tokens": 128,
     }
-
-    response = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=120)
-    response.raise_for_status()
-    result = response.json()
-
-    if "message" not in result or "content" not in result["message"]:
+    try:
+        response = requests.post(
+            f"{LLAMA_CPP_URL}/chat/completions", json=payload, timeout=120,
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"].strip()
+    except requests.RequestException:
+        logger.warning("llama.cpp fallback unavailable", exc_info=True)
         return None
-
-    content = result["message"]["content"].strip()
-    category_match = re.search(r'CATEGORY:\s*(.+)', content)
-    error_match = re.search(r'ERROR:\s*(.+)', content)
-
+    category_match = re.search(r"CATEGORY:\s*(.+)", content)
+    error_match = re.search(r"ERROR:\s*(.+)", content)
     if category_match and error_match:
         category = category_match.group(1).strip()
-        if category not in VALID_CATEGORIES:
+        if category not in valid_categories:
             category = "Test Failed"
         return {
             "root_cause_category": f"[AI] {category}",
-            "root_cause": error_match.group(1).strip()[:200]
+            "root_cause": error_match.group(1).strip()[:200],
         }
-
     return None
 
 
@@ -313,28 +296,27 @@ def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> s
     return result
 
 
-def summarize_with_ollama(job_name: str, build_log: str, key_errors: dict) -> str:
-    """Generate a TL;DR summary using local Ollama instance. Raises on failure."""
+def summarize_with_llama_cpp(job_name: str, build_log: str, key_errors: dict) -> str:
+    """Generate a concise summary using a local llama.cpp server."""
     relevant_log = extract_relevant_log(build_log, key_errors)
-
     payload = {
-        "model": OLLAMA_MODEL,
+        "model": LLAMA_CPP_MODEL,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Job: {job_name}\n\nLog:\n{relevant_log}\n\nBriefly explain what failed:"}
+            {"role": "user", "content": f"Job: {job_name}\n\nLog:\n{relevant_log}\n\nBriefly explain what failed:"},
         ],
-        "stream": False,
-        "options": {"temperature": 0.3, "num_predict": 100},
+        "temperature": 0.3,
+        "max_tokens": 128,
     }
-
-    response = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=180)
+    response = requests.post(f"{LLAMA_CPP_URL}/chat/completions", json=payload, timeout=180)
     response.raise_for_status()
-
     result = response.json()
-    if "message" not in result or "content" not in result["message"]:
-        raise ValueError("Unexpected Ollama response format: missing 'message.content'")
-
-    return result["message"]["content"].strip()
+    if not result.get("choices"):
+        raise ValueError("Unexpected llama.cpp response format: missing choices")
+    content = result["choices"][0].get("message", {}).get("content")
+    if not content:
+        raise ValueError("Unexpected llama.cpp response format: missing message content")
+    return content.strip()
 
 
 def format_comment(job_name: str, build_id: str, summary: str, prow_url: str,
@@ -398,7 +380,7 @@ def main():
                 key_errors["root_cause"] = ai_result["root_cause"]
                 key_errors["root_cause_category"] = ai_result["root_cause_category"]
 
-        summary = summarize_with_ollama(job_name, build_log, key_errors)
+        summary = summarize_with_llama_cpp(job_name, build_log, key_errors)
 
         prow_url = build_prow_url(org_repo, pr_number, job_name, build_id, bucket)
         comment = format_comment(job_name, build_id, summary, prow_url, key_errors)
