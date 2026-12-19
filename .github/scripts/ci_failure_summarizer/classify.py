@@ -141,6 +141,33 @@ def main():
     set_github_output("org_repo", org_repo)
     set_github_output("bucket", bucket)
 
+    # For automatic status triggers, skip PRs that are not version updates
+    if os.environ.get("GITHUB_EVENT_NAME") == "status":
+        github_repo = os.environ.get("GITHUB_REPOSITORY", "")
+        gh_token = os.environ.get("GH_TOKEN", "")
+        labels_url = f"https://api.github.com/repos/{github_repo}/issues/{pr_number}/labels"
+        headers = {"Authorization": f"Bearer {gh_token}"} if gh_token else {}
+        try:
+            resp = requests.get(labels_url, headers=headers, timeout=10)
+            resp.raise_for_status()
+            labels = [l["name"] for l in resp.json()]
+        except requests.RequestException as e:
+            set_github_output("skip", "true")
+            set_github_output("error_message", f"Failed to check PR #{pr_number} labels: {e}")
+            sys.exit(0)
+
+        is_version_update = any(
+            name.startswith("gpu-operator-verification:") for name in labels
+        )
+        if not is_version_update:
+            logger.info(
+                "PR #%s has no gpu-operator-verification label; skipping analysis",
+                pr_number,
+            )
+            set_github_output("skip", "true")
+            sys.exit(0)
+        logger.info("PR #%s is an automatic version update PR; continuing", pr_number)
+
     log_path = build_log_path(org_repo, pr_number, job_name, build_id)
     try:
         build_log = fetch_file_from_gcs(bucket, log_path)

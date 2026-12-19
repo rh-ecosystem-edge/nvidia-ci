@@ -75,12 +75,13 @@ jobs:
         id: classify
         env:
           PROW_URL: ${{ steps.resolve.outputs.prow_url || github.event.target_url }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python .github/scripts/ci_failure_summarizer/classify.py
 
       # Cache the Qwen3 1.7B Q8_0 GGUF model (~1.8 GB).
       - name: Cache Qwen3 model
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         id: cache-model
         uses: actions/cache@v5
         with:
@@ -88,7 +89,7 @@ jobs:
           key: qwen3-1.7b-q8_0-sha256-061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a
 
       - name: Download Qwen3 model
-        if: steps.classify.outputs.action == 'ai_analysis' && steps.cache-model.outputs.cache-hit != 'true'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis' && steps.cache-model.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/.cache/llama.cpp/models"
           MODEL_FILE="$HOME/.cache/llama.cpp/models/Qwen3-1.7B-Q8_0.gguf"
@@ -96,7 +97,7 @@ jobs:
           echo "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a  $MODEL_FILE" | sha256sum -c -
 
       - name: Start llama.cpp server
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         run: |
           docker pull ghcr.io/ggml-org/llama.cpp:server@sha256:bb30a85b3f1963cb1b731c0dc989a6762a5e9cfbb19005796aa0ee9cd8e01ba1
           docker run -d --name llama-server \
@@ -115,7 +116,7 @@ jobs:
           exit 1
 
       - name: Generate AI summary
-        if: steps.classify.outputs.action == 'ai_analysis'
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action == 'ai_analysis'
         id: analyze
         env:
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
@@ -125,11 +126,12 @@ jobs:
           GCS_BUCKET: ${{ steps.classify.outputs.bucket }}
           LLAMA_CPP_URL: http://localhost:8080/v1
           LLAMA_CPP_MODEL: Qwen3-1.7B-Q8_0
+          FAILED_STEP: ${{ steps.classify.outputs.failed_step }}
         run: |
           python .github/scripts/ci_failure_summarizer/analyze.py
 
       - name: Post PR comment
-        if: steps.classify.outputs.action && !steps.classify.outputs.error_message
+        if: steps.classify.outputs.skip != 'true' && steps.classify.outputs.action && !steps.classify.outputs.error_message
         uses: actions/github-script@v7
         with:
           script: |
