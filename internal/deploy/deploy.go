@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/golang/glog"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
@@ -64,6 +65,7 @@ func (d deploy) DeployBundle(logLevel glog.Level, bundleConfig *BundleConfig, ns
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to wait for operator-sdk to run the bundle: %v", err)
 	}
+	operatoryaml.RecordBundle(bundleConfig.BundleImage, ns)
 
 	return nil
 }

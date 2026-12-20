@@ -270,6 +270,10 @@ __DRIVER_VERSION_HELPERS__
       const source=$("detail-source"); source.replaceChildren();
       addText(source,"span","Result from ");
       addLink(source,`${run.source||run.kind} build ${run.build_id}`,run.prow_url);
+      if(run.operator_yaml_url) {
+        addText(source,"span"," · ");
+        addLink(source,"Download applied YAMLs",run.operator_yaml_url);
+      }
       addText(source,"span",` · ${run.job_name}`);
       addText(source,"span",` · ${resultTime(chosen)} · ${runs.length} execution${runs.length===1?"":"s"}`);
       const recency=$("detail-recency"); recency.replaceChildren();

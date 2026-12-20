@@ -112,7 +112,7 @@ var (
 	}
 
 	subscriptionFields = fields{
-		"spec":   scalars("name", "channel", "source", "sourceNamespace", "installPlanApproval"),
+		"spec":   scalars("name", "channel", "source", "sourceNamespace", "installPlanApproval", "startingCSV"),
 		"status": scalars("installedCSV", "currentCSV", "state"),
 	}
 
@@ -137,7 +137,7 @@ var (
 		"resources":       {"claims": scalars("name", "request")},
 	}
 
-	runtime = scalars("name", "image", "imageID", "ready", "restartCount", "started")
+	containerStatus = scalars("name", "image", "imageID", "ready", "restartCount", "started")
 
 	workload = fields{
 		"runtimeClassName": nil,
@@ -155,8 +155,8 @@ var (
 		"status": {
 			"phase":                 nil,
 			"conditions":            condition,
-			"containerStatuses":     runtime,
-			"initContainerStatuses": runtime,
+			"containerStatuses":     containerStatus,
+			"initContainerStatuses": containerStatus,
 		},
 	}
 
@@ -264,6 +264,12 @@ var (
 		{Group: "operators.coreos.com", Version: "v1alpha1", Resource: "subscriptions"}: {
 			kind: "Subscription", allowed: subscriptionFields,
 		},
+		{Group: "operators.coreos.com", Version: "v1alpha1", Resource: "catalogsources"}: {
+			kind: "CatalogSource", allowed: fields{"spec": scalars("sourceType", "image")},
+		},
+		{Group: "operators.coreos.com", Version: "v1", Resource: "operatorgroups"}: {
+			kind: "OperatorGroup", allowed: fields{"spec": scalars("targetNamespaces", "upgradeStrategy")},
+		},
 		{Group: "operators.coreos.com", Version: "v1alpha1", Resource: "clusterserviceversions"}: {
 			kind: "ClusterServiceVersion", allowed: csvFields,
 		},
@@ -278,6 +284,7 @@ var (
 			kind: "Pod", allowed: podFields,
 			labInputs: []string{"spec.imagePullSecrets"},
 		},
+		{Version: "v1", Resource: "namespaces"}: {kind: "Namespace"},
 		{Group: "mellanox.com", Version: "v1alpha1", Resource: "macvlannetworks"}: {
 			kind: "MacvlanNetwork", allowed: macvlanFields, config: &ipamConfig,
 			labInputs: networkInputs,

@@ -23,6 +23,7 @@ from nno_pair_report import signed
 BUCKET = gcs_utils.GCS_BUCKET
 STEP_RESULT_NAME = "nno-step-result.json"
 STEP_RESULT_PREFIX = "nno-step-result-"
+OPERATOR_YAML_INDEX = "operator-yaml-index.json"
 PR_PATH = re.compile(
     r"^pr-logs/pull/(?P<repo>[^/]+)/(?P<pr>\d+)/(?P<job>[^/]+)/(?P<build>[^/]+)/"
 )
@@ -114,6 +115,9 @@ def normalize_manifest(data: Any, path: str) -> dict[str, Any]:
         prow_url = run.get("prow_url")
     if prow_url and not str(prow_url).startswith("https://"):
         raise ValueError("run.prow_url must be an HTTPS URL")
+    operator_yaml_url = run.get("operator_yaml_url")
+    if operator_yaml_url and not str(operator_yaml_url).startswith("https://"):
+        raise ValueError("run.operator_yaml_url must be an HTTPS URL")
     planned_modes = run.get("planned_modes", [])
     if not isinstance(planned_modes, list) or any(mode not in MODES for mode in planned_modes):
         raise ValueError("run.planned_modes must contain standard and/or signed")
@@ -192,6 +196,7 @@ def normalize_manifest(data: Any, path: str) -> dict[str, Any]:
             "job_name": job_name,
             "build_id": build_id,
             "prow_url": str(prow_url or ""),
+            **({"operator_yaml_url": operator_yaml_url} if operator_yaml_url else {}),
             "started_at": _nonempty(run.get("started_at"), "run.started_at"),
             "ocp_version": str(run.get("ocp_version", "")),
             "gpu_operator_version": str(run.get("gpu_operator_version", "")),
@@ -544,6 +549,8 @@ def normalize_artifacts(records: list[tuple[str, dict[str, Any]]], path: str) ->
 def _is_report_artifact(path: str, include_metadata: bool) -> bool:
     name = path.rsplit("/", 1)[-1]
     identity = source_identity(path)
+    if name == OPERATOR_YAML_INDEX:
+        return identity is not None
     if _is_step_result_name(name):
         return not identity or not signed.is_signed_job(identity["job_name"]) or include_metadata
     return bool(include_metadata and identity and signed.is_signed_job(identity["job_name"]) and name in {
@@ -556,7 +563,8 @@ def load_local(root: Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         raise ValueError(f"input directory does not exist: {root}")
     grouped: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    step_paths = [path for path in root.rglob("*.json") if _is_report_artifact(path.relative_to(root).as_posix(), True)]
+    step_paths = [path for path in root.rglob("*.json") if path.name != OPERATOR_YAML_INDEX
+                  and _is_report_artifact(path.relative_to(root).as_posix(), True)]
     for path in sorted(step_paths):
         relative_path = path.relative_to(root).as_posix()
         result = json.loads(path.read_text())
@@ -591,14 +599,15 @@ def _is_not_found(error: requests.HTTPError) -> bool:
 
 
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
-    """List sidecars and, for signed jobs, requests and Prow outcomes."""
-    names = "{nno-step-result*.json,nno-doca2-signed-request.json,nno-discovery-result.json,nno-signed-driver-images.json,started.json,finished.json}"
-    pattern = f"{prefix}**/" + (names if include_metadata else "nno-step-result*.json")
+    """List report inputs and published operator YAML indexes."""
+    names = ["nno-step-result*.json", OPERATOR_YAML_INDEX]
+    if include_metadata:
+        names.extend((signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json"))
+    pattern = f"{prefix}**/" + "{" + ",".join(names) + "}"
     if gcs_utils.gcsweb_enabled():
         # The curated client implements only *, ** and ?. Apply the name filter
         # locally instead of relying on GCS's brace expansion in that backend.
-        if include_metadata:
-            pattern = f"{prefix}**/*.json"
+        pattern = f"{prefix}**/*.json"
         paths = [item["name"] for item in gcs_utils.list_gcsweb_objects(prefix, pattern)]
     else:
         paths = []
@@ -743,11 +752,18 @@ def load_gcs(
     builds = []
     for build_path, step_paths in sorted(grouped.items()):
         try:
-            step_records = [(path, _fetch_gcs_json(path)) for path in sorted(step_paths)]
+            report_paths = [path for path in step_paths if not path.endswith(f"/{OPERATOR_YAML_INDEX}")]
+            if not report_paths:
+                continue
+            step_records = [(path, _fetch_gcs_json(path)) for path in sorted(report_paths)]
             build = normalize_artifacts(step_records, step_records[0][0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)
             continue
+        indexes = [path for path in step_paths if path.endswith(f"/{OPERATOR_YAML_INDEX}")]
+        if len(indexes) == 1:
+            archive = indexes[0].removesuffix(OPERATOR_YAML_INDEX) + "operator-yaml.tar.gz"
+            build["run"]["operator_yaml_url"] = f"https://gcs.ci.openshift.org/gcs/{BUCKET}/{archive}"
         try:
             started = _fetch_gcs_json(f"{build_path}/started.json")
         except requests.HTTPError as error:

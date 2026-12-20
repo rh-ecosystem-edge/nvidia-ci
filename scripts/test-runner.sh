@@ -17,6 +17,48 @@ if [[ -z "${TEST_FEATURES}" ]]; then
     exit 1
 fi
 
+operator_yaml_invocation() {
+    case "${TEST_FEATURES}:${TEST_LABELS:-}" in
+        nvidiagpu:) echo gpu-operator-deploy ;;
+        dra:dra-imex) echo dra-compute-domain ;;
+        dra:dra-gpu) echo dra-gpu-allocation ;;
+        *)
+            local selection="${TEST_FEATURES}${TEST_LABELS:+-${TEST_LABELS}}"
+            printf '%s\n' "${selection}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | \
+                sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c 1-80
+            ;;
+    esac
+}
+
+start_operator_yaml() {
+    local root="${ARTIFACT_DIR}/operator-yaml"
+    local name path attempt=1
+    mkdir -p "${root}" || return
+    name=$(operator_yaml_invocation)
+    path="${root}/run-${name:-tests}"
+    while ! mkdir "${path}" 2>/dev/null; do
+        [[ -d "${path}" ]] || return 1
+        attempt=$((attempt + 1))
+        path="${root}/run-${name:-tests}-${attempt}"
+    done
+    export OPERATOR_YAML_CAPTURE_DIR="${path}"
+    trap 'finish_operator_yaml "$?"' EXIT
+}
+
+finish_operator_yaml() {
+    local status=$1
+    printf '%s\n' "$status" > "${OPERATOR_YAML_CAPTURE_DIR}/exit-code" || echo "Operator YAML test result could not be recorded" >&2
+    python3 scripts/ci/operator_yaml.py stage || echo "Operator YAML could not be packaged" >&2
+    exit "$status"
+}
+
+if [[ "${OPENSHIFT_CI:-}" == true && -n "${OPERATOR_YAML_STEP:-}" && -n "${ARTIFACT_DIR:-}" &&
+      ( -d "${SHARED_DIR:-}" || "${OPERATOR_YAML_ARCHIVE_IN_STEP:-}" == true ) ]]; then
+    if ! start_operator_yaml; then
+        echo "Operator YAML capture directory could not be created" >&2
+    fi
+fi
+
 # Resolve the daily stream before starting Go, following the signed workflow's explicit-channel pattern.
 if [[ "${NVIDIANETWORK_SUBSCRIPTION_CHANNEL:-}" == "latest-ga" ]]; then
     if ! nno_channel=$(PYTHONPATH=scripts/nno python3 -c 'from signed_images import resolve_nno_channel; print(resolve_nno_channel())'); then
@@ -106,25 +148,6 @@ if [[ ! -z "${TEST_LABELS}" ]]; then
 fi
 cmd+=" "$feature_dirs" $@"   # + user args --xxx=yyy...
 
-
-finish_operator_yaml() {
-    local status=$1
-    printf '%s\n' "$status" > "${OPERATOR_YAML_CAPTURE_DIR}/exit-code" || echo "Operator YAML test result could not be recorded" >&2
-    python3 scripts/ci/operator_yaml.py stage || echo "Operator YAML could not be packaged" >&2
-    exit "$status"
-}
-
-if [[ "${OPENSHIFT_CI:-}" == true && -n "${OPERATOR_YAML_STEP:-}" && -n "${ARTIFACT_DIR:-}" &&
-      ( -d "${SHARED_DIR:-}" || "${OPERATOR_YAML_ARCHIVE_IN_STEP:-}" == true ) ]]; then
-    if mkdir -p "${ARTIFACT_DIR}/operator-yaml" &&
-       OPERATOR_YAML_CAPTURE_DIR=$(mktemp -d "${ARTIFACT_DIR}/operator-yaml/run-XXXXXXXX"); then
-        chmod 755 "${OPERATOR_YAML_CAPTURE_DIR}"
-        export OPERATOR_YAML_CAPTURE_DIR
-        trap 'finish_operator_yaml "$?"' EXIT
-    else
-        echo "Operator YAML capture directory could not be created" >&2
-    fi
-fi
 
 # Execute ginkgo command
 echo $cmd

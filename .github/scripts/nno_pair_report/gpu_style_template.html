@@ -176,6 +176,10 @@ __DRIVER_VERSION_HELPERS__
       if(chosen.note) add(item,"p",chosen.note,"detail-source");
       const source=add(item,"p","Result from ","detail-source");
       link(source,`${run.source||run.kind} build ${run.build_id}`,run.prow_url);
+      if(run.operator_yaml_url) {
+        add(source,"span"," · ");
+        link(source,"Download applied YAMLs",run.operator_yaml_url);
+      }
       add(source,"span",` · ${run.job_name}`);
       add(source,"span",` · ${resultTime(pair.chosen).replace("T"," ").replace("Z"," UTC")} · ${pair.runs.length} execution${pair.runs.length===1?"":"s"}`);
       if(latest!==pair.chosen && latest.pair.status==="failed") {

@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
+
 	"github.com/golang/glog"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -91,6 +93,9 @@ func New(kubeconfig string) *Settings {
 	// socks5h usable by client-go's SPDY pod exec transport.
 	if proxy := proxyForClientGo(config.Proxy, config.Host); proxy != nil {
 		config.Proxy = proxy
+	}
+	if captureDir := os.Getenv("OPERATOR_YAML_CAPTURE_DIR"); captureDir != "" {
+		config.Wrap(operatoryaml.RecordWrites(captureDir))
 	}
 
 	clientSet := &Settings{}

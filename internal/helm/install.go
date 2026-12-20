@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/operatoryaml"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
@@ -80,6 +81,10 @@ func InstallChart(actionConfig *action.Configuration, config InstallConfig) erro
 	if err != nil {
 		return fmt.Errorf("failed to install chart: %w", err)
 	}
+	operatoryaml.RecordHelmChart(operatoryaml.HelmChart{
+		Name: chart.Metadata.Name, Version: chart.Metadata.Version, Source: config.Chart.Source,
+		Release: config.ReleaseName, Namespace: config.Namespace,
+	}, config.Chart.Values)
 
 	return nil
 }

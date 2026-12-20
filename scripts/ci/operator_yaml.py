@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hand off operator YAML snapshots between Prow steps and package them per run."""
+"""Package apply requests and operator evidence across Prow steps."""
 
 import argparse
 import io
@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 
 STEP_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+MANIFEST_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 SHARED_BUDGET = 768 * 1024  # Leave room under the Secret's 1 MiB limit for subsequent handoffs.
 MAX_EXPANDED_BYTES = 32 * 1024 * 1024
 
@@ -58,18 +59,62 @@ def indexed_members(snapshots):
 def step_inventory(artifacts, step):
     root = artifacts / "operator-yaml"
     snapshots = []
-    for manifest in sorted(root.glob("run-*/**/snapshot.json")):
-        report = json.loads(manifest.read_text(encoding="utf-8"))
-        relative = manifest.parent.relative_to(root)
-        report["path"] = relative.as_posix()
-        snapshots.append(report)
-
-    invocations = [{"path": result.parent.name, "exitCode": int(result.read_text(encoding="utf-8"))}
-                   for result in sorted(root.glob("run-*/exit-code"))]
+    invocations = []
+    runs = sorted(root.glob("run-*"), key=lambda path: (path.stat().st_mtime_ns, path.name))
+    for run in runs:
+        apply_order = []
+        installations = []
+        for manifest in sorted(run.rglob("snapshot.json")):
+            report = json.loads(manifest.read_text(encoding="utf-8"))
+            relative = manifest.parent.relative_to(root)
+            report["path"] = relative.as_posix()
+            snapshots.append(report)
+            if report.get("source") == "apply-request":
+                apply_order.extend({**indexed_entry(entry, relative), "operation": report["operation"]}
+                                   for entry in report["entries"])
+            if report.get("chart"):
+                installations.append({"chart": report["chart"],
+                                      **indexed_entry(report["entries"][0], relative)})
+            elif report.get("bundle"):
+                installations.append({"bundle": report["bundle"]})
+        result = run / "exit-code"
+        invocation = {"path": run.name, "name": run.name.removeprefix("run-"), "applyOrder": apply_order}
+        if installations:
+            invocation["installations"] = installations
+        if result.is_file():
+            code = int(result.read_text(encoding="utf-8"))
+            invocation.update(exitCode=code, status="failed" if code else "passed")
+        else:
+            invocation["status"] = "incomplete"
+        invocations.append(invocation)
     related = [path.name for name in ("nno-resolved-driver.json", "nno-signed-driver-images.json", "nno-step-result-*.json")
                for path in sorted(artifacts.glob(name)) if path.is_file()]
-    return {"schemaVersion": 1, "step": step, "snapshots": snapshots,
-            "invocations": invocations, "relatedArtifacts": related}
+    index = {"schemaVersion": 2, "step": step, "snapshots": snapshots,
+             "invocations": invocations, "relatedArtifacts": related}
+    if evidence := signed_driver_evidence(artifacts):
+        index["driverEvidence"] = evidence
+    return index
+
+
+def indexed_entry(entry, directory):
+    if "file" not in entry:
+        return entry
+    return {**entry, "file": (directory / entry["file"]).as_posix()}
+
+
+def signed_driver_evidence(artifacts):
+    name = "nno-signed-driver-images.json"
+    try:
+        report = json.loads((artifacts / name).read_text(encoding="utf-8"))
+        policy = report["policy_version"]
+        workers = report["workers"]
+        digests = {value.rsplit("@", 1)[-1] for value in workers.values()}
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if not isinstance(policy, str) or not MANIFEST_DIGEST.fullmatch(policy):
+        return None
+    return {"artifact": name, "policyDigest": policy, "workerCount": len(workers),
+            "observedDigests": sorted(digest for digest in digests if MANIFEST_DIGEST.fullmatch(digest))}
 
 
 def pack_handoff(candidate, root, members):
@@ -187,7 +232,7 @@ def signed_request_artifacts(shared):
 
 
 def gather(artifacts, shared, steps):
-    summary = {"schemaVersion": 1, "steps": []}
+    summary = {"schemaVersion": 2, "steps": []}
     skipped = skipped_steps(shared, steps)
     if related := signed_request_artifacts(shared):
         summary["relatedArtifacts"] = related

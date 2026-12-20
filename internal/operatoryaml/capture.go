@@ -1,4 +1,4 @@
-// Package operatoryaml collects selected live operator resources for public CI artifacts.
+// Package operatoryaml collects selected operator configuration for public CI artifacts.
 package operatoryaml
 
 import (
@@ -91,13 +91,17 @@ type entry struct {
 	File      string   `json:"file,omitempty"`
 	Status    string   `json:"status"`
 	LabInputs []string `json:"labInputs,omitempty"`
+	Omitted   []string `json:"omittedSections,omitempty"`
 }
 
 type snapshot struct {
-	Source     string  `json:"source"`
-	Sanitized  bool    `json:"sanitized"`
-	CapturedAt string  `json:"capturedAt"`
-	Entries    []entry `json:"entries"`
+	Source     string     `json:"source"`
+	Sanitized  bool       `json:"sanitized"`
+	CapturedAt string     `json:"capturedAt"`
+	Operation  string     `json:"operation,omitempty"`
+	Chart      *HelmChart `json:"chart,omitempty"`
+	Bundle     *Bundle    `json:"bundle,omitempty"`
+	Entries    []entry    `json:"entries"`
 }
 
 // Capture writes a bounded snapshot. CI enables it with a directory unique to the runner invocation.
@@ -213,16 +217,21 @@ func (target Target) read(ctx context.Context, client dynamic.Interface) ([]unst
 
 func writeObject(stage string, object unstructured.Unstructured, item entry, projection resourceProjection, configKey string) entry {
 	item.Name = object.GetName()
+	public, inputs := projection.publicObject(object, configKey)
+	item.LabInputs = inputs
+	return writePublicObject(stage, public, item, projection.kind)
+}
+
+func writePublicObject(stage string, public map[string]any, item entry, kind string) entry {
 	if len(validation.IsDNS1123Subdomain(item.Name)) != 0 {
 		item.Status = "InvalidName"
 		return item
 	}
-	file := strings.ToLower(projection.kind) + "."
+	file := strings.ToLower(kind) + "."
 	if item.Namespace != "" {
 		file += item.Namespace + "."
 	}
 	file += item.Name + ".yaml"
-	public, labInputs := projection.publicObject(object, configKey)
 	data, err := yaml.Marshal(public)
 	path := filepath.Join(stage, file)
 	if err != nil || os.WriteFile(path, data, 0644) != nil {
@@ -232,6 +241,5 @@ func writeObject(stage string, object unstructured.Unstructured, item entry, pro
 	}
 	item.File = file
 	item.Status = "Captured"
-	item.LabInputs = labInputs
 	return item
 }

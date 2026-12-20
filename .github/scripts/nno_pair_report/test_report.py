@@ -305,16 +305,23 @@ class CollectTests(unittest.TestCase):
     def test_gcs_lists_pr_and_periodic_prefixes(self):
         pr_path = "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/700/pull-ci-example/10001/artifacts/nno-step-result.json"
         periodic_path = "logs/periodic-ci-example/10002/artifacts/nno-step-result.json"
+        archive_dir = "logs/periodic-ci-example/10002/artifacts/nno/gather-operator-yaml/artifacts/"
 
         def page(params):
             prefix = params["prefix"]
-            paths = [path for path in (pr_path, periodic_path) if path.startswith(prefix)]
+            paths = [path for path in (pr_path, periodic_path, archive_dir + collect.OPERATOR_YAML_INDEX)
+                     if path.startswith(prefix)]
             return {"items": [{"name": path} for path in paths]}
 
         with patch.object(collect, "_gcs_json", side_effect=page):
             with patch.object(collect, "_fetch_gcs_json", side_effect=gcs_step_result):
                 builds = collect.load_gcs(["700"], ["periodic-ci-example"])
         self.assertEqual({build["run"]["kind"] for build in builds}, {"presubmit", "periodic"})
+        runs = {build["run"]["kind"]: build["run"] for build in builds}
+        self.assertNotIn("operator_yaml_url", runs["presubmit"])
+        self.assertEqual(
+            runs["periodic"]["operator_yaml_url"],
+            f"https://gcs.ci.openshift.org/gcs/{collect.BUCKET}/{archive_dir}operator-yaml.tar.gz")
 
     def test_gcs_filters_other_pr_jobs_but_keeps_rehearsals(self):
         job = "pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-deploy-cluster"

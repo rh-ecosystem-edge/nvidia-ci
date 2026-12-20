@@ -174,4 +174,50 @@ def test_runner_preserves_failed_invocation_without_yaml(tmp_path, archive_in_pr
         step_index = json.load(archive.extractfile("nno-install/index.json"))
     assert [step["status"] for step in run_index["steps"]] == ["empty"]
     assert step_index["snapshots"] == []
-    assert [run["exitCode"] for run in step_index["invocations"]] == [37]
+    assert step_index["invocations"] == [{
+        "path": "run-nvidianetwork", "name": "nvidianetwork", "applyOrder": [],
+        "exitCode": 37, "status": "failed",
+    }]
+
+
+def test_archive_orders_accepted_requests_and_keeps_observations_separate(tmp_path):
+    root = tmp_path / "operator-yaml" / "run-dra-gpu-allocation"
+    for sequence in (2, 1):
+        directory = root / "applied" / f"{sequence:06d}"
+        directory.mkdir(parents=True)
+        name = f"policy-{sequence}.yaml"
+        (directory / name).write_text("kind: ClusterPolicy\n")
+        (directory / "snapshot.json").write_text(json.dumps({
+            "source": "apply-request", "operation": "create",
+            "entries": [{"file": name, "status": "Captured"}],
+        }))
+    snapshot(tmp_path, root.name)
+    (root / "exit-code").write_text("0\n")
+    archive_in_step(tmp_path, "dra")
+    with tarfile.open(tmp_path / "operator-yaml.tar.gz") as archive:
+        index = json.load(archive.extractfile("dra/index.json"))
+        invocation = index["invocations"][0]
+        assert invocation["status"] == "passed"
+        assert invocation["name"] == "dra-gpu-allocation"
+        assert [item["file"] for item in invocation["applyOrder"]] == [
+            f"{root.name}/applied/000001/policy-1.yaml",
+            f"{root.name}/applied/000002/policy-2.yaml",
+        ]
+        assert all(f"dra/{item['file']}" in archive.getnames() for item in invocation["applyOrder"])
+
+
+def test_signed_driver_index_keeps_digests_without_worker_names(tmp_path):
+    digest = "sha256:" + "a" * 64
+    snapshot(tmp_path)
+    (tmp_path / "nno-signed-driver-images.json").write_text(json.dumps({
+        "policy_version": digest,
+        "workers": {"private-worker.example": f"registry.stage.redhat.io/nvidia/driver@{digest}"},
+    }))
+    archive_in_step(tmp_path, "nno-install-signed-driver")
+    with tarfile.open(tmp_path / "operator-yaml.tar.gz") as archive:
+        raw = archive.extractfile("nno-install-signed-driver/index.json").read()
+        assert b"private-worker.example" not in raw
+        assert json.loads(raw)["driverEvidence"] == {
+            "artifact": "nno-signed-driver-images.json", "policyDigest": digest,
+            "workerCount": 1, "observedDigests": [digest],
+        }

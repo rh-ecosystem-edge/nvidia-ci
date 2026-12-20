@@ -40,7 +40,7 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 	if err != nil {
 		return err
 	}
-	if err := writeOFEDDriverEvidence(expectedPullSpec, imageIDs); err != nil {
+	if err := writeOFEDDriverEvidence(expectedPullSpec, expectedVersion, imageIDs); err != nil {
 		return err
 	}
 
@@ -113,14 +113,14 @@ func waitForOFEDDriverPods(expectedImage string) (map[string]string, error) {
 	return imageIDs, nil
 }
 
-func writeOFEDDriverEvidence(pullSpec string, imageIDs map[string]string) error {
+func writeOFEDDriverEvidence(pullSpec, policyVersion string, imageIDs map[string]string) error {
 	artifactDir := os.Getenv("ARTIFACT_DIR")
 	if artifactDir == "" {
 		return nil
 	}
 	evidence, err := json.MarshalIndent(map[string]interface{}{
 		"step": os.Getenv("NNO_STEP_NAME"), "attempt": os.Getenv("NNO_STEP_ATTEMPT"),
-		"pull_spec": pullSpec, "workers": imageIDs,
+		"pull_spec": pullSpec, "policy_version": policyVersion, "workers": imageIDs,
 	}, "", "  ")
 	if err != nil {
 		return err
