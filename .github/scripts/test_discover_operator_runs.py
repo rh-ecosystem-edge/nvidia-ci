@@ -7,6 +7,7 @@ import yaml
 import archive_must_gather
 import discover_operator_runs as discovery
 from common import must_gather, prow_index
+from nno_pair_report import collect
 from publish_operator_run import stage_batch
 
 
@@ -57,7 +58,9 @@ def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, cap
     monkeypatch.setattr(discovery, "job_indexes", job_indexes)
     monkeypatch.setattr(prow_index, "list_presubmit_builds", presubmits)
     monkeypatch.setattr(discovery, "periodic_builds", lambda *_: [NNO])
-    monkeypatch.setattr(discovery, "completed_files", lambda *_: ("SUCCESS", []))
+    monkeypatch.setattr(discovery, "list_build_artifacts",
+                        lambda operator, _, **kwargs: {"operator": operator, "files": [],
+                                                       "finished": {"result": "SUCCESS"}})
     monkeypatch.setattr(discovery, "assemble", assemble)
 
     assert discovery.prepare({}, tmp_path, 40)
@@ -121,3 +124,32 @@ def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypa
     assert index["43"]["has_yaml"] is True and index["42"]["has_yaml"] is False
     assert "No configuration captured" in (deploy / "runs/nno/42/index.html").read_text()
     assert "Node Feature Discovery" in (deploy / "runs/gpu/43/index.html").read_text()
+
+
+def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, monkeypatch):
+    step_path = f"{NNO}/artifacts/nno-step-result.json"
+    listed = []
+    downloads = []
+
+    def listing(params):
+        listed.append(params["prefix"])
+        assert "nno-step-result*.json" in params["matchGlob"]
+        return [{"items": [{"name": f"{NNO}/finished.json"}, {"name": step_path}]}]
+
+    def fetch(path):
+        downloads.append(path)
+        return '{"result":"FAILURE"}' if path.endswith("finished.json") else '{}'
+
+    monkeypatch.setattr(discovery, "discover", lambda _: ([("nno", NNO)], False))
+    monkeypatch.setattr(prow_index, "pages", listing)
+    monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(collect, "normalize_artifacts", lambda *_: {"run": {}, "pairs": []})
+
+    # A published run still feeds the report and is skipped by the archive stage.
+    inventory = {}
+    archives = tmp_path / "archives"
+    assert not discovery.prepare({"42": {}}, archives, 40, nno_inventory=inventory)
+    assert collect.load_inventory(inventory) == [{"run": {"status": "failure"}, "pairs": []}]
+    assert listed == [f"{NNO}/"]
+    assert downloads == [f"{NNO}/finished.json", step_path, f"{NNO}/started.json"]
+    assert not archives.exists()

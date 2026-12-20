@@ -1,8 +1,16 @@
 name: Generate NNO and DOCA2 pair matrices
 
 on:
-  schedule:
-    - cron: '17 6,18 * * *' # 06:17 and 18:17 UTC
+  workflow_call:
+    inputs:
+      use_inventory:
+        description: Use the Prow inventory from the archive workflow
+        type: boolean
+        required: true
+      publish:
+        description: Publish changed reports to GitHub Pages
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       periodic_job:
@@ -27,10 +35,8 @@ jobs:
       has_data: ${{ steps.report_data.outputs.has_data }}
       changed: ${{ steps.publish_diff.outputs.changed }}
     env:
-      PERIODIC_JOB: ${{ inputs.periodic_job || 'periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e' }}
-      PERIODIC_JOB_OVERRIDE: ${{ inputs.periodic_job }}
-      SIGNED_PERIODIC_JOB: periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto
-      SIGNED_PR_JOB: pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed
+      PERIODIC_JOB: ${{ inputs.periodic_job }}
+      USE_INVENTORY: ${{ inputs.use_inventory == true }}
       REPORT_OUTPUT: nno-pair-report-output
     steps:
       - name: Check out report code
@@ -54,19 +60,25 @@ jobs:
       - name: Install artifact client dependencies
         run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
 
+      - name: Read the scheduled Prow inventory
+        if: inputs.use_inventory == true
+        uses: actions/download-artifact@v7
+        with:
+          name: nno-prow-inventory
+          path: ${{ runner.temp }}/nno-pair-report
+
       - name: Collect daily and signed Prow results and merge history
         shell: bash
         run: |
           set -euo pipefail
           args=(--output "$RUNNER_TEMP/nno-pair-report/history.json")
           args+=(--summary-output "$RUNNER_TEMP/nno-pair-report/collection.json")
-          args+=(--periodic-job "$PERIODIC_JOB")
-          if [[ -z "$PERIODIC_JOB_OVERRIDE" ]]; then
-            for variant in nno-5.0 nno-4.21 nno-4.20 nno-4.19 nno-4.20-maintenance; do
-              args+=(--periodic-job "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-${variant}-nno-e2e")
-            done
-            args+=(--periodic-job "$SIGNED_PERIODIC_JOB")
-            args+=(--indexed-presubmit-job "$SIGNED_PR_JOB" --lookback-hours 168)
+          if [[ "$USE_INVENTORY" == true ]]; then
+            args+=(--inventory "$RUNNER_TEMP/nno-pair-report/nno-prow-inventory.json")
+          elif [[ -n "$PERIODIC_JOB" ]]; then
+            args+=(--periodic-job "$PERIODIC_JOB")
+          else
+            args+=(--default-jobs --lookback-hours 168)
           fi
           if [[ -f nno-pages-baseline/nno_doca2_history.json ]]; then
             args+=(--baseline nno-pages-baseline/nno_doca2_history.json)
@@ -125,8 +137,7 @@ jobs:
   publish:
     needs: report
     if: >-
-      (github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish == true)) &&
+      inputs.publish == true &&
       github.repository == 'rh-ecosystem-edge/nvidia-ci' &&
       github.ref == 'refs/heads/main' &&
       needs.report.outputs.changed == 'true'

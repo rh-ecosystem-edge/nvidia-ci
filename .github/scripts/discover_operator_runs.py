@@ -10,6 +10,7 @@ import requests
 
 from archive_must_gather import STEP_ARTIFACT, assemble
 from common import gcs_utils, must_gather, prow_index
+from nno_pair_report.collect import REPORT_JOBS, report_artifact_names
 from operator_configuration import configuration_yaml
 
 
@@ -73,45 +74,65 @@ def periodic_builds(prefix, first_id):
                 yield path.rstrip("/")
 
 
-def completed_files(operator, build):
-    names = ",".join(["finished.json", *(Path(path).name for path in ARTIFACTS[operator])])
+def list_build_artifacts(operator, build, *, report=False):
+    names = {"finished.json", *(Path(path).name for path in ARTIFACTS[operator])}
+    if report:
+        names.update(report_artifact_names(include_metadata=True))
     prefix = f"{build}/"
-    params = {"prefix": prefix, "matchGlob": f"{prefix}**/{{{names}}}", "fields": "items(name),nextPageToken"}
-    finished = False
-    files = []
-    for page in prow_index.pages(params):
-        for item in page.get("items", []):
-            path = item["name"].removeprefix(prefix)
-            if path == "finished.json":
-                finished = True
-            elif (artifact := STEP_ARTIFACT.fullmatch(path)) and artifact[1] in ARTIFACTS[operator]:
-                files.append(path)
-    if not finished:
-        return None
-    result = json.loads(gcs_utils.fetch_gcs_file_content(prefix + "finished.json"))["result"]
-    if result not in {"SUCCESS", "FAILURE", "ABORTED", "ERROR"}:
-        raise ValueError("unexpected Prow result")
-    return result, files
+    params = {"prefix": prefix, "matchGlob": f"{prefix}**/{{{','.join(sorted(names))}}}",
+              "fields": "items(name),nextPageToken"}
+    files = sorted(item["name"].removeprefix(prefix) for page in prow_index.pages(params)
+                   for item in page.get("items", []))
+    finished = None
+    if "finished.json" in files:
+        finished = json.loads(gcs_utils.fetch_gcs_file_content(prefix + "finished.json"))
+    return {"operator": operator, "files": files, "finished": finished}
 
 
-def prepare(published, output, first_id):
-    builds, failed = discover(first_id)
-    seen = set(published)
-    for operator, build in builds:
+def stage_archives(inventory, published, output):
+    failed = False
+    for build, entry in inventory.items():
         build_id = build.rsplit("/", 1)[-1]
-        if build_id in seen:
+        if build_id in published or entry["finished"] is None:
             continue
-        seen.add(build_id)
         try:
-            if completed := completed_files(operator, build):
-                result, files = completed
-                destination = output / must_gather.build_tag(build_id)
-                assemble(build, files, destination, result=result, configuration=configuration_yaml)
-                print(f"{build_id}: {result}, {len(files)} configuration artifact candidates")
+            result = entry["finished"]["result"]
+            if result not in {"SUCCESS", "FAILURE", "ABORTED", "ERROR"}:
+                raise ValueError("unexpected Prow result")
+            files = [path for path in entry["files"] if (artifact := STEP_ARTIFACT.fullmatch(path))
+                     and artifact[1] in ARTIFACTS[entry["operator"]]]
+            assemble(build, files, output / must_gather.build_tag(build_id), result=result,
+                     configuration=configuration_yaml)
+            print(f"{build_id}: {result}, {len(files)} configuration artifact candidates")
         except (requests.RequestException, ValueError, KeyError, OSError) as error:
             failed = True
             print(f"::error::Could not prepare build {build_id} ({type(error).__name__})")
     return failed
+
+
+def prepare(published, output, first_id, *, nno_inventory=None, nno_history=()):
+    builds, failed = discover(first_id)
+    if nno_inventory is not None:
+        # Keep checking report builds that started before the discovery window.
+        builds.extend(("nno", build["build_path"]) for build in nno_history
+                      if build["run"]["job_name"] in REPORT_JOBS and
+                      build["run"].get("status") not in {"success", "failure", "aborted", "error"})
+    inventory = {}
+    for operator, build in builds:
+        _, job, build_id = build.rsplit("/", 2)
+        report = nno_inventory is not None and job in REPORT_JOBS
+        if build in inventory or (build_id in published and not report):
+            continue
+        try:
+            entry = list_build_artifacts(operator, build, report=report)
+        except (requests.RequestException, ValueError, KeyError, OSError) as error:
+            failed = True
+            print(f"::error::Could not list artifacts for build {build_id} ({type(error).__name__})")
+            continue
+        inventory[build] = entry
+        if report:
+            nno_inventory[build] = entry
+    return stage_archives(inventory, published, output) or failed
 
 
 def main():
@@ -120,11 +141,23 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--lookback-days", type=int, default=LOOKBACK_DAYS)
     parser.add_argument("--github-output", type=Path)
+    parser.add_argument("--gpu-inventory", type=Path, help="Package builds listed by the GPU dashboard")
+    parser.add_argument("--nno-inventory", type=Path, help="Write the shared NNO dashboard inventory")
+    parser.add_argument("--nno-history", type=Path, help="Check unfinished builds from NNO report history")
     args = parser.parse_args()
     if args.lookback_days < 1:
         parser.error("--lookback-days must be positive")
     published = json.loads(args.index.read_text(encoding="utf-8")) if args.index.exists() else {}
-    failed = prepare(published, args.output, recent_build_id(datetime.now(timezone.utc), args.lookback_days))
+    if args.gpu_inventory:
+        failed = stage_archives(json.loads(args.gpu_inventory.read_text()), published, args.output)
+    else:
+        nno_inventory = {} if args.nno_inventory else None
+        history = json.loads(args.nno_history.read_text()) if args.nno_history and args.nno_history.exists() else {}
+        first_id = recent_build_id(datetime.now(timezone.utc), args.lookback_days)
+        failed = prepare(published, args.output, first_id, nno_inventory=nno_inventory,
+                         nno_history=history.get("builds", []))
+        if args.nno_inventory:
+            args.nno_inventory.write_text(json.dumps(nno_inventory) + "\n")
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
             output.write(f"discovery_failed={str(failed).lower()}\n")

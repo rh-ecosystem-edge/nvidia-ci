@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock, TestCase
 
 from gpu_operator_dashboard.fetch_ci_data import (
@@ -516,7 +517,7 @@ class TestProcessTestsForOpenShiftFive(TestCase):
     @mock.patch('gpu_operator_dashboard.fetch_ci_data.http_get_json')
     @mock.patch.dict(os.environ, {'PROW_TOKEN': ''})
     def test_groups_openshift_5_build_by_minor_version(self, mock_list, mock_fetch_content):
-        """Collect the versions and the live policy link with two filtered listings."""
+        """Share one filtered listing and one outcome read with targeted packaging."""
         job_name = (
             'pull-ci-rh-ecosystem-edge-nvidia-ci-main-'
             '5.0-stable-nvidia-gpu-operator-e2e-26-3-x'
@@ -531,14 +532,17 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         gpu_file = {'name': f'{artifact_path}/operator.version'}
         policy_path = f'{artifact_path}/gpu-operator-tests-must-gather/gpu-must-gather/cluster_policy.yaml'
         policy_file = {'name': policy_path}
+        nfd_path = f'{artifact_path}/gpu-operator-tests-must-gather/nfd-must-gather/nfd-resources/nodefeaturediscovery.yaml'
+        nfd_file = {'name': nfd_path}
         unfinished_policy = {'name': policy_path.replace('/100/artifacts/', '/101/artifacts/')}
         unrelated_policy = {'name': f'{artifact_path}/example/cluster_policy.yaml'}
+        other_variant = {'name': finished_file['name'].replace('-26-3-x/', '-26-3-x-signed/')}
 
         def listing(_url, params, headers):
-            if params['matchGlob'] == '**/finished.json':
-                return {'items': [finished_file]}
-            self.assertIn('ocp.version,operator.version,driver.branches,cluster_policy.yaml', params['matchGlob'])
-            return {'items': [ocp_file, gpu_file, policy_file, unfinished_policy, unrelated_policy]}
+            for name in ('finished.json', 'ocp.version', 'operator.version', 'cluster_policy.yaml', 'nodefeaturediscovery.yaml'):
+                self.assertIn(name, params['matchGlob'])
+            return {'items': [finished_file, ocp_file, gpu_file, policy_file, nfd_file,
+                              unfinished_policy, unrelated_policy, other_variant]}
 
         mock_list.side_effect = listing
 
@@ -560,9 +564,15 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         )
 
         results_by_ocp = {}
-        process_tests_for_pr('123', results_by_ocp)
-
-        self.assertEqual(mock_list.call_count, 2)
+        with tempfile.TemporaryDirectory() as directory:
+            inventory = Path(directory) / 'inventory.json'
+            process_tests_for_pr('123', results_by_ocp, inventory_output=inventory)
+            builds = json.loads(inventory.read_text())
+        self.assertEqual(list(builds), [build_path])
+        self.assertIn(policy_path.removeprefix(f'{build_path}/'), builds[build_path]['files'])
+        self.assertIn(nfd_path.removeprefix(f'{build_path}/'), builds[build_path]['files'])
+        mock_list.assert_called_once()
+        self.assertEqual(mock_fetch_content.call_args_list.count(mock.call(finished_file['name'])), 1)
         self.assertEqual(list(results_by_ocp), ['5.0'])
         release_tests = results_by_ocp['5.0']['release_tests']
         self.assertEqual(len(release_tests), 1)

@@ -2,7 +2,7 @@ name: Publish operator run artifacts
 
 on:
   schedule:
-    - cron: '45 5,17 * * *' # 05:45 and 17:45 UTC
+    - cron: '17 6,18 * * *' # Keep the scheduled NNO dashboard cadence.
   workflow_dispatch:
     inputs:
       prow_build:
@@ -25,19 +25,20 @@ permissions:
   packages: write
 
 jobs:
-  archive:
+  discover:
     if: github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    concurrency:
-      group: pages-publication-gh-pages
-      queue: max
+    permissions:
+      contents: read
+    outputs:
+      nno_inventory: ${{ steps.inventory.outputs.artifact-id }}
+      archives: ${{ steps.archives.outputs.artifact-id }}
     env:
-      PACKAGE: ghcr.io/rh-ecosystem-edge/nvidia-ci-must-gather
       PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: ${{ github.event_name == 'schedule' || inputs.publish }}
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -59,6 +60,7 @@ jobs:
           PROW_BUILD: ${{ inputs.prow_build }}
           REVIEWED_FILES: ${{ inputs.reviewed_files }}
           LOOKBACK_DAYS: ${{ inputs.lookback_days || 7 }}
+          UPDATE_NNO_REPORT: ${{ github.event_name == 'schedule' }}
         run: |
           archives="$RUNNER_TEMP/operator-must-gathers"
           mkdir -p "$archives"
@@ -73,9 +75,13 @@ jobs:
               printf 'A build URL is required with an explicit file list.\n' >&2
               exit 1
             fi
-            PYTHONPATH=.github/scripts python3 -m discover_operator_runs \
-              --index operator-run-pages/runs/index.json --output "$archives" \
-              --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT"
+            args=(--index operator-run-pages/runs/index.json --output "$archives"
+                  --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT")
+            if [[ "$UPDATE_NNO_REPORT" == true ]]; then
+              args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
+                     --nno-history operator-run-pages/nno_doca2_history.json)
+            fi
+            PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
           fi
           shopt -s nullglob
           candidates=("$archives"/build-*/index.json)
@@ -84,73 +90,42 @@ jobs:
             printf 'ready=true\n' >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
-        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
-
-      - name: Publish run archives
-        id: packages
-        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          failed=false
-          count=0
-          for index in "$RUNNER_TEMP"/operator-must-gathers/build-*/index.json; do
-            archive_dir=${index%/*}
-            if bash .github/scripts/publish_operator_archive.sh "$archive_dir"; then
-              count=$((count + 1))
-            else
-              failed=true
-              printf '::error::Could not publish %s\n' "${archive_dir##*/}"
-            fi
-          done
-          printf 'count=%s\nfailed=%s\n' "$count" "$failed" >> "$GITHUB_OUTPUT"
-
-      - name: Read public package links
-        id: package_links
-        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          endpoint=/orgs/rh-ecosystem-edge/packages/container/nvidia-ci-must-gather
-          visibility=$(gh api "$endpoint" --jq '.visibility')
-          if [[ "$visibility" == public ]]; then
-            gh api --paginate --slurp "$endpoint/versions?per_page=100" > "$RUNNER_TEMP/operator-run-versions.json"
-          else
-            printf '[]\n' > "$RUNNER_TEMP/operator-run-versions.json"
-          fi
-
-      - name: Stage run pages and shared index
-        id: pages
-        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
-        shell: bash
-        env:
-          HAS_PACKAGE_LINKS: ${{ steps.package_links.outcome == 'success' }}
-        run: |
-          args=(--archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --deploy operator-runs-deploy)
-          if [[ "$HAS_PACKAGE_LINKS" == true ]]; then
-            args+=(--package-versions "$RUNNER_TEMP/operator-run-versions.json")
-          fi
-          PYTHONPATH=.github/scripts python3 -m publish_operator_run "${args[@]}"
-
-      - name: Publish run pages in one update
-        id: deploy
-        if: steps.pages.outcome == 'success'
-        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4
+      - name: Pass the shared Prow inventory to the NNO dashboard
+        id: inventory
+        if: github.event_name == 'schedule'
+        uses: actions/upload-artifact@v6
         with:
-          branch: gh-pages
-          folder: operator-runs-deploy
-          clean: false
-          force: false
+          name: nno-prow-inventory
+          path: ${{ runner.temp }}/nno-prow-inventory.json
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Link to the published runs
-        if: steps.deploy.outcome == 'success'
-        run: printf '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Pass prepared archives to the publisher
+        id: archives
+        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: operator-must-gathers
+          path: ${{ runner.temp }}/operator-must-gathers/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Report runs that need a retry
-        if: always() && (steps.prepare.outputs.discovery_failed == 'true' || steps.packages.outputs.failed == 'true')
+        if: always() && steps.prepare.outputs.discovery_failed == 'true'
         run: exit 1
+
+  publish:
+    needs: discover
+    if: ${{ !cancelled() && needs.discover.outputs.archives != '' }}
+    uses: ./.github/workflows/publish_operator_runs.reusable.yaml
+    with:
+      artifact: operator-must-gathers
+      skip-published: ${{ inputs.prow_build == '' }}
+
+  nno-dashboard:
+    needs: discover
+    if: ${{ !cancelled() && needs.discover.outputs.nno_inventory != '' }}
+    uses: ./.github/workflows/generate_nno_pair_matrix.yaml
+    with:
+      use_inventory: true
+      publish: true

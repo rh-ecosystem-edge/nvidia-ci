@@ -26,6 +26,7 @@ permissions:
   contents: write
   issues: write
   actions: read
+  packages: write
 
 jobs:
   generate-matrix:

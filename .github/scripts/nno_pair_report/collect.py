@@ -24,6 +24,11 @@ BUCKET = gcs_utils.GCS_BUCKET
 STEP_RESULT_NAME = "nno-step-result.json"
 STEP_RESULT_PREFIX = "nno-step-result-"
 NNO_POLICY_FILE = "nic-cluster-policy.yaml"
+NNO_PERIODIC_JOBS = tuple(
+    f"periodic-ci-rh-ecosystem-edge-nvidia-ci-main-{variant}-nno-e2e"
+    for variant in ("doca2", "nno-5.0", "nno-4.21", "nno-4.20", "nno-4.19", "nno-4.20-maintenance")
+) + (signed.AUTOMATIC_JOB,)
+REPORT_JOBS = frozenset((*NNO_PERIODIC_JOBS, signed.MANUAL_JOB))
 PR_PATH = re.compile(
     r"^pr-logs/pull/(?P<repo>[^/]+)/(?P<pr>\d+)/(?P<job>[^/]+)/(?P<build>[^/]+)/"
 )
@@ -547,9 +552,16 @@ def _is_report_artifact(path: str, include_metadata: bool) -> bool:
     identity = source_identity(path)
     if _is_step_result_name(name):
         return not identity or not signed.is_signed_job(identity["job_name"]) or include_metadata
-    return bool(include_metadata and identity and signed.is_signed_job(identity["job_name"]) and name in {
-        signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json",
-    })
+    if not (include_metadata and identity and signed.is_signed_job(identity["job_name"])):
+        return False
+    if name in {signed.REQUEST, signed.DISCOVERY, signed.WORKERS}:
+        return True
+    relative = path.removeprefix(identity["build_path"] + "/")
+    if relative in {"started.json", "finished.json"}:
+        return True
+    parts = relative.split("/")
+    return (name == "finished.json" and len(parts) == 4 and parts[0] == "artifacts"
+            and parts[2] in signed.STAGES.values())
 
 
 def load_local(root: Path) -> list[dict[str, Any]]:
@@ -604,11 +616,16 @@ def _nno_policy_link(path: str) -> dict[str, str] | None:
     return {"step": step, "url": gcs_utils.build_public_artifact_url(path)}
 
 
-def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
-    """List NNO results, gather evidence, and signed job metadata."""
+def report_artifact_names(include_metadata: bool) -> list[str]:
     names = ["nno-step-result*.json", NNO_POLICY_FILE]
     if include_metadata:
         names.extend((signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json"))
+    return names
+
+
+def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
+    """List NNO results, gather evidence, and signed job metadata."""
+    names = report_artifact_names(include_metadata)
     pattern = f"{prefix}**/{{{','.join(names)}}}"
     if gcs_utils.gcsweb_enabled():
         # The curated client implements only *, ** and ?. Apply the name filter
@@ -723,6 +740,26 @@ def load_gcs(
                 and identity["build_path"] in recent_builds and needs_refresh(identity["build_path"])
             )
 
+    return load_report_artifacts(paths)
+
+
+def fetch_optional_metadata(path):
+    try:
+        return _fetch_gcs_json(path)
+    except requests.HTTPError as error:
+        if not _is_not_found(error):
+            raise
+        return None
+
+
+def load_inventory(inventory):
+    paths = {f"{build}/{path}" for build, entry in inventory.items() for path in entry["files"]
+             if _is_report_artifact(f"{build}/{path}", True) or path.endswith(f"/{NNO_POLICY_FILE}")}
+    finished = {f"{build}/finished.json": entry["finished"] for build, entry in inventory.items()}
+    return load_report_artifacts(paths, finished)
+
+
+def load_report_artifacts(paths, discovered_finished=None):
     grouped: dict[str, list[str]] = {}
     policies: dict[str, list[dict[str, str]]] = {}
     policy_suffix = f"/{NNO_POLICY_FILE}"
@@ -738,32 +775,30 @@ def load_gcs(
             grouped.setdefault(build_path, []).append(path)
 
     builds = []
+    discovered_finished = discovered_finished or {}
     for build_path, step_paths in sorted(grouped.items()):
         try:
-            step_records = [(path, _fetch_gcs_json(path)) for path in step_paths]
-            build = normalize_artifacts(step_records, step_records[0][0])
+            step_records = {path: discovered_finished[path] if path in discovered_finished else _fetch_gcs_json(path)
+                            for path in step_paths}
+            build = normalize_artifacts(list(step_records.items()), step_paths[0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)
             continue
         if build_path in policies:
             build["run"]["must_gathers"] = policies[build_path]
-        try:
-            started = _fetch_gcs_json(f"{build_path}/started.json")
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
-        else:
+        started_path = f"{build_path}/started.json"
+        started = step_records.get(started_path) if started_path in step_records else fetch_optional_metadata(started_path)
+        if started is not None:
             timestamp = _started_timestamp(started.get("timestamp"))
             if timestamp:
                 build["run"]["started_at"] = timestamp
 
         finished_path = f"{build_path}/finished.json"
-        try:
-            finished = _fetch_gcs_json(finished_path)
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
+        if finished_path in discovered_finished:
+            finished = discovered_finished[finished_path]
         else:
+            finished = step_records.get(finished_path) if finished_path in step_records else fetch_optional_metadata(finished_path)
+        if finished is not None:
             result = str(finished.get("result", "")).lower()
             if result in {"success", "failure", "aborted"}:
                 build["run"]["status"] = result
@@ -841,6 +876,8 @@ def main() -> None:
     parser.add_argument("--pr", action="append", default=[], help="PR number to fetch from public Prow GCS")
     parser.add_argument("--presubmit-job", help="Limit PR artifacts to this Prow job (including rehearsals)")
     parser.add_argument("--periodic-job", action="append", default=[], help="Periodic Prow job to fetch")
+    parser.add_argument("--default-jobs", action="store_true", help="Fetch the NNO dashboard's configured Prow jobs")
+    parser.add_argument("--inventory", type=Path, help="Read the scheduled publisher's NNO build inventory")
     parser.add_argument("--indexed-presubmit-job", action="append", default=[], help="Discover recent PR builds through a Prow job index")
     parser.add_argument("--lookback-hours", type=float, default=168, help="Refresh window in hours (default: 168 / 7 days); missing and unfinished builds are also collected")
     parser.add_argument("--max-builds", type=int, help="Optional per-job build cap for previews; omitted by default to backfill all available history")
@@ -848,13 +885,18 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Report JSON output path")
     parser.add_argument("--summary-output", type=Path, help="JSON summary of artifacts fetched in this run")
     args = parser.parse_args()
+    if args.default_jobs:
+        args.periodic_job.extend(NNO_PERIODIC_JOBS)
+        args.indexed_presubmit_job.append(signed.MANUAL_JOB)
     remote_requested = bool(args.pr or args.periodic_job or args.indexed_presubmit_job)
-    if not args.input_dir and not remote_requested:
-        parser.error("provide --input-dir, --pr, --periodic-job or --indexed-presubmit-job")
+    if not args.input_dir and not args.inventory and not remote_requested:
+        parser.error("provide --input-dir, --inventory, --default-jobs, --pr, --periodic-job or --indexed-presubmit-job")
     existing = json.loads(args.baseline.read_text()) if args.baseline and args.baseline.exists() else {}
     incoming = []
     if args.input_dir:
         incoming.extend(load_local(args.input_dir))
+    if args.inventory:
+        incoming.extend(load_inventory(json.loads(args.inventory.read_text())))
     if remote_requested:
         incoming.extend(load_gcs(args.pr, args.periodic_job, presubmit_job=args.presubmit_job,
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,

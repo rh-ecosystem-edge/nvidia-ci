@@ -5,13 +5,14 @@ import os
 import re
 from pathlib import Path
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 import semver
 
 from common.utils import logger
-from common.must_gather import GPU_DIRECTORY, GPU_POLICY
+from common.must_gather import GPU_DIRECTORY, GPU_POLICY, NFD_CONFIGURATION
 from common.gcs_utils import (
     GCS_API_BASE_URL,
     GCS_MAX_RESULTS_PER_REQUEST,
@@ -182,20 +183,25 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, An
     return all_items
 
 
-def fetch_pr_files(pr_number: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def fetch_pr_files(pr_number: str, *, include_nfd=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch all required file types for a PR using targeted filtering."""
     if os.environ.get("PROW_TOKEN"):
-        return _fetch_pr_files_gcsweb(pr_number)
+        return _fetch_pr_files_gcsweb(pr_number, include_nfd=include_nfd)
 
     logger.info(f"Fetching files for PR #{pr_number}")
 
-    all_finished_files = fetch_filtered_files(pr_number, "**/finished.json")
-    names = ",".join(path.rsplit("/", 1)[-1] for path in STEP_FILE_TYPES)
-    step_artifacts = fetch_filtered_files(pr_number, f"**{GPU_STEP_ARTIFACTS}**/{{{names}}}")
+    step_paths = set(STEP_FILE_TYPES)
+    if include_nfd:
+        step_paths.add(NFD_CONFIGURATION)
+    names = ["finished.json", *(path.rsplit("/", 1)[-1] for path in sorted(step_paths))]
+    items = fetch_filtered_files(pr_number, f"**/{{{','.join(names)}}}")
+    all_finished_files = [item for item in items if item["name"].endswith("/finished.json")]
+    step_artifacts = [item for item in items
+                      if item["name"].partition(GPU_STEP_ARTIFACTS)[2] in step_paths]
     return all_finished_files, step_artifacts
 
 
-def _fetch_pr_files_gcsweb(pr_number: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _fetch_pr_files_gcsweb(pr_number: str, *, include_nfd=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch PR files via gcsweb with targeted directory traversal.
 
     Instead of crawling the entire tree, walks only the directories
@@ -244,10 +250,11 @@ def _fetch_pr_files_gcsweb(pr_number: str) -> tuple[list[dict[str, Any]], list[d
                     art_dirs, art_files = list_gcsweb_directory(art_path)
                     step_artifacts.extend({"name": art_path + name} for name in art_files if name in STEP_FILE_TYPES)
                     if GPU_DIRECTORY in art_dirs:
-                        policy_dir, filename = GPU_POLICY.rsplit("/", 1)
-                        _, policy_files = list_gcsweb_directory(f"{art_path}{policy_dir}/")
-                        if filename in policy_files:
-                            step_artifacts.append({"name": art_path + GPU_POLICY})
+                        for gather_path in (GPU_POLICY, NFD_CONFIGURATION) if include_nfd else (GPU_POLICY,):
+                            directory, filename = gather_path.rsplit("/", 1)
+                            _, files = list_gcsweb_directory(f"{art_path}{directory}/")
+                            if filename in files:
+                                step_artifacts.append({"name": art_path + gather_path})
 
     logger.info(
         f"PR #{pr_number} via gcsweb: {len(finished_files)} finished.json, "
@@ -375,6 +382,10 @@ def build_files_lookup(
     return build_files
 
 
+def read_finished(path):
+    return json.loads(fetch_gcs_file_content(path))
+
+
 def process_single_build(
     pr_number_arg: str,
     job_name: str,
@@ -382,7 +393,8 @@ def process_single_build(
     ocp_version: str,
     gpu_suffix: str,
     build_files: Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]],
-    dual_builds_info: Optional[Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]]] = None
+    dual_builds_info: Optional[Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]]] = None,
+    *, read_outcome=read_finished,
 ) -> TestResult:
     """Process a single build and return its test result."""
     # No need to reconstruct path - versions already extracted by caller
@@ -393,8 +405,7 @@ def process_single_build(
 
     # Get build status and timestamp from finished.json
     finished_file = build_file_set['finished']
-    finished_content = fetch_gcs_file_content(finished_file['name'])
-    finished_data = json.loads(finished_content)
+    finished_data = read_outcome(finished_file['name'])
     status = finished_data["result"]
     timestamp = finished_data["timestamp"]
 
@@ -403,13 +414,8 @@ def process_single_build(
         dual_files = dual_builds_info[key]
         if 'nested' in dual_files and 'top_level' in dual_files:
             # Fetch both statuses for comparison
-            nested_content = fetch_gcs_file_content(dual_files['nested']['name'])
-            nested_data = json.loads(nested_content)
-            nested_status = nested_data["result"]
-
-            top_level_content = fetch_gcs_file_content(dual_files['top_level']['name'])
-            top_level_data = json.loads(top_level_content)
-            top_level_status = top_level_data["result"]
+            nested_status = read_outcome(dual_files['nested']['name'])["result"]
+            top_level_status = read_outcome(dual_files['top_level']['name'])["result"]
 
             # Warn if GPU operator succeeded but overall build failed
             if nested_status == STATUS_SUCCESS and top_level_status != STATUS_SUCCESS:
@@ -446,7 +452,24 @@ def process_single_build(
                       driver_branch=driver_branch, cluster_policy_url=policy_url)
 
 
-def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any]]) -> None:
+def archive_inventory(finished_files, step_artifacts, read_outcome):
+    """Keep every completed build of the selected dashboard variant."""
+    inventory = {}
+    for item in finished_files:
+        path = item["name"]
+        build = path.removesuffix("/finished.json")
+        match = TEST_RESULT_PATH_REGEX.fullmatch(build)
+        if match and match["build_id"].isascii() and match["build_id"].isdecimal():
+            inventory[build] = {"operator": "gpu", "finished": read_outcome(path), "files": []}
+    for item in step_artifacts:
+        path = item["name"]
+        build, _, artifact = path.partition("/artifacts/")
+        if build in inventory and path.partition(GPU_STEP_ARTIFACTS)[2] in {GPU_POLICY, NFD_CONFIGURATION}:
+            inventory[build]["files"].append(f"artifacts/{artifact}")
+    return inventory
+
+
+def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any]], *, inventory_output=None) -> None:
     """Retrieve and store test results for all jobs under a single PR using targeted file filtering.
 
     Results are separated into bundle_tests and release_tests at fetch time for efficiency.
@@ -454,7 +477,8 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
     logger.info(f"Fetching test data for PR #{pr_number}")
 
     # Step 1: Fetch all required files
-    all_finished_files, step_artifacts = fetch_pr_files(pr_number)
+    all_finished_files, step_artifacts = fetch_pr_files(pr_number, include_nfd=inventory_output is not None)
+    read_outcome = cache(read_finished)
 
     # Step 2: Filter to get the preferred finished.json files (nested when available, otherwise top-level)
     finished_files, dual_builds_info = filter_gpu_finished_files(all_finished_files)
@@ -488,7 +512,8 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
             f"Processing build {build_id} for {ocp_version} + {gpu_suffix}")
 
         result = process_single_build(
-            pr_num, job_name, build_id, ocp_version, gpu_suffix, build_files, dual_builds_info)
+            pr_num, job_name, build_id, ocp_version, gpu_suffix, build_files, dual_builds_info,
+            read_outcome=read_outcome)
 
         # Initialize the OCP version structure if it doesn't exist
         results_by_ocp.setdefault(ocp_version, {"bundle_tests": [], "release_tests": [], "job_history_links": set()})
@@ -510,6 +535,9 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
         processed_count += 1
 
     logger.info(f"Processed {processed_count} builds for PR #{pr_number}")
+    if inventory_output is not None:
+        inventory = archive_inventory(all_finished_files, step_artifacts, read_outcome)
+        inventory_output.write_text(json.dumps(inventory) + "\n")
 
 
 def process_closed_prs(results_by_ocp: Dict[str, Dict[str, List[Dict[str, Any]]]]) -> None:
@@ -741,6 +769,7 @@ def main() -> None:
     parser.add_argument("--job-suffix", default="",
                         help="Suffix appended to job names to filter (e.g. '-signed'). "
                              "Only jobs ending with this suffix will be matched.")
+    parser.add_argument("--inventory-output", type=Path, help="Write archive candidates for one targeted PR")
     args = parser.parse_args()
 
     global TEST_RESULT_PATH_REGEX
@@ -757,9 +786,11 @@ def main() -> None:
 
     local_results: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     if args.pr_number.lower() == "all":
+        if args.inventory_output:
+            parser.error("--inventory-output requires a single PR number")
         process_closed_prs(local_results)
     else:
-        process_tests_for_pr(args.pr_number, local_results)
+        process_tests_for_pr(args.pr_number, local_results, inventory_output=args.inventory_output)
     merge_and_save_results(
         local_results,
         args.merged_data_filepath,

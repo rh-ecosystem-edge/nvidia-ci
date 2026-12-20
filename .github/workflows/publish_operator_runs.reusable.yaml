@@ -1,0 +1,151 @@
+name: Publish operator run archives and pages (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Workflow artifact containing prepared archives or a targeted GPU inventory
+        type: string
+        required: true
+      prepare-gpu-inventory:
+        description: Prepare archives from the GPU dashboard's inventory
+        type: boolean
+        default: false
+      skip-published:
+        description: Skip builds that appeared in the Pages index after discovery
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: operator-run-pages
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install publication dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt PyYAML==6.0.4
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/operator-must-gathers
+
+      - name: Prepare archives for this verification PR
+        id: prepared
+        if: inputs.prepare-gpu-inventory
+        shell: bash
+        run: |
+          archives="$RUNNER_TEMP/operator-must-gathers"
+          PYTHONPATH=.github/scripts python3 -m discover_operator_runs \
+            --index operator-run-pages/runs/index.json \
+            --gpu-inventory "$archives/gpu-prow-inventory.json" \
+            --output "$archives" --github-output "$GITHUB_OUTPUT"
+
+      - name: Check for prepared runs
+        id: candidates
+        shell: bash
+        env:
+          ARCHIVES: ${{ runner.temp }}/operator-must-gathers
+        run: |
+          shopt -s nullglob
+          candidates=("$ARCHIVES"/build-*/index.json)
+          printf 'count=%s\n' "${#candidates[@]}" >> "$GITHUB_OUTPUT"
+
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+        if: steps.candidates.outputs.count != '0'
+
+      - name: Publish run archives
+        id: packages
+        if: steps.candidates.outputs.count != '0'
+        shell: bash
+        env:
+          ARCHIVES: ${{ runner.temp }}/operator-must-gathers
+          GHCR_TOKEN: ${{ github.token }}
+          PACKAGE: ghcr.io/rh-ecosystem-edge/nvidia-ci-must-gather
+          PAGES: operator-run-pages
+          SKIP_PUBLISHED: ${{ inputs.skip-published }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          failed=false
+          count=0
+          for index in "$ARCHIVES"/build-*/index.json; do
+            archive_dir=${index%/*}
+            tag=${archive_dir##*/}
+            if [[ "$SKIP_PUBLISHED" == true && -f "$PAGES/runs/index.json" ]] &&
+               jq -e --arg build "${tag#build-}" 'has($build)' "$PAGES/runs/index.json" > /dev/null; then
+              continue
+            fi
+            if bash .github/scripts/publish_operator_archive.sh "$archive_dir"; then
+              count=$((count + 1))
+            else
+              failed=true
+              printf '::error::Could not publish %s\n' "$tag"
+            fi
+          done
+          printf 'count=%s\nfailed=%s\n' "$count" "$failed" >> "$GITHUB_OUTPUT"
+
+      - name: Read public package links
+        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint=/orgs/rh-ecosystem-edge/packages/container/nvidia-ci-must-gather
+          versions="$RUNNER_TEMP/operator-run-versions.json"
+          if ! visibility=$(gh api "$endpoint" --jq '.visibility'); then
+            printf '::warning::Could not read package visibility. Run pages will link by digest.\n'
+          elif [[ "$visibility" == public ]]; then
+            if ! gh api --paginate --slurp "$endpoint/versions?per_page=100" > "$versions"; then
+              rm -f "$versions"
+              printf '::warning::Could not list package links. Run pages will link by digest.\n'
+            fi
+          else
+            printf '[]\n' > "$versions"
+          fi
+
+      - name: Stage run pages and shared index
+        id: pages
+        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        shell: bash
+        env:
+          ARCHIVES: ${{ runner.temp }}/operator-must-gathers
+          PAGES: operator-run-pages
+        run: |
+          args=(--archive "$ARCHIVES" --pages "$PAGES" --deploy operator-runs-deploy)
+          if [[ -f "$RUNNER_TEMP/operator-run-versions.json" ]]; then
+            args+=(--package-versions "$RUNNER_TEMP/operator-run-versions.json")
+          fi
+          PYTHONPATH=.github/scripts python3 -m publish_operator_run "${args[@]}"
+
+      - name: Publish run pages in one update
+        id: deploy
+        if: steps.pages.outcome == 'success'
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4
+        with:
+          branch: gh-pages
+          folder: operator-runs-deploy
+          clean: false
+          force: false
+
+      - name: Link to the published runs
+        if: steps.deploy.outcome == 'success'
+        shell: bash
+        run: printf '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report runs that need a retry
+        if: always() && (steps.prepared.outputs.discovery_failed == 'true' || steps.packages.outputs.failed == 'true')
+        shell: bash
+        run: exit 1
