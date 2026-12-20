@@ -91,21 +91,23 @@ def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str
 
 
 def fetch_junit_xml(bucket: str, path: str) -> str | None:
-    """Fetch a JUnit XML artifact, returning None when it is unavailable."""
+    """Fetch JUnit XML, returning None only when GCS reports HTTP 404."""
     try:
         return fetch_file_from_gcs(bucket, path)
-    except requests.RequestException:
-        logger.info("JUnit XML artifact not available at %s", path)
-        return None
+    except requests.RequestException as error:
+        response = getattr(error, "response", None)
+        if isinstance(error, requests.HTTPError) and response is not None and response.status_code == 404:
+            logger.info("JUnit XML artifact not found at %s", path)
+            return None
+        raise RuntimeError(f"Failed to fetch JUnit XML artifact at {path}") from error
 
 
 def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
     """Extract the first failed testcase from a JUnit XML artifact."""
     try:
         root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        logger.warning("Could not parse JUnit XML artifact")
-        return None
+    except ET.ParseError as error:
+        raise ValueError(f"Invalid JUnit XML artifact: {error}") from error
 
     for testcase in root.iter("testcase"):
         failure = testcase.find("failure")
