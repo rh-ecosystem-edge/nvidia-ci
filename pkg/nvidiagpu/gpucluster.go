@@ -190,6 +190,37 @@ func (builder *GPUClusterBuilder) Delete() (*GPUClusterBuilder, error) {
 	return builder, nil
 }
 
+// WaitUntilReady polls until the GPUCluster reaches the ready state.
+func (builder *GPUClusterBuilder) WaitUntilReady(pollInterval, timeout time.Duration) error {
+	if valid, err := builder.validate(); !valid {
+		return err
+	}
+
+	return apiwait.PollUntilContextTimeout(
+		context.TODO(), pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+			gpuCluster, err := builder.Get()
+			if err != nil {
+				glog.V(100).Infof("GPUCluster pull from cluster error: %s\n", err)
+
+				return false, err
+			}
+
+			builder.Object = gpuCluster
+
+			if gpuCluster.Status.State == nvidiagpuv1alpha1.Ready {
+				glog.V(100).Infof("GPUCluster %s is now in %s state",
+					gpuCluster.Name, gpuCluster.Status.State)
+
+				return true, nil
+			}
+
+			glog.V(100).Infof("GPUCluster %s is currently in %s state",
+				gpuCluster.Name, gpuCluster.Status.State)
+
+			return false, nil
+		})
+}
+
 // DeleteAndWait removes a GPUCluster and waits for it to be fully gone (i.e. for the
 // "gpucluster.nvidia.com/dra-resourceclaim" finalizer it carries to be cleared) before
 // returning. This matters because that finalizer is processed by the GPU Operator's own

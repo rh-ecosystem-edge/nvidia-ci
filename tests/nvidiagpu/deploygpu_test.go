@@ -1209,7 +1209,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Wait for GPUCluster to be ready")
 
-			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
+			err = gpuClusterBuilder.WaitUntilReady(
 				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 			Expect(err).ToNot(HaveOccurred(), "error waiting for GPUCluster to be ready: %v", err)
 
@@ -1309,7 +1309,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Wait for GPUCluster to be ready again after the DRA driver restarts with DynamicMIG enabled")
 
-			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
+			err = gpuClusterBuilder.WaitUntilReady(
 				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 			Expect(err).ToNot(HaveOccurred(),
 				"error waiting for GPUCluster to be ready after enabling DynamicMIG: %v", err)
