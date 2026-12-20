@@ -131,6 +131,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       needs.report.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
     permissions:
       contents: write
     steps:

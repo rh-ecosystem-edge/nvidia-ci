@@ -1215,6 +1215,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			Expect(err).ToNot(HaveOccurred(), "error pulling NicClusterPolicy %s from cluster: "+
 				" %v ", nnoNicClusterPolicyName, err)
 
+			// Save the last live read before the cleanup defer can delete the policy.
+			policyForGather := pulledNicClusterPolicy.Definition
+			defer func() {
+				if err := gatherNNOPolicy(policyForGather); err != nil {
+					glog.Warningf("NNO policy gather failed: %v", err)
+				}
+			}()
+
 			cpJSON, err := json.MarshalIndent(pulledNicClusterPolicy, "", " ")
 
 			if err == nil {
@@ -1243,6 +1251,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				nnoNicClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error pulling NicClusterPolicy %s from cluster: "+
 				" %v ", nnoNicClusterPolicyName, err)
+			policyForGather = pulledReadyNicClusterPolicy.Definition
 			readyOFED := pulledReadyNicClusterPolicy.Definition.Spec.OFEDDriver
 			nnoStepOFEDVersion = readyOFED.Version
 			nnoStepOFEDRepo = readyOFED.Repository

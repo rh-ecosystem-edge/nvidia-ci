@@ -7,7 +7,7 @@ from gpu_operator_dashboard.generate_ci_dashboard import (
     build_bundle_info, build_catalog_table_rows, build_topbar,
     has_valid_semantic_versions, generate_test_matrix, sort_ocp_minor_versions)
 from gpu_operator_dashboard.fetch_ci_data import (
-    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH,
+    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, CLUSTER_POLICY_URL,
     STATUS_ABORTED, STATUS_SUCCESS, STATUS_FAILURE)
 
 
@@ -195,7 +195,8 @@ class TestBuildBundleInfo(TestCase):
                 OCP_FULL_VERSION: "4.14.1",
                 GPU_OPERATOR_VERSION: "23.9.0",
                 "test_status": STATUS_SUCCESS,
-                "prow_job_url": "https://example.com/job1-success",
+                "prow_job_url": "https://example.com/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/gpu-job/100/artifacts/gpu",
+                CLUSTER_POLICY_URL: "https://example.com/job1-success/cluster_policy.yaml",
                 "job_timestamp": "1712345678"
             },
             {
@@ -203,6 +204,7 @@ class TestBuildBundleInfo(TestCase):
                 GPU_OPERATOR_VERSION: "23.9.0",
                 "test_status": STATUS_FAILURE,
                 "prow_job_url": "https://example.com/job1-failure",
+                CLUSTER_POLICY_URL: "https://example.com/job1-failure/cluster_policy.yaml",
                 "job_timestamp": "1712345679"
             },
             # Combination 2: GPU version 23.8.0 has only failures - should show as failed
@@ -235,8 +237,14 @@ class TestBuildBundleInfo(TestCase):
         self.assertIn('class="failed-link">23.8.0 (Failed)</a>', html)
 
         # Should link to the correct URLs (latest success for 23.9.0, latest failure for 23.8.0)
-        self.assertIn('href="https://example.com/job1-success"', html)
+        self.assertIn('href="https://example.com/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/gpu-job/100/artifacts/gpu"', html)
         self.assertIn('href="https://example.com/job2-failure2"', html)
+        self.assertIn('data-operator-run="100" data-version="23.9.0"', html)
+        self.assertIn('href="https://example.com/job1-success/cluster_policy.yaml"', html)
+        self.assertNotIn('https://example.com/job1-failure/cluster_policy.yaml', html)
+        self.assertIn('23.9.0 ClusterPolicy</a>', html)
+        self.assertIn('<th>Applied configuration</th>',
+                      generate_test_matrix({"4.14": {"release_tests": regular_results}}))
 
     def test_mixed_success_failure_priority(self):
         """Test that if any test succeeds for a combination, it's marked as successful."""

@@ -272,6 +272,11 @@ def fetch_gcs_file_content(file_path: str) -> str:
     return response.content.decode("UTF-8")
 
 
+def build_public_artifact_url(path: str) -> str:
+    """Return a browser URL for a public Prow artifact or directory."""
+    return f"https://gcs.ci.openshift.org/gcs/{GCS_BUCKET}/{urllib.parse.quote(path, safe='/')}"
+
+
 def build_prow_job_url(finished_json_path: str) -> str:
     """
     Build a Prow job URL from a finished.json file path.

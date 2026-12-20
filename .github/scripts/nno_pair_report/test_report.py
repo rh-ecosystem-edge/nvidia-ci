@@ -205,17 +205,19 @@ class CollectTests(unittest.TestCase):
         response.status_code = 500
         self.assertFalse(collect._is_not_found(collect.requests.HTTPError(response=response)))
 
-    def test_listing_matches_only_step_results(self):
+    def test_curated_listing_matches_step_results_and_policy(self):
         prefix = "logs/periodic-ci-example/10002/"
         step = f"{prefix}artifacts/nno-step-result-deploy.json"
+        policy = f"{prefix}artifacts/nno/deploy/artifacts/nno-operator-tests-must-gather/nic-cluster-policy.yaml"
         paths = [
             f"curated/{prefix}artifacts/nno-pairs.json",
             f"curated/{step}",
+            f"curated/{policy}",
             f"curated/{prefix}artifacts/ocp.version",
         ]
         with patch.object(collect.gcs_utils, "_use_gcsweb", return_value=True):
             with patch.object(collect.gcs_utils, "_gcsweb_list_all_files", return_value=paths):
-                self.assertEqual(collect.list_gcs_report_artifacts(prefix), [step])
+                self.assertEqual(collect.list_gcs_report_artifacts(prefix), sorted([step, policy]))
 
     def test_history_has_multiple_pairs_per_build(self):
         builds = sample_builds()
@@ -305,16 +307,24 @@ class CollectTests(unittest.TestCase):
     def test_gcs_lists_pr_and_periodic_prefixes(self):
         pr_path = "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/700/pull-ci-example/10001/artifacts/nno-step-result.json"
         periodic_path = "logs/periodic-ci-example/10002/artifacts/nno-step-result.json"
+        policy = ("logs/periodic-ci-example/10002/artifacts/nno/network-operator-e2e-gpudirect/"
+                  "artifacts/nno-operator-tests-must-gather/nic-cluster-policy.yaml")
+        unrelated = "logs/periodic-ci-example/10002/artifacts/nic-cluster-policy.yaml"
 
         def page(params):
             prefix = params["prefix"]
-            paths = [path for path in (pr_path, periodic_path) if path.startswith(prefix)]
+            paths = [path for path in (pr_path, periodic_path, policy, unrelated) if path.startswith(prefix)]
             return {"items": [{"name": path} for path in paths]}
 
         with patch.object(collect, "_gcs_json", side_effect=page):
             with patch.object(collect, "_fetch_gcs_json", side_effect=gcs_step_result):
                 builds = collect.load_gcs(["700"], ["periodic-ci-example"])
         self.assertEqual({build["run"]["kind"] for build in builds}, {"presubmit", "periodic"})
+        periodic = next(build["run"] for build in builds if build["run"]["kind"] == "periodic")
+        self.assertEqual(periodic["must_gathers"], [{
+            "step": "network-operator-e2e-gpudirect",
+            "url": f"https://gcs.ci.openshift.org/gcs/{collect.BUCKET}/{policy}",
+        }])
 
     def test_gcs_filters_other_pr_jobs_but_keeps_rehearsals(self):
         job = "pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-deploy-cluster"

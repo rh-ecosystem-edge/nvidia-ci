@@ -27,15 +27,13 @@ jobs:
   generate-microshift-dashboard:
     if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci' || vars.MICROSHIFT_DASHBOARD_FLOW_ENABLE_SCHEDULED == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh_pages_branch || 'gh-pages' }}
+      queue: max
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
+      GH_PAGES_BRANCH: ${{ inputs.gh_pages_branch || 'gh-pages' }}
     steps:
-      - name: Set dynamic env vars
-        run: |
-          echo "GH_PAGES_BRANCH=${{ github.event.inputs.gh_pages_branch || 'gh-pages' }}" >> "$GITHUB_ENV"
-        env:
-          DASHBOARD_OUTPUT_DIR: ${{ env.DASHBOARD_OUTPUT_DIR }}
-
       - name: Checkout Code
         uses: actions/checkout@v6
         with:
@@ -65,23 +63,28 @@ jobs:
               --output-data "${{ env.DASHBOARD_OUTPUT_DIR }}/microshift_results.json"
 
       - name: Generate MicroShift dashboard
+        id: generate
         run: |
-          cd "${{ env.DASHBOARD_OUTPUT_DIR }}"
-          if git diff --exit-code microshift_results.json; then
+          if [[ -f "$DASHBOARD_OUTPUT_DIR/microshift.html" ]] &&
+             git -C "$DASHBOARD_OUTPUT_DIR" ls-files --error-unmatch microshift_results.json >/dev/null 2>&1 &&
+             git -C "$DASHBOARD_OUTPUT_DIR" diff --quiet -- microshift_results.json; then
             echo "No changes to MicroShift results file"
-          else
-            cd "${{ github.workspace }}"
-            PYTHONPATH=.github/scripts python -m microshift_dashboard.microshift \
-              generate-dashboard \
-                --input-data "${{ env.DASHBOARD_OUTPUT_DIR }}/microshift_results.json" \
-                --output-dashboard "${{ env.DASHBOARD_OUTPUT_DIR }}/microshift.html"
+            exit 0
           fi
+          mkdir -p pages-deploy
+          PYTHONPATH=.github/scripts python -m microshift_dashboard.microshift \
+            generate-dashboard \
+              --input-data "$DASHBOARD_OUTPUT_DIR/microshift_results.json" \
+              --output-dashboard pages-deploy/microshift.html
+          cp "$DASHBOARD_OUTPUT_DIR/microshift_results.json" pages-deploy/
+          echo 'rendered=true' >> "$GITHUB_OUTPUT"
 
       - name: Deploy HTML to GitHub Pages
+        if: steps.generate.outputs.rendered == 'true'
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: ${{ env.GH_PAGES_BRANCH }}
-          folder: ${{ env.DASHBOARD_OUTPUT_DIR }}
+          folder: pages-deploy
           clean: false
           force: false
 

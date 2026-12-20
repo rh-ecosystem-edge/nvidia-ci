@@ -1,0 +1,156 @@
+name: Publish operator run artifacts
+
+on:
+  schedule:
+    - cron: '45 5,17 * * *' # 05:45 and 17:45 UTC
+  workflow_dispatch:
+    inputs:
+      prow_build:
+        description: Prow build URL or bucket path for one run, or empty for discovery
+        type: string
+      reviewed_files:
+        description: Exact reviewed artifact paths for a single build, separated by spaces
+        type: string
+      lookback_days:
+        description: Days to search in discovery mode
+        default: 7
+        type: number
+      publish:
+        description: Publish configuration to Pages and the corresponding archive to GHCR
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  archive:
+    if: github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
+    env:
+      PACKAGE: ghcr.io/rh-ecosystem-edge/nvidia-ci-must-gather
+      PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: ${{ github.event_name == 'schedule' || inputs.publish }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install artifact dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt PyYAML==6.0.4
+
+      - name: Check out the published run index
+        if: env.PUBLISH == 'true' || inputs.prow_build == ''
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: operator-run-pages
+          persist-credentials: false
+
+      - name: Prepare run archives
+        id: prepare
+        shell: bash
+        env:
+          PROW_BUILD: ${{ inputs.prow_build }}
+          REVIEWED_FILES: ${{ inputs.reviewed_files }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || 7 }}
+        run: |
+          archives="$RUNNER_TEMP/operator-must-gathers"
+          mkdir -p "$archives"
+          if [[ -n "$PROW_BUILD" ]]; then
+            staging=$(mktemp -d)
+            trap 'rm -rf "$staging"' EXIT
+            tag=$(PYTHONPATH=.github/scripts python3 -m archive_must_gather \
+              --build "$PROW_BUILD" --files "$REVIEWED_FILES" --output "$staging")
+            mv "$staging" "$archives/$tag"
+          else
+            if [[ -n "$REVIEWED_FILES" ]]; then
+              printf 'A build URL is required with an explicit file list.\n' >&2
+              exit 1
+            fi
+            PYTHONPATH=.github/scripts python3 -m discover_operator_runs \
+              --index operator-run-pages/runs/index.json --output "$archives" \
+              --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT"
+          fi
+          shopt -s nullglob
+          candidates=("$archives"/build-*/index.json)
+          printf 'Prepared %s run archives.\n' "${#candidates[@]}" >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#candidates[@]} > 0 )); then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
+
+      - name: Publish run archives
+        id: packages
+        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          failed=false
+          count=0
+          for index in "$RUNNER_TEMP"/operator-must-gathers/build-*/index.json; do
+            archive_dir=${index%/*}
+            if bash .github/scripts/publish_operator_archive.sh "$archive_dir"; then
+              count=$((count + 1))
+            else
+              failed=true
+              printf '::error::Could not publish %s\n' "${archive_dir##*/}"
+            fi
+          done
+          printf 'count=%s\nfailed=%s\n' "$count" "$failed" >> "$GITHUB_OUTPUT"
+
+      - name: Read public package links
+        id: package_links
+        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint=/orgs/rh-ecosystem-edge/packages/container/nvidia-ci-must-gather
+          visibility=$(gh api "$endpoint" --jq '.visibility')
+          if [[ "$visibility" == public ]]; then
+            gh api --paginate --slurp "$endpoint/versions?per_page=100" > "$RUNNER_TEMP/operator-run-versions.json"
+          else
+            printf '[]\n' > "$RUNNER_TEMP/operator-run-versions.json"
+          fi
+
+      - name: Stage run pages and shared index
+        id: pages
+        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        shell: bash
+        env:
+          HAS_PACKAGE_LINKS: ${{ steps.package_links.outcome == 'success' }}
+        run: |
+          args=(--archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --deploy operator-runs-deploy)
+          if [[ "$HAS_PACKAGE_LINKS" == true ]]; then
+            args+=(--package-versions "$RUNNER_TEMP/operator-run-versions.json")
+          fi
+          PYTHONPATH=.github/scripts python3 -m publish_operator_run "${args[@]}"
+
+      - name: Publish run pages in one update
+        id: deploy
+        if: steps.pages.outcome == 'success'
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4
+        with:
+          branch: gh-pages
+          folder: operator-runs-deploy
+          clean: false
+          force: false
+
+      - name: Link to the published runs
+        if: steps.deploy.outcome == 'success'
+        run: printf '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report runs that need a retry
+        if: always() && (steps.prepare.outputs.discovery_failed == 'true' || steps.packages.outputs.failed == 'true')
+        run: exit 1

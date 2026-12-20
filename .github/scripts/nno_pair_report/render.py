@@ -95,8 +95,9 @@ def safe_report_data(data: dict[str, Any]) -> str:
 
 def load_template(name: str) -> str:
     directory = Path(__file__).parent
-    helpers = (directory / "driver_versions.js").read_text().rstrip()
-    return (directory / name).read_text().replace("__DRIVER_VERSION_HELPERS__", indent(helpers, "    "))
+    scripts = ("driver_versions.js", "../common/published_run_links.js", "run_artifacts.js")
+    helpers = "\n".join((directory / script).read_text().rstrip() for script in scripts)
+    return (directory / name).read_text().replace("__REPORT_HELPERS__", indent(helpers, "    "))
 
 
 def render_explorer_html(data: dict[str, Any], label: str) -> str:

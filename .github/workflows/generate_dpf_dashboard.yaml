@@ -29,14 +29,14 @@ jobs:
   generate-dpf-dashboard:
     if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh_pages_branch || 'gh-pages' }}
+      queue: max
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
+      GH_PAGES_BRANCH: ${{ inputs.gh_pages_branch || 'gh-pages' }}
+      JOB_LIMIT: ${{ inputs.job_limit || '2' }}
     steps:
-      - name: Set dynamic env vars
-        run: |
-          echo "GH_PAGES_BRANCH=${{ github.event.inputs.gh_pages_branch || 'gh-pages' }}" >> "$GITHUB_ENV"
-          echo "JOB_LIMIT=${{ github.event.inputs.job_limit || '2' }}" >> "$GITHUB_ENV"
-
       - name: Checkout Code
         uses: actions/checkout@v6
         with:
@@ -60,8 +60,8 @@ jobs:
       - name: Fetch DPF job results
         run: |
           PYTHONPATH=.github/scripts python -m dpf_dashboard.fetch_ci_data \
-            --output-data "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.json" \
-            --job-limit "${{ env.JOB_LIMIT }}"
+            --output-data "$DASHBOARD_OUTPUT_DIR/dpf_matrix.json" \
+            --job-limit "$JOB_LIMIT"
 
       - name: Generate DPF dashboard
         run: |
@@ -69,11 +69,16 @@ jobs:
             --input-data "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.json" \
             --output-html "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.html"
 
+      - name: Stage dashboard files
+        run: |
+          mkdir -p pages-deploy
+          cp "$DASHBOARD_OUTPUT_DIR/dpf_matrix.json" "$DASHBOARD_OUTPUT_DIR/dpf_matrix.html" pages-deploy/
+
       - name: Deploy to GitHub Pages
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: ${{ env.GH_PAGES_BRANCH }}
-          folder: ${{ env.DASHBOARD_OUTPUT_DIR }}
+          folder: pages-deploy
           clean: false
           force: false
 

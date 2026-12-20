@@ -16,13 +16,14 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from common import gcs_utils
+from common import gcs_utils, must_gather, prow_index
 
 from nno_pair_report import signed
 
 BUCKET = gcs_utils.GCS_BUCKET
 STEP_RESULT_NAME = "nno-step-result.json"
 STEP_RESULT_PREFIX = "nno-step-result-"
+NNO_POLICY_FILE = "nic-cluster-policy.yaml"
 PR_PATH = re.compile(
     r"^pr-logs/pull/(?P<repo>[^/]+)/(?P<pr>\d+)/(?P<job>[^/]+)/(?P<build>[^/]+)/"
 )
@@ -590,15 +591,29 @@ def _is_not_found(error: requests.HTTPError) -> bool:
     )
 
 
+def _nno_policy_link(path: str) -> dict[str, str] | None:
+    """Describe a live policy captured in a Prow step's gather directory."""
+    parts = path.rsplit("/", 6)
+    if len(parts) != 7:
+        return None
+    _, job_artifacts, _, step, step_artifacts, directory, filename = parts
+    if job_artifacts != "artifacts" or step_artifacts != "artifacts":
+        return None
+    if directory != must_gather.NNO_DIRECTORY or filename != NNO_POLICY_FILE:
+        return None
+    return {"step": step, "url": gcs_utils.build_public_artifact_url(path)}
+
+
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
-    """List sidecars and, for signed jobs, requests and Prow outcomes."""
-    names = "{nno-step-result*.json,nno-doca2-signed-request.json,nno-discovery-result.json,nno-signed-driver-images.json,started.json,finished.json}"
-    pattern = f"{prefix}**/" + (names if include_metadata else "nno-step-result*.json")
+    """List NNO results, gather evidence, and signed job metadata."""
+    names = ["nno-step-result*.json", NNO_POLICY_FILE]
+    if include_metadata:
+        names.extend((signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json"))
+    pattern = f"{prefix}**/{{{','.join(names)}}}"
     if gcs_utils.gcsweb_enabled():
         # The curated client implements only *, ** and ?. Apply the name filter
         # locally instead of relying on GCS's brace expansion in that backend.
-        if include_metadata:
-            pattern = f"{prefix}**/*.json"
+        pattern = f"{prefix}**/*"
         paths = [item["name"] for item in gcs_utils.list_gcsweb_objects(prefix, pattern)]
     else:
         paths = []
@@ -612,39 +627,14 @@ def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) ->
             page_token = page.get("nextPageToken", "")
             if not page_token:
                 break
-    return sorted(path for path in paths if _is_report_artifact(path, include_metadata))
+    policy_suffix = f"/{NNO_POLICY_FILE}"
+    return sorted(path for path in paths if _is_report_artifact(path, include_metadata)
+                  or path.endswith(policy_suffix))
 
 
 def list_presubmit_builds(job: str, max_builds: int | None) -> list[str]:
     """Resolve Prow's per-job index without depending on PR merge events."""
-    if not re.fullmatch(r"pull-[A-Za-z0-9_.-]+", job):
-        raise ValueError(f"invalid presubmit job name: {job}")
-    prefix = f"pr-logs/directory/{job}/"
-    items, token = [], ""
-    while True:
-        params = {"prefix": prefix, "matchGlob": prefix + "*.txt", "maxResults": "1000",
-                  "fields": "items(name,metadata),nextPageToken"}
-        if token:
-            params["pageToken"] = token
-        page = _gcs_json(params)
-        items.extend(page.get("items", []))
-        token = page.get("nextPageToken", "")
-        if not token:
-            break
-    builds = set()
-    for item in items:
-        filename = item["name"].removeprefix(prefix)
-        if not re.fullmatch(r"\d+\.txt", filename):
-            continue
-        link = item.get("metadata", {}).get("x-goog-meta-link", "")
-        match = re.fullmatch(
-            rf"gs://{re.escape(BUCKET)}/(pr-logs/pull/rh-ecosystem-edge_nvidia-ci/\d+/"
-            + re.escape(job) + "/" + re.escape(filename[:-4]) + ")", link,
-        )
-        if not match:
-            raise ValueError(f"invalid Prow job index link: {item['name']}")
-        builds.add(match[1])
-    return sorted(builds, key=lambda path: int(path.rsplit("/", 1)[-1]), reverse=True)[:max_builds]
+    return prow_index.list_presubmit_builds(job, max_builds, fetch_page=_gcs_json)
 
 
 def _matches_presubmit_job(path: str, job_name: str) -> bool:
@@ -734,20 +724,29 @@ def load_gcs(
             )
 
     grouped: dict[str, list[str]] = {}
+    policies: dict[str, list[dict[str, str]]] = {}
+    policy_suffix = f"/{NNO_POLICY_FILE}"
     for path in sorted(paths):
         identity = source_identity(path)
         if identity is None:
             continue
-        grouped.setdefault(identity["build_path"], []).append(path)
+        build_path = identity["build_path"]
+        if path.endswith(policy_suffix):
+            if policy := _nno_policy_link(path):
+                policies.setdefault(build_path, []).append(policy)
+        else:
+            grouped.setdefault(build_path, []).append(path)
 
     builds = []
     for build_path, step_paths in sorted(grouped.items()):
         try:
-            step_records = [(path, _fetch_gcs_json(path)) for path in sorted(step_paths)]
+            step_records = [(path, _fetch_gcs_json(path)) for path in step_paths]
             build = normalize_artifacts(step_records, step_records[0][0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)
             continue
+        if build_path in policies:
+            build["run"]["must_gathers"] = policies[build_path]
         try:
             started = _fetch_gcs_json(f"{build_path}/started.json")
         except requests.HTTPError as error:

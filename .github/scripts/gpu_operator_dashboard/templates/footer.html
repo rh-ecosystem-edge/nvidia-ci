@@ -1,5 +1,12 @@
   <div class="last-updated">
     Last updated: {LAST_UPDATED}
   </div>
+  <script>
+    {published_run_links}
+    showPublishedRunIndex();
+    for (const target of document.querySelectorAll("[data-operator-run]")) {
+      addPublishedRunLinks(target, target.dataset.operatorRun, {label: `${target.dataset.version} configuration`});
+    }
+  </script>
 </body>
 </html>

@@ -7,7 +7,7 @@ from unittest import mock, TestCase
 from gpu_operator_dashboard.fetch_ci_data import (
     apply_manual_notes, merge_and_save_results, process_tests_for_pr,
     OCP_FULL_VERSION,
-    GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_SUCCESS, STATUS_FAILURE,
+    GPU_OPERATOR_VERSION, DRIVER_BRANCH, CLUSTER_POLICY_URL, STATUS_SUCCESS, STATUS_FAILURE,
     STATUS_ABORTED)
 
 # Testing final logic of generate_ci_dashboard.py which stores the JSON test data
@@ -513,9 +513,10 @@ class TestManualNotes(TestCase):
 
 class TestProcessTestsForOpenShiftFive(TestCase):
     @mock.patch('gpu_operator_dashboard.fetch_ci_data.fetch_gcs_file_content')
-    @mock.patch('gpu_operator_dashboard.fetch_ci_data.fetch_pr_files')
-    def test_groups_openshift_5_build_by_minor_version(self, mock_fetch_pr_files, mock_fetch_content):
-        """A 5.0 job is fetched, grouped, and linked without losing exact versions."""
+    @mock.patch('gpu_operator_dashboard.fetch_ci_data.http_get_json')
+    @mock.patch.dict(os.environ, {'PROW_TOKEN': ''})
+    def test_groups_openshift_5_build_by_minor_version(self, mock_list, mock_fetch_content):
+        """Collect the versions and the live policy link with two filtered listings."""
         job_name = (
             'pull-ci-rh-ecosystem-edge-nvidia-ci-main-'
             '5.0-stable-nvidia-gpu-operator-e2e-26-3-x'
@@ -528,9 +529,18 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         )
         ocp_file = {'name': f'{artifact_path}/ocp.version'}
         gpu_file = {'name': f'{artifact_path}/operator.version'}
+        policy_path = f'{artifact_path}/gpu-operator-tests-must-gather/gpu-must-gather/cluster_policy.yaml'
+        policy_file = {'name': policy_path}
+        unfinished_policy = {'name': policy_path.replace('/100/artifacts/', '/101/artifacts/')}
+        unrelated_policy = {'name': f'{artifact_path}/example/cluster_policy.yaml'}
 
-        mock_fetch_pr_files.return_value = (
-            [finished_file], [ocp_file], [gpu_file], [])
+        def listing(_url, params, headers):
+            if params['matchGlob'] == '**/finished.json':
+                return {'items': [finished_file]}
+            self.assertIn('ocp.version,operator.version,driver.branches,cluster_policy.yaml', params['matchGlob'])
+            return {'items': [ocp_file, gpu_file, policy_file, unfinished_policy, unrelated_policy]}
+
+        mock_list.side_effect = listing
 
         def file_content(path):
             if path.endswith('finished.json'):
@@ -552,11 +562,14 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         results_by_ocp = {}
         process_tests_for_pr('123', results_by_ocp)
 
+        self.assertEqual(mock_list.call_count, 2)
         self.assertEqual(list(results_by_ocp), ['5.0'])
         release_tests = results_by_ocp['5.0']['release_tests']
         self.assertEqual(len(release_tests), 1)
         self.assertEqual(release_tests[0][OCP_FULL_VERSION], '5.0.2')
         self.assertEqual(release_tests[0][GPU_OPERATOR_VERSION], '26.3.3')
+        self.assertEqual(release_tests[0][CLUSTER_POLICY_URL],
+                         f'https://gcs.ci.openshift.org/gcs/test-platform-results-public/{policy_path}')
         self.assertIn(job_name, release_tests[0]['prow_job_url'])
         self.assertIn(job_history_url, results_by_ocp['5.0']['job_history_links'])
 

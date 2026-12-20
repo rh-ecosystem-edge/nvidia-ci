@@ -5,13 +5,15 @@ import semver
 
 from typing import Dict, List, Any
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from common.utils import logger
 from common.templates import load_template
 from common.html_builders import build_toc, build_notes
 from common.validation import has_valid_semantic_versions
 from gpu_operator_dashboard.fetch_ci_data import (
-    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_ABORTED)
+    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, CLUSTER_POLICY_URL, STATUS_ABORTED)
 
 
 DEFAULT_TITLE = "Test Matrix: NVIDIA GPU Operator on Red Hat OpenShift"
@@ -26,6 +28,8 @@ def build_topbar(sibling_url: str, sibling_label: str) -> str:
     """Build a navigation bar with back link on the left and external links on the right."""
     back_link = '<a href="index.html" style="color:#009688; text-decoration:underline; text-underline-offset:2px;">&#8592; Back</a>'
     links = []
+    links.append('<a href="runs/" data-operator-runs-index hidden '
+                 'style="color:#009688; text-underline-offset:2px;">All runs</a>')
     for url, label in TOPBAR_LINKS:
         safe_url = html.escape(url, quote=True)
         safe_label = html.escape(label)
@@ -104,6 +108,8 @@ def generate_test_matrix(ocp_data: Dict[str, Dict[str, Any]], title: str = DEFAU
         html_content += table_block
 
     footer_template = load_template("footer.html")
+    run_links = Path(__file__).parent.parent / "common" / "published_run_links.js"
+    footer_template = footer_template.replace("{published_run_links}", run_links.read_text(encoding="utf-8"))
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     footer_template = footer_template.replace("{LAST_UPDATED}", now_str)
     html_content += footer_template
@@ -174,14 +180,27 @@ def build_catalog_table_rows(regular_results: List[Dict[str, Any]], show_driver_
 
         # Build clickable links for GPU versions with appropriate styling
         gpu_links = []
+        policy_links = []
         for r in sorted_results:
             if r["final_status"] == "SUCCESS":
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="success-link">{r[GPU_OPERATOR_VERSION]}</a>'
             else:
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="failed-link">{r[GPU_OPERATOR_VERSION]} (Failed)</a>'
             gpu_links.append(link)
+            version = html.escape(r[GPU_OPERATOR_VERSION], quote=True)
+            policy_link = "—"
+            if policy_url := r.get(CLUSTER_POLICY_URL):
+                policy_link = (f'<a href="{html.escape(policy_url, quote=True)}" '
+                               f'target="_blank" rel="noopener noreferrer">{version} ClusterPolicy</a>')
+            build_path = urlsplit(r["prow_job_url"]).path.split("/artifacts/", 1)[0]
+            build_id = build_path.rstrip("/").rsplit("/", 1)[-1]
+            if "/pr-logs/pull/" in build_path and build_id.isascii() and build_id.isdecimal():
+                policy_link = (f'<span data-operator-run="{build_id}" data-version="{version}">'
+                               f'{policy_link}</span>')
+            policy_links.append(policy_link)
 
         gpu_links_html = ", ".join(gpu_links)
+        policy_links_html = ", ".join(policy_links) or "—"
 
         driver_branch_cell = ""
         if show_driver_branch:
@@ -208,6 +227,7 @@ def build_catalog_table_rows(regular_results: List[Dict[str, Any]], show_driver_
         <tr>
           <td class="version-cell">{ocp_full}</td>
           <td>{gpu_links_html}</td>{driver_branch_cell}
+          <td>{policy_links_html}</td>
         </tr>
         """
 
