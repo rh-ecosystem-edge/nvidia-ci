@@ -26,13 +26,11 @@ const (
 	GPUClusterName = "gpu-cluster"
 
 	// GPUClusterAPIGroup, GPUClusterAPIVersion and GPUClusterResource identify the
-	// GPUCluster CRD (nvidia.com/v1alpha1, resource "gpuclusters"). A generated Go type for
-	// GPUCluster is not yet available in the vendored github.com/NVIDIA/gpu-operator module,
-	// so GPUClusterBuilder interacts with it as an unstructured/dynamic resource using these.
+	// GPUCluster CRD (nvidia.com/v1alpha1, resource "gpuclusters") for discovery.
+	// GPUClusterBuilder uses the generated Go type from the vendored GPU Operator module.
 	GPUClusterAPIGroup   = "nvidia.com"
 	GPUClusterAPIVersion = "v1alpha1"
 	GPUClusterResource   = "gpuclusters"
-	GPUClusterKind       = "GPUCluster"
 
 	// NativeDRAOwnerLabelKey/NativeDRAOwnerLabelValue mark an NVIDIADriver object as created
 	// by this test suite's native-dra testcase. NVIDIADriver has no enforced/well-known name

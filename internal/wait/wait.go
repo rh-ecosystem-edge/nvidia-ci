@@ -138,14 +138,21 @@ func GPUClusterReady(apiClient *clients.Settings, gpuClusterName string, pollInt
 				return false, err
 			}
 
-			state := gpuClusterBuilder.State()
-			if state == stateReady {
-				glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is now in %s state", gpuClusterName, state)
+			if gpuClusterBuilder.Object != nil && gpuClusterBuilder.Object.Status.State == stateReady {
+				glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is now in %s state",
+					gpuClusterName, gpuClusterBuilder.Object.Status.State)
 
 				return true, nil
 			}
 
-			glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is currently in %q state", gpuClusterName, state)
+			if gpuClusterBuilder.Object == nil {
+				glog.V(gpuparams.GpuLogLevel).Info("GPUCluster object is nil")
+
+				return false, nil
+			}
+
+			glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is currently in %s state",
+				gpuClusterName, gpuClusterBuilder.Object.Status.State)
 
 			return false, nil
 		})

@@ -2,33 +2,22 @@ package nvidiagpu
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	nvidiagpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/msg"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sjson "k8s.io/apimachinery/pkg/util/json"
 	apiwait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/dynamic"
+	goclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-// gpuClusterGVR identifies the GPUCluster CRD (nvidia.com/v1alpha1, resource "gpuclusters").
-// A generated Go type for GPUCluster is not yet available in the vendored
-// github.com/NVIDIA/gpu-operator module, so GPUClusterBuilder interacts with it as a
-// dynamic/unstructured resource instead of a typed struct (unlike ClusterPolicy/NVIDIADriver).
-var gpuClusterGVR = schema.GroupVersionResource{
-	Group:    GPUClusterAPIGroup,
-	Version:  GPUClusterAPIVersion,
-	Resource: GPUClusterResource,
-}
 
 // IsGPUClusterCRDServed returns true if the GPUCluster CRD is being served by the API server.
 // This is used to distinguish GPU Operator versions >= 26.7.0 (which introduce GPUCluster)
@@ -63,9 +52,9 @@ func IsGPUClusterCRDServed(apiClient *clients.Settings) (bool, error) {
 // stack, replacing ClusterPolicy's driver/DRA-driver management for that mode.
 type GPUClusterBuilder struct {
 	// Definition used to create the object with the minimum set of required elements.
-	Definition *unstructured.Unstructured
+	Definition *nvidiagpuv1alpha1.GPUCluster
 	// Object is the created object on the cluster.
-	Object *unstructured.Unstructured
+	Object *nvidiagpuv1alpha1.GPUCluster
 	// apiClient is used to interact with the cluster.
 	apiClient *clients.Settings
 	// errorMsg is processed before the object is created.
@@ -79,27 +68,25 @@ type GPUClusterBuilder struct {
 func NewGPUClusterBuilderFromObjectString(apiClient *clients.Settings, almExample string) *GPUClusterBuilder {
 	glog.V(100).Infof("Initializing new GPUClusterBuilder structure from almExample string")
 
-	gpuClusterExample, err := olm.GetALMExampleByKind(almExample, GPUClusterKind)
+	var gpuCluster nvidiagpuv1alpha1.GPUCluster
+
+	gpuClusterExample, err := olm.GetALMExampleByKind(almExample, nvidiagpuv1alpha1.GPUClusterCRDName)
 	if err != nil {
-		return newGPUClusterBuilder(apiClient, nil, err)
+		return newGPUClusterBuilder(apiClient, &gpuCluster, err)
 	}
 
-	var fields map[string]interface{}
-	if err := json.Unmarshal(gpuClusterExample, &fields); err != nil {
-		return newGPUClusterBuilder(apiClient, nil, fmt.Errorf("failed to unmarshal GPUCluster alm-example: %w", err))
+	if err := k8sjson.Unmarshal(gpuClusterExample, &gpuCluster); err != nil {
+		return newGPUClusterBuilder(apiClient, &gpuCluster, fmt.Errorf("failed to unmarshal GPUCluster alm-example: %w", err))
 	}
 
-	gpuCluster := &unstructured.Unstructured{Object: fields}
-	gpuCluster.SetAPIVersion(fmt.Sprintf("%s/%s", GPUClusterAPIGroup, GPUClusterAPIVersion))
-	gpuCluster.SetKind(GPUClusterKind)
-	gpuCluster.SetName(GPUClusterName)
-	gpuCluster.SetNamespace("")
+	gpuCluster.Name = GPUClusterName
+	gpuCluster.Namespace = ""
 
-	return newGPUClusterBuilder(apiClient, gpuCluster, nil)
+	return newGPUClusterBuilder(apiClient, &gpuCluster, nil)
 }
 
 func newGPUClusterBuilder(
-	apiClient *clients.Settings, gpuCluster *unstructured.Unstructured, err error) *GPUClusterBuilder {
+	apiClient *clients.Settings, gpuCluster *nvidiagpuv1alpha1.GPUCluster, err error) *GPUClusterBuilder {
 	builder := &GPUClusterBuilder{
 		apiClient:  apiClient,
 		Definition: gpuCluster,
@@ -120,21 +107,16 @@ func newGPUClusterBuilder(
 	return builder
 }
 
-// resourceClient returns the dynamic ResourceInterface used to CRUD GPUCluster objects.
-// GPUCluster is cluster-scoped, so no namespace is set.
-func (builder *GPUClusterBuilder) resourceClient() dynamic.ResourceInterface {
-	return builder.apiClient.Resource(gpuClusterGVR)
-}
-
 // Get returns the GPUCluster object if found.
-func (builder *GPUClusterBuilder) Get() (*unstructured.Unstructured, error) {
+func (builder *GPUClusterBuilder) Get() (*nvidiagpuv1alpha1.GPUCluster, error) {
 	if valid, err := builder.validate(); !valid {
 		return nil, err
 	}
 
-	glog.V(100).Infof("Collecting GPUCluster object %s", builder.Definition.GetName())
+	glog.V(100).Infof("Collecting GPUCluster object %s", builder.Definition.Name)
 
-	gpuCluster, err := builder.resourceClient().Get(context.TODO(), builder.Definition.GetName(), metav1.GetOptions{})
+	gpuCluster := &nvidiagpuv1alpha1.GPUCluster{}
+	err := builder.apiClient.Get(context.TODO(), goclient.ObjectKey{Name: builder.Definition.Name}, gpuCluster)
 	if err != nil {
 		glog.V(100).Infof("GPUCluster object %s doesn't exist", builder.Definition.GetName())
 
@@ -152,14 +134,11 @@ func PullGPUCluster(apiClient *clients.Settings, name string) (*GPUClusterBuilde
 		return nil, fmt.Errorf("GPUCluster 'name' cannot be empty")
 	}
 
-	def := &unstructured.Unstructured{}
-	def.SetAPIVersion(fmt.Sprintf("%s/%s", GPUClusterAPIGroup, GPUClusterAPIVersion))
-	def.SetKind(GPUClusterKind)
-	def.SetName(name)
-
 	builder := &GPUClusterBuilder{
-		apiClient:  apiClient,
-		Definition: def,
+		apiClient: apiClient,
+		Definition: &nvidiagpuv1alpha1.GPUCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+		},
 	}
 
 	if !builder.Exists() {
@@ -201,7 +180,7 @@ func (builder *GPUClusterBuilder) Delete() (*GPUClusterBuilder, error) {
 		return builder, nil
 	}
 
-	err := builder.resourceClient().Delete(context.TODO(), builder.Definition.GetName(), metav1.DeleteOptions{})
+	err := builder.apiClient.Delete(context.TODO(), builder.Object)
 	if err != nil && !k8serrors.IsNotFound(err) {
 		return builder, fmt.Errorf("cannot delete GPUCluster: %w", err)
 	}
@@ -259,9 +238,9 @@ func (builder *GPUClusterBuilder) Create() (*GPUClusterBuilder, error) {
 		return builder, nil
 	}
 
-	created, err := builder.resourceClient().Create(context.TODO(), builder.Definition, metav1.CreateOptions{})
+	err := builder.apiClient.Create(context.TODO(), builder.Definition)
 	if err == nil {
-		builder.Object = created
+		builder.Object = builder.Definition
 	}
 
 	return builder, err
@@ -278,13 +257,11 @@ func (builder *GPUClusterBuilder) Update() (*GPUClusterBuilder, error) {
 
 	glog.V(100).Infof("Updating the GPUCluster %s", builder.Definition.GetName())
 
-	updated, err := builder.resourceClient().Update(context.TODO(), builder.Definition, metav1.UpdateOptions{})
-	if err != nil {
+	if err := builder.apiClient.Update(context.TODO(), builder.Definition); err != nil {
 		return builder, fmt.Errorf("cannot update GPUCluster: %w", err)
 	}
 
-	builder.Object = updated
-	builder.Definition = updated
+	builder.Object = builder.Definition
 
 	return builder, nil
 }
@@ -305,24 +282,13 @@ func (builder *GPUClusterBuilder) WithFeatureGate(name string, enabled bool) *GP
 
 	glog.V(100).Infof("Setting GPUCluster %s feature gate '%s' to %v", builder.Definition.GetName(), name, enabled)
 
-	err := unstructured.SetNestedField(builder.Definition.Object, enabled, "spec", "draDriver", "featureGates", name)
-	if err != nil {
-		builder.errorMsg = fmt.Sprintf("error setting GPUCluster feature gate '%s': %s", name, err.Error())
+	if builder.Definition.Spec.DRADriver.FeatureGates == nil {
+		builder.Definition.Spec.DRADriver.FeatureGates = map[string]bool{}
 	}
+
+	builder.Definition.Spec.DRADriver.FeatureGates[name] = enabled
 
 	return builder
-}
-
-// State returns the GPUCluster's status.state field ("ready", "notReady", "disabled", or ""
-// if the object or field is not present).
-func (builder *GPUClusterBuilder) State() string {
-	if builder.Object == nil {
-		return ""
-	}
-
-	state, _, _ := unstructured.NestedString(builder.Object.Object, "status", "state")
-
-	return state
 }
 
 // validate checks that the builder and its definition are properly initialized before
