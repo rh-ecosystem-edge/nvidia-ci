@@ -94,20 +94,16 @@ def fetch_junit_xml(bucket: str, path: str) -> str | None:
     """Fetch JUnit XML, returning None only when GCS reports HTTP 404."""
     try:
         return fetch_file_from_gcs(bucket, path)
-    except requests.RequestException as error:
-        response = getattr(error, "response", None)
-        if isinstance(error, requests.HTTPError) and response is not None and response.status_code == 404:
+    except requests.HTTPError as error:
+        if error.response is not None and error.response.status_code == 404:
             logger.info("JUnit XML artifact not found at %s", path)
             return None
-        raise RuntimeError(f"Failed to fetch JUnit XML artifact at {path}") from error
+        raise
 
 
 def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
     """Extract the first failed testcase from a JUnit XML artifact."""
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as error:
-        raise ValueError(f"Invalid JUnit XML artifact: {error}") from error
+    root = ET.fromstring(xml_text)
 
     for testcase in root.iter("testcase"):
         failure = testcase.find("failure")
