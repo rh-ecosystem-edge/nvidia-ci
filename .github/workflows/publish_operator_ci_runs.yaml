@@ -1,4 +1,4 @@
-name: Publish operator run artifacts
+name: Publish operator CI runs and refresh NNO dashboard
 
 on:
   schedule:
