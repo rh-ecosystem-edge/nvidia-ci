@@ -242,26 +242,22 @@ ERROR: <the specific error message from the log, max 150 chars>"""
         "temperature": 0.1,
         "max_tokens": 128,
     }
-    try:
-        response = requests.post(
-            f"{LLAMA_CPP_URL}/chat/completions", json=payload, timeout=120,
-        )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"].strip()
-    except requests.RequestException:
-        logger.warning("llama.cpp fallback unavailable", exc_info=True)
-        return None
+    response = requests.post(
+        f"{LLAMA_CPP_URL}/chat/completions", json=payload, timeout=120,
+    )
+    response.raise_for_status()
+    content = response.json()["choices"][0]["message"]["content"].strip()
     category_match = re.search(r"CATEGORY:\s*(.+)", content)
     error_match = re.search(r"ERROR:\s*(.+)", content)
-    if category_match and error_match:
-        category = category_match.group(1).strip()
-        if category not in valid_categories:
-            category = "Test Failed"
-        return {
-            "root_cause_category": f"[AI] {category}",
-            "root_cause": error_match.group(1).strip()[:200],
-        }
-    return None
+    if not category_match or not error_match:
+        raise ValueError("llama.cpp fallback response missing CATEGORY or ERROR")
+    category = category_match.group(1).strip()
+    if category not in valid_categories:
+        category = "Test Failed"
+    return {
+        "root_cause_category": f"[AI] {category}",
+        "root_cause": error_match.group(1).strip()[:200],
+    }
 
 
 def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> str:
