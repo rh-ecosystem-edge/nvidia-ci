@@ -201,61 +201,86 @@ def extract_key_errors(log: str) -> dict:
     }
 
 
-def ai_fallback_detect_error(log: str) -> dict | None:
-    """AI fallback when deterministic patterns miss the root cause."""
-    valid_categories = {
-        "Image Pull Failed", "Out of Memory", "Connection Error",
-        "Timeout", "Test Failed", "Unknown",
-    }
-    lines = log.split("\n")
-    error_lines = []
-    error_keywords = ["error", "failed", "fatal", "unable", "timeout", "refused",
-                      "backoff", "crash", "panic", "oom"]
-    for i, line in enumerate(lines):
-        if any(keyword in line.lower() for keyword in error_keywords):
-            start = max(0, i - 1)
-            end = min(len(lines), i + 2)
-            for j in range(start, end):
-                clean = re.sub(r"\x1b\[[0-9;]*m", "", lines[j])[:200]
-                if clean.strip() and clean not in error_lines:
-                    error_lines.append(clean)
-    error_lines.append("\n--- FINAL OUTPUT ---")
-    for line in lines[-30:]:
-        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)[:200]
-        if clean.strip():
-            error_lines.append(clean)
-    log_excerpt = "\n".join(error_lines[-50:])[:3000]
-    detect_prompt = """You are analyzing a GPU Operator e2e test failure log.
+AI_FALLBACK_CATEGORIES = frozenset({
+    "Image Pull Failed", "Out of Memory", "Connection Error",
+    "Timeout", "Test Failed", "Unknown",
+})
+
+AI_FALLBACK_PROMPT = """You are analyzing a GPU Operator e2e test failure log.
 Find the MOST SPECIFIC error — not just "failed" but WHY it failed.
 
 Respond with ONLY these 2 lines (no other text):
 CATEGORY: <one of: Image Pull Failed, Out of Memory, Connection Error, Timeout, Test Failed, Unknown>
 ERROR: <the specific error message from the log, max 150 chars>"""
-    payload = {
+
+
+def _fallback_error_lines(log: str) -> list[str]:
+    """Select unique error lines and the final output for the fallback prompt."""
+    lines = strip_ansi(log).splitlines()
+    keywords = ("error", "failed", "fatal", "unable", "timeout", "refused",
+                "backoff", "crash", "panic", "oom")
+    selected: list[str] = []
+    seen: set[str] = set()
+
+    def add_line(line: str) -> None:
+        clean = line[:200]
+        if clean.strip() and clean not in seen:
+            seen.add(clean)
+            selected.append(clean)
+
+    for index, line in enumerate(lines):
+        if any(keyword in line.lower() for keyword in keywords):
+            for context_index in range(max(0, index - 1), min(len(lines), index + 2)):
+                add_line(lines[context_index])
+
+    selected.append("\n--- FINAL OUTPUT ---")
+    for line in lines[-30:]:
+        clean = line[:200]
+        if clean.strip():
+            selected.append(clean)
+
+    return selected[-50:]
+
+
+def _fallback_payload(log: str) -> dict:
+    """Build the concise fallback request payload."""
+    log_excerpt = "\n".join(_fallback_error_lines(log))[:3000]
+    return {
         "model": LLAMA_CPP_MODEL,
         "messages": [
-            {"role": "system", "content": detect_prompt},
+            {"role": "system", "content": AI_FALLBACK_PROMPT},
             {"role": "user", "content": f"Find the root cause error in this log:\n\n{log_excerpt}"},
         ],
         "temperature": 0.1,
         "max_tokens": 128,
     }
-    response = requests.post(
-        f"{LLAMA_CPP_URL}/chat/completions", json=payload, timeout=120,
-    )
-    response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"].strip()
+
+
+def _parse_fallback_content(content: str) -> dict:
+    """Parse and validate the two-line fallback response."""
     category_match = re.search(r"CATEGORY:\s*(.+)", content)
     error_match = re.search(r"ERROR:\s*(.+)", content)
     if not category_match or not error_match:
         raise ValueError("llama.cpp fallback response missing CATEGORY or ERROR")
+
     category = category_match.group(1).strip()
-    if category not in valid_categories:
+    if category not in AI_FALLBACK_CATEGORIES:
         category = "Test Failed"
+
     return {
         "root_cause_category": f"[AI] {category}",
         "root_cause": error_match.group(1).strip()[:200],
     }
+
+
+def ai_fallback_detect_error(log: str) -> dict:
+    """Use the local model to identify an error missed by deterministic extraction."""
+    response = requests.post(
+        f"{LLAMA_CPP_URL}/chat/completions", json=_fallback_payload(log), timeout=120,
+    )
+    response.raise_for_status()
+    content = response.json()["choices"][0]["message"]["content"].strip()
+    return _parse_fallback_content(content)
 
 
 def extract_relevant_log(log: str, key_errors: dict, max_chars: int = 2000) -> str:
@@ -370,9 +395,8 @@ def main():
 
         if key_errors.get("root_cause_category") == "Unknown":
             ai_result = ai_fallback_detect_error(build_log)
-            if ai_result:
-                key_errors["root_cause"] = ai_result["root_cause"]
-                key_errors["root_cause_category"] = ai_result["root_cause_category"]
+            key_errors["root_cause"] = ai_result["root_cause"]
+            key_errors["root_cause_category"] = ai_result["root_cause_category"]
 
         summary = summarize_with_llama_cpp(job_name, build_log, key_errors)
 
