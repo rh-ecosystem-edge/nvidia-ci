@@ -16,13 +16,14 @@ Outputs: summary, error_message via GitHub Actions step outputs.
 import os
 import re
 import sys
-import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import uuid
 from pathlib import Path
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from common.utils import get_logger
@@ -30,6 +31,16 @@ from common.utils import get_logger
 logger = get_logger(__name__)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+_gcs_retry = Retry(
+    total=3,
+    backoff_factor=1.0,
+    status_forcelist=[429, 500, 502, 503, 504],
+    respect_retry_after_header=True,
+)
+_gcs_session = requests.Session()
+_gcs_session.mount("https://", HTTPAdapter(max_retries=_gcs_retry))
 
 
 def strip_ansi(text: str) -> str:
@@ -42,8 +53,6 @@ DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
 LLAMA_CPP_MODEL = os.environ.get("LLAMA_CPP_MODEL", "Qwen3-1.7B-Q8_0")
 LLAMA_CPP_URL = os.environ.get("LLAMA_CPP_URL", "http://localhost:8080/v1")
 JUNIT_FILENAME = "gpu_suite_test_junit.xml"
-JUNIT_RETRY_ATTEMPTS = 3
-JUNIT_RETRY_DELAY = 1.0
 SYSTEM_PROMPT = """Summarize this NVIDIA GPU Operator end-to-end test failure in 1-2 sentences.
 
 Mention the failed test and the key error. Focus only on the GPU test failure and ignore infrastructure noise.
@@ -65,7 +74,7 @@ def set_github_output(name: str, value: str):
 def fetch_file_from_gcs(bucket: str, path: str) -> str:
     """Fetch a file from GCS. Raises on failure."""
     url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{urllib.parse.quote(path, safe='')}"
-    response = requests.get(url, params={"alt": "media"}, timeout=60)
+    response = _gcs_session.get(url, params={"alt": "media"}, timeout=60)
     response.raise_for_status()
     return response.text
 
@@ -94,25 +103,14 @@ def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str
 
 
 def fetch_junit_xml(bucket: str, path: str) -> str | None:
-    """Fetch JUnit XML, retrying transient GCS 503 responses."""
-    delay = JUNIT_RETRY_DELAY
-    for attempt in range(1, JUNIT_RETRY_ATTEMPTS + 1):
-        try:
-            return fetch_file_from_gcs(bucket, path)
-        except requests.HTTPError as error:
-            response = error.response
-            if response is not None and response.status_code == 404:
-                logger.info("JUnit XML artifact not found at %s", path)
-                return None
-            if response is not None and response.status_code == 503 and attempt < JUNIT_RETRY_ATTEMPTS:
-                logger.warning(
-                    "GCS returned HTTP 503 for %s; retrying in %.1f seconds",
-                    path, delay,
-                )
-                time.sleep(delay)
-                delay *= 2
-                continue
-            raise
+    """Fetch JUnit XML, treating HTTP 404 as an unavailable artifact."""
+    try:
+        return fetch_file_from_gcs(bucket, path)
+    except requests.HTTPError as error:
+        if error.response is not None and error.response.status_code == 404:
+            logger.info("JUnit XML artifact not found at %s", path)
+            return None
+        raise
 
 
 def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
