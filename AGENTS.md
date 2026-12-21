@@ -10,6 +10,13 @@ Golang + Ginkgo automation/CI framework for testing NVIDIA GPU Operator and Netw
 
 For planning or delivering NVIDIA feature verification and automation, start with [docs/feature-verification-workflow.md](docs/feature-verification-workflow.md). The `nvidia-verification` skill is the main coordinator; invoke a phase skill directly only when its phase and scope are already clear. This file remains the authority for repository-specific commands, layout, and test mechanics; the workflow links here instead of duplicating them.
 
+AI agents must give every commit subject and pull-request title one of these prefixes:
+
+- `<PROJECT>-<number>: <description>`
+- `NO-JIRA: <description>`
+
+Dependabot and `github-actions` bot users are exempt from this rule.
+
 ## Companion CI repository
 
 The Prow jobs that run this repository live in the separate upstream repository [`openshift/release`](https://github.com/openshift/release). Use the companion repository when work may affect test suite names, labels, commands, dependencies, `TEST_FEATURES`, `TEST_LABELS`, Ginkgo labels, `scripts/test-runner.sh`, `make run-tests`, test images, OpenShift versions, branch variants, job scheduling, Prow, ci-operator, presubmits, or periodics.
@@ -110,6 +117,21 @@ make generate               # runs mockgen + go generate
 # Build container image
 make build-container-image  # podman build
 ```
+
+## Error handling
+
+- Treat failure as part of a function or command contract. Before you write a call, decide what failure means to callers.
+- Preserve the true outcome of an operation. Do not replace an error with empty data, fake success, or silent continuation.
+- Give each error one owner. The owner either handles the error or propagates it to a caller that can handle it.
+- Handle an error only at the first boundary where handling can change the outcome. Do not handle the same error again at another layer.
+- Meaningful handling changes the outcome or ends the flow with actionable information. Retry, declared fallback, and terminal user-visible error are examples.
+- Do not treat logging as error handling. Logging may support an error report, but it does not complete handling.
+- Preserve the useful information in the original error. Wrap or translate an error only when the new error adds context.
+- Never include secrets in error text.
+- Distinguish expected operational conditions from bugs and invalid states. Handle expected conditions. Let bugs and invalid states fail.
+- If a design permits partial success, identify that state explicitly. Do not hide a failed subtask inside a successful result.
+- Do not let cleanup mask the primary error. Preserve important cleanup failures separately, for example by joining errors.
+- Never copy a bad pattern because nearby code uses it. When you edit an error flow, fix violations in that flow. Do not make an unrelated refactor.
 
 ## Running tests
 

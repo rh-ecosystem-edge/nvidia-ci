@@ -140,6 +140,7 @@ jobs:
             const prNumber = process.env.PR_NUMBER;
             const jobName = process.env.JOB_NAME || '';
             const summary = process.env.SUMMARY || '';
+            const rawSummary = process.env.RAW_SUMMARY || '';
 
             if (!prNumber) {
               console.log('No PR number available, skipping comment');
@@ -147,14 +148,15 @@ jobs:
             }
 
             let body;
+            const prowUrl = process.env.PROW_URL || '';
 
             if (action === 'merge_advice') {
               body = [
-                '### ✅ GPU Operator Tests Passed',
+                '**✅ GPU operator tests passed**',
                 '',
-                `Step \`${failedStep}\` failed (post-test infrastructure), but the GPU operator e2e tests completed successfully.`,
+                'No need to re-run; safe to merge.',
                 '',
-                '**Safe to merge.**'
+                `<sub>The [job](${prowUrl}) failed in a post-install step (\`${failedStep}\`), but the GPU operator e2e tests were not affected.</sub>`
               ].join('\n');
 
             } else if (action === 'retrigger') {
@@ -176,33 +178,31 @@ jobs:
               if (!alreadyRetriggered) {
                 body = [
                   marker,
-                  '### 🔄 Retriggering Test',
+                  '**🔄 Job re-triggered**',
                   '',
-                  `Step \`${failedStep}\` failed before GPU operator tests could run.`,
+                  `/test ${testAlias}`,
                   '',
-                  'Retriggering the test:',
-                  '',
-                  `/test ${testAlias}`
+                  `<sub>The [job](${prowUrl}) failed in step \`${failedStep}\` before GPU operator tests could run.</sub>`
                 ].join('\n');
               } else {
                 body = [
-                  '### ⚠️ Infrastructure Failure (not retriggering)',
+                  '**⚠️ Automatic re-triggering skipped**',
                   '',
-                  `Step \`${failedStep}\` failed before GPU operator tests could run.`,
+                  `Investigate the failure manually: [failed job](${prowUrl})`,
                   '',
-                  'A retrigger was already attempted for this test. Manual investigation needed.'
+                  `<sub>Step \`${failedStep}\` failed before GPU operator tests could run. A re-trigger was already attempted for this test.</sub>`
                 ].join('\n');
               }
 
             } else if (action === 'ai_analysis' && summary) {
               body = [
-                '### 🔴 GPU Operator Test Failure',
+                '**🔴 GPU operator tests failed**',
                 '',
-                summary,
+                `Investigate the failure: [failed job](${prowUrl})`,
                 '',
-                'Putting this PR on hold pending investigation.',
+                '/hold',
                 '',
-                '/hold'
+                `<sub><b>Failed Step:</b> <code>${failedStep}</code><br><br><b>Analysis:</b> ${rawSummary}</sub>`
               ].join('\n');
 
             } else {
@@ -223,6 +223,8 @@ jobs:
           JOB_NAME: ${{ steps.classify.outputs.job_name }}
           TEST_ALIAS: ${{ inputs.job_name || (github.event.context != '' && github.event.context) }}
           SUMMARY: ${{ steps.analyze.outputs.summary }}
+          RAW_SUMMARY: ${{ steps.analyze.outputs.raw_summary }}
+          PROW_URL: ${{ steps.resolve.outputs.prow_url || github.event.target_url }}
 
       - name: Report analysis error
         if: steps.classify.outputs.error_message || steps.analyze.outputs.error_message
@@ -237,8 +239,9 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: parseInt(prNumber),
-              body: `### ⚠️ CI failure analysis error\n\n${errorMsg}\n\nPlease investigate manually.`
+              body: `**⚠️ Automatic analysis failed**\n\nPlease investigate manually: [failed job](${process.env.PROW_URL || ''})\n\n<sub>${errorMsg}</sub>`
             });
         env:
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
           ERROR_MESSAGE: ${{ steps.classify.outputs.error_message || steps.analyze.outputs.error_message }}
+          PROW_URL: ${{ steps.resolve.outputs.prow_url || github.event.target_url }}
