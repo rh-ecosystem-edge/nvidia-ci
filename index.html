@@ -47,8 +47,14 @@
     .section-desc { font-size:13px; color:var(--muted); margin:0 0 14px; }
     .section-desc a { color:var(--teal-dark); }
     .columns-2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
-    .pkg-group { margin-bottom:18px; }
+    .pkg-group { margin-bottom:18px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
     .pkg-group:last-child { margin-bottom:0; }
+    .pkg-group summary { list-style:none; cursor:pointer; padding:10px 14px; font-size:14px; font-weight:600; color:var(--ink); display:flex; align-items:center; gap:8px; background:#fafcfc; }
+    .pkg-group summary::-webkit-details-marker { display:none; }
+    .pkg-group summary::before { content:'▸'; font-size:12px; color:var(--muted); transition:transform .15s; }
+    .pkg-group[open] summary::before { transform:rotate(90deg); }
+    .pkg-group summary .pkg-group-count { font-size:11px; font-weight:400; color:var(--muted); margin-left:auto; }
+    .pkg-group .pkg-list { padding:0 6px 6px; }
     .pkg-group-title { margin:0 0 10px; font-size:14px; font-weight:600; color:var(--ink); }
     .pkg-list { display:flex; flex-direction:column; gap:6px; }
     .pkg-item { display:flex; align-items:center; gap:10px; padding:9px 14px; background:#fff; border:1px solid var(--line); border-radius:6px; text-decoration:none; color:var(--ink); transition:border-color .15s; }
@@ -422,14 +428,15 @@
         return a.localeCompare(b);
       });
       groupNames.forEach(function(groupName) {
-        var groupDiv = document.createElement('div');
-        groupDiv.className = 'pkg-group';
-        var title = document.createElement('div');
-        title.className = 'pkg-group-title';
-        title.textContent = formatGroupName(groupName);
-        groupDiv.appendChild(title);
-        renderPkgList(groupDiv, groups[groupName], '📦');
-        imagesEl.appendChild(groupDiv);
+        var details = document.createElement('details');
+        details.className = 'pkg-group';
+        details.open = false;
+        var summary = document.createElement('summary');
+        summary.innerHTML = formatGroupName(groupName)
+          + '<span class="pkg-group-count">' + groups[groupName].length + '</span>';
+        details.appendChild(summary);
+        renderPkgList(details, groups[groupName], '📦');
+        imagesEl.appendChild(details);
       });
 
       var chartsEl = document.getElementById('dsx-charts');
