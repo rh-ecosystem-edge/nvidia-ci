@@ -126,31 +126,6 @@ func NVIDIADriverReady(apiClient *clients.Settings, nvidiaDriverName string, pol
 		})
 }
 
-// GPUClusterReady waits until the named GPUCluster reaches the "ready" state.
-func GPUClusterReady(apiClient *clients.Settings, gpuClusterName string, pollInterval, timeout time.Duration) error {
-	return wait.PollUntilContextTimeout(
-		context.TODO(), pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
-			gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(apiClient, gpuClusterName)
-
-			if err != nil {
-				glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster pull from cluster error: %s\n", err)
-
-				return false, err
-			}
-
-			state := gpuClusterBuilder.State()
-			if state == stateReady {
-				glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is now in %s state", gpuClusterName, state)
-
-				return true, nil
-			}
-
-			glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster %s is currently in %q state", gpuClusterName, state)
-
-			return false, nil
-		})
-}
-
 // CSVSucceeded waits for a defined period of time for CSV to be in Succeeded state.
 func CSVSucceeded(apiClient *clients.Settings, csvName, csvNamespace string, pollInterval,
 	timeout time.Duration) error {

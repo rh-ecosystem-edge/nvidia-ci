@@ -1245,7 +1245,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Wait for GPUCluster to be ready")
 
-			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
+			err = gpuClusterBuilder.WaitUntilReady(
 				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 			Expect(err).ToNot(HaveOccurred(), "error waiting for GPUCluster to be ready: %v", err)
 
@@ -1292,9 +1292,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					nvidiagpu.GPUClusterName, err))
 			}
 
-			if gpuClusterBuilder.State() != "ready" {
+			if gpuClusterBuilder.Object.Status.State != "ready" {
 				Skip(fmt.Sprintf("GPUCluster '%s' is not ready (state=%q); the native-dra testcase must "+
-					"complete successfully before this testcase can run", nvidiagpu.GPUClusterName, gpuClusterBuilder.State()))
+					"complete successfully before this testcase can run", nvidiagpu.GPUClusterName, gpuClusterBuilder.Object.Status.State))
 			}
 
 			By("Verify cluster Kubernetes version supports Partitionable Devices (KEP-4815), required by DynamicMIG")
@@ -1345,7 +1345,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Wait for GPUCluster to be ready again after the DRA driver restarts with DynamicMIG enabled")
 
-			err = wait.GPUClusterReady(inittools.APIClient, nvidiagpu.GPUClusterName,
+			err = gpuClusterBuilder.WaitUntilReady(
 				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
 			Expect(err).ToNot(HaveOccurred(),
 				"error waiting for GPUCluster to be ready after enabling DynamicMIG: %v", err)

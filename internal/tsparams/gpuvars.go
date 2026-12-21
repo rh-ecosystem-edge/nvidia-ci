@@ -18,12 +18,11 @@ var (
 		GPUTestNamespace:     "test-gpu-burn",
 	}
 
-	// ReporterCRDsToDump tells to the reporter what CRs to dump. GPUCluster is intentionally
-	// not included: no generated Go type for it is available yet in the vendored
-	// github.com/NVIDIA/gpu-operator module (see pkg/nvidiagpu/gpucluster.go), and
-	// k8sreporter.CRData requires a typed, scheme-registered client.ObjectList.
+	// ReporterCRDsToDump tells to the reporter what CRs to dump.
+	// GPUClusterList is temporary until GPU Operator 26.12 must-gather covers it (NVIDIA-1921).
 	ReporterCRDsToDump = []k8sreporter.CRData{
 		{Cr: &nvidiagpuv1.ClusterPolicyList{}},
 		{Cr: &nvidiagpuv1alpha1.NVIDIADriverList{}},
+		{Cr: &nvidiagpuv1alpha1.GPUClusterList{}},
 	}
 )
