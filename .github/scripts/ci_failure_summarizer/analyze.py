@@ -151,14 +151,6 @@ def extract_junit_evidence(xml_text: str, failed_step: str | None) -> FailureEvi
     )
 
 
-def _extract_failed_step(clean_log: str) -> str | None:
-    """Extract the Prow step that failed."""
-    match = re.search(r"Step\s+(\S+)\s+failed", clean_log, re.IGNORECASE)
-    if not match:
-        return None
-    return re.sub(r"[\s.,]+$", "", match.group(1))
-
-
 def _find_failed_step_index(lines: list[str], failed_step: str | None) -> int | None:
     """Find the `Step ... failed` record for the known failed step."""
     if not failed_step:
@@ -197,7 +189,7 @@ def extract_log_evidence(log: str, known_failed_step: str | None = None) -> Fail
     """Build a bounded evidence window around the actual test failure."""
     clean_log = strip_ansi(log)
     lines = clean_log.splitlines()
-    failed_step = known_failed_step or _extract_failed_step(clean_log)
+    failed_step = known_failed_step or "unknown"
     step_index = _find_failed_step_index(lines, failed_step)
     anchor_index = _nearest_failure_anchor(lines, step_index)
 
@@ -224,11 +216,21 @@ def build_ai_user_prompt(job_name: str, evidence: FailureEvidence) -> str:
 def _response_content(response: requests.Response) -> str:
     """Validate and return the chat completion text."""
     payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("llama.cpp response is not an object")
+
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
         raise ValueError("llama.cpp response is missing choices")
 
-    message = choices[0].get("message", {})
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise ValueError("llama.cpp response has an invalid choice")
+
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("llama.cpp response is missing message")
+
     content = message.get("content")
     if not isinstance(content, str) or not content.strip():
         raise ValueError("llama.cpp response is missing message content")

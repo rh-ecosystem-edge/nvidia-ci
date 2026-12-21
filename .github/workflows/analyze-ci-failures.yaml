@@ -147,6 +147,16 @@ jobs:
 
             let body;
             const prowUrl = process.env.PROW_URL || '';
+            const escapeHtml = (value) => value
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
+            const escapeSummary = (value) => escapeHtml(value)
+              .replace(/\[/g, '&#91;')
+              .replace(/\]/g, '&#93;')
+              .replace(/\r?\n/g, ' ');
 
             if (action === 'merge_advice') {
               body = [
@@ -200,7 +210,7 @@ jobs:
                 '',
                 '/hold',
                 '',
-                `<sub><b>Failed Step:</b> <code>${failedStep}</code><br><br><b>Analysis:</b> ${summary}</sub>`
+                `<sub><b>Failed Step:</b> <code>${failedStep}</code><br><br><b>Analysis:</b> ${escapeSummary(summary)}</sub>`
               ].join('\n');
 
             } else {
