@@ -47,6 +47,8 @@
     .section-desc { font-size:13px; color:var(--muted); margin:0 0 14px; }
     .section-desc a { color:var(--teal-dark); }
     .columns-2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+    .pkg-group { margin-bottom:18px; }
+    .pkg-group:last-child { margin-bottom:0; }
     .pkg-group-title { margin:0 0 10px; font-size:14px; font-weight:600; color:var(--ink); }
     .pkg-list { display:flex; flex-direction:column; gap:6px; }
     .pkg-item { display:flex; align-items:center; gap:10px; padding:9px 14px; background:#fff; border:1px solid var(--line); border-radius:6px; text-decoration:none; color:var(--ink); transition:border-color .15s; }
@@ -245,13 +247,10 @@
         <span class="dot dot-blue"></span>
         <h2>DSX AI Factory Validated Artifacts</h2>
       </div>
-      <p class="section-desc">Published artifacts from <a href="https://github.com/orgs/rh-ecosystem-edge/packages?repo_name=dsx-ai-factory">rh-ecosystem-edge/dsx-ai-factory</a></p>
+      <p class="section-desc">Published artifacts from <a href="https://quay.io/search?q=dsx-ai-factory">dsx-ai-factory</a></p>
       <div id="dsx-loading" class="dsx-loading">Loading packages...</div>
       <div class="columns-2" id="dsx-packages" style="display:none;">
-        <div>
-          <div class="pkg-group-title">Container Images</div>
-          <div class="pkg-list" id="dsx-images"></div>
-        </div>
+        <div id="dsx-images"></div>
         <div>
           <div class="pkg-group-title">Helm Charts</div>
           <div class="pkg-list" id="dsx-charts"></div>
@@ -379,21 +378,31 @@
 
     // DSX AI Factory packages
     fetch('dsx_packages.json').then(function(r) { return r.json(); }).then(function(data) {
-      var prefix = 'dsx-ai-factory/';
-      var images = [];
+      var groups = {};
       var charts = [];
+
       data.packages.forEach(function(pkg) {
-        var name = pkg.name;
-        if (name.indexOf(prefix) === 0) name = name.substring(prefix.length);
-        var isChart = name.indexOf('charts/') === 0;
-        if (isChart) name = name.substring('charts/'.length);
         var updated = pkg.updated_at ? pkg.updated_at.substring(0, 10) : '';
-        var item = { name: name, url: pkg.html_url, updated: updated };
-        if (isChart) charts.push(item);
-        else images.push(item);
+        var item = { name: pkg.name, url: pkg.html_url, updated: updated };
+        if (pkg.type === 'chart') {
+          charts.push(item);
+        } else {
+          var group = pkg.component_group || '';
+          if (!groups[group]) groups[group] = [];
+          groups[group].push(item);
+        }
       });
-      function renderList(containerId, items, icon) {
-        var el = document.getElementById(containerId);
+
+      function formatGroupName(name) {
+        if (!name) return 'Container Images';
+        return name.split('-').map(function(word) {
+          return word.charAt(0).toUpperCase() + word.substring(1);
+        }).join(' ');
+      }
+
+      function renderPkgList(container, items, icon) {
+        var list = document.createElement('div');
+        list.className = 'pkg-list';
         items.forEach(function(item) {
           var a = document.createElement('a');
           a.className = 'pkg-item';
@@ -402,11 +411,39 @@
           a.innerHTML = '<span class="pkg-icon">' + icon + '</span>'
             + '<span class="pkg-name">' + item.name + '</span>'
             + '<span class="pkg-updated">' + item.updated + '</span>';
-          el.appendChild(a);
+          list.appendChild(a);
         });
+        container.appendChild(list);
       }
-      renderList('dsx-images', images, '📦');
-      renderList('dsx-charts', charts, '⎈');
+
+      var imagesEl = document.getElementById('dsx-images');
+      var groupNames = Object.keys(groups).sort(function(a, b) {
+        if (!a) return 1; if (!b) return -1;
+        return a.localeCompare(b);
+      });
+      groupNames.forEach(function(groupName) {
+        var groupDiv = document.createElement('div');
+        groupDiv.className = 'pkg-group';
+        var title = document.createElement('div');
+        title.className = 'pkg-group-title';
+        title.textContent = formatGroupName(groupName);
+        groupDiv.appendChild(title);
+        renderPkgList(groupDiv, groups[groupName], '📦');
+        imagesEl.appendChild(groupDiv);
+      });
+
+      var chartsEl = document.getElementById('dsx-charts');
+      charts.forEach(function(item) {
+        var a = document.createElement('a');
+        a.className = 'pkg-item';
+        a.href = item.url;
+        a.target = '_blank';
+        a.innerHTML = '<span class="pkg-icon">⎈</span>'
+          + '<span class="pkg-name">' + item.name + '</span>'
+          + '<span class="pkg-updated">' + item.updated + '</span>';
+        chartsEl.appendChild(a);
+      });
+
       document.getElementById('dsx-loading').style.display = 'none';
       document.getElementById('dsx-packages').style.display = '';
       var meta = document.getElementById('dsx-meta');
