@@ -16,6 +16,7 @@ Outputs: summary, error_message via GitHub Actions step outputs.
 import os
 import re
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import uuid
@@ -41,6 +42,8 @@ DEFAULT_ORG_REPO = "rh-ecosystem-edge_nvidia-ci"
 LLAMA_CPP_MODEL = os.environ.get("LLAMA_CPP_MODEL", "Qwen3-1.7B-Q8_0")
 LLAMA_CPP_URL = os.environ.get("LLAMA_CPP_URL", "http://localhost:8080/v1")
 JUNIT_FILENAME = "gpu_suite_test_junit.xml"
+JUNIT_RETRY_ATTEMPTS = 3
+JUNIT_RETRY_DELAY = 1.0
 SYSTEM_PROMPT = """Summarize this NVIDIA GPU Operator end-to-end test failure in 1-2 sentences.
 
 Mention the failed test and the key error. Focus only on the GPU test failure and ignore infrastructure noise.
@@ -91,14 +94,25 @@ def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str
 
 
 def fetch_junit_xml(bucket: str, path: str) -> str | None:
-    """Fetch JUnit XML, returning None only when GCS reports HTTP 404."""
-    try:
-        return fetch_file_from_gcs(bucket, path)
-    except requests.HTTPError as error:
-        if error.response is not None and error.response.status_code == 404:
-            logger.info("JUnit XML artifact not found at %s", path)
-            return None
-        raise
+    """Fetch JUnit XML, retrying transient GCS 503 responses."""
+    delay = JUNIT_RETRY_DELAY
+    for attempt in range(1, JUNIT_RETRY_ATTEMPTS + 1):
+        try:
+            return fetch_file_from_gcs(bucket, path)
+        except requests.HTTPError as error:
+            response = error.response
+            if response is not None and response.status_code == 404:
+                logger.info("JUnit XML artifact not found at %s", path)
+                return None
+            if response is not None and response.status_code == 503 and attempt < JUNIT_RETRY_ATTEMPTS:
+                logger.warning(
+                    "GCS returned HTTP 503 for %s; retrying in %.1f seconds",
+                    path, delay,
+                )
+                time.sleep(delay)
+                delay *= 2
+                continue
+            raise
 
 
 def extract_junit_failure(xml_text: str, failed_step: str | None) -> dict | None:
@@ -256,21 +270,27 @@ def _fallback_payload(log: str) -> dict:
     }
 
 
-def _parse_fallback_content(content: str) -> dict:
-    """Parse and validate the two-line fallback response."""
+def _parse_fallback_content(content: str) -> dict | None:
+    """Parse the preferred two-line response or a meaningful plain-text reply."""
     category_match = re.search(r"CATEGORY:\s*(.+)", content)
     error_match = re.search(r"ERROR:\s*(.+)", content)
-    if not category_match or not error_match:
-        raise ValueError("llama.cpp fallback response missing CATEGORY or ERROR")
+    if category_match and error_match:
+        category = category_match.group(1).strip()
+        if category not in AI_FALLBACK_CATEGORIES:
+            category = "Test Failed"
+        return {
+            "root_cause_category": f"[AI] {category}",
+            "root_cause": error_match.group(1).strip()[:200],
+        }
 
-    category = category_match.group(1).strip()
-    if category not in AI_FALLBACK_CATEGORIES:
-        category = "Test Failed"
+    plain_text = content.strip()
+    if plain_text:
+        return {
+            "root_cause_category": "[AI] Test Failed",
+            "root_cause": plain_text[:200],
+        }
 
-    return {
-        "root_cause_category": f"[AI] {category}",
-        "root_cause": error_match.group(1).strip()[:200],
-    }
+    return None
 
 
 def ai_fallback_detect_error(log: str) -> dict:
@@ -395,8 +415,9 @@ def main():
 
         if key_errors.get("root_cause_category") == "Unknown":
             ai_result = ai_fallback_detect_error(build_log)
-            key_errors["root_cause"] = ai_result["root_cause"]
-            key_errors["root_cause_category"] = ai_result["root_cause_category"]
+            if ai_result:
+                key_errors["root_cause"] = ai_result["root_cause"]
+                key_errors["root_cause_category"] = ai_result["root_cause_category"]
 
         summary = summarize_with_llama_cpp(job_name, build_log, key_errors)
 
