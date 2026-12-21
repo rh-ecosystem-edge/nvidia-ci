@@ -10,6 +10,13 @@ Golang + Ginkgo automation/CI framework for testing NVIDIA GPU Operator and Netw
 
 For planning or delivering NVIDIA feature verification and automation, start with [docs/feature-verification-workflow.md](docs/feature-verification-workflow.md). The `nvidia-verification` skill is the main coordinator; invoke a phase skill directly only when its phase and scope are already clear. This file remains the authority for repository-specific commands, layout, and test mechanics; the workflow links here instead of duplicating them.
 
+AI agents must give every commit subject and pull-request title one of these prefixes:
+
+- `<PROJECT>-<number>: <description>`
+- `NO-JIRA: <description>`
+
+Dependabot and `github-actions` bot users are exempt from this rule.
+
 ## Companion CI repository
 
 The Prow jobs that run this repository live in the separate upstream repository [`openshift/release`](https://github.com/openshift/release). Use the companion repository when work may affect test suite names, labels, commands, dependencies, `TEST_FEATURES`, `TEST_LABELS`, Ginkgo labels, `scripts/test-runner.sh`, `make run-tests`, test images, OpenShift versions, branch variants, job scheduling, Prow, ci-operator, presubmits, or periodics.
