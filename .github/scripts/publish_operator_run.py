@@ -1,4 +1,4 @@
-"""Build GitHub Pages run views from an already reviewed Prow archive."""
+"""Build GitHub Pages run views from filtered Prow configuration archives."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from archive_must_gather import build_path, reviewed_paths
+from archive_must_gather import build_path, configuration_paths
 from common import must_gather
 
 
@@ -47,9 +47,9 @@ STYLES = """<style>
 @media(max-width:600px){.run-page .ocp-version-container{padding:14px}.run-table-wrap table{min-width:470px}}
 </style>"""
 YAML_LABELS = {
-    "cluster_policy.yaml": "ClusterPolicy",
-    "nic-cluster-policy.yaml": "NicClusterPolicy",
-    "nodefeaturediscovery.yaml": "NodeFeatureDiscovery",
+    "cluster_policy.yaml": ("ClusterPolicy", "GPU Operator"),
+    "nic-cluster-policy.yaml": ("NicClusterPolicy", "Network Operator"),
+    "nodefeaturediscovery.yaml": ("NodeFeatureDiscovery", "Node Feature Discovery"),
 }
 
 
@@ -70,16 +70,15 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def copy_reviewed_yamls(run_dir, archive, files, operator_name):
+def copy_configuration_yamls(run_dir, archive, files):
     """Copy and render only YAML files named in the publication index."""
-    yaml_files = [name for name in files if Path(name).suffix.lower() in {".yaml", ".yml"}]
-    counts = Counter(Path(name).name for name in yaml_files)
+    counts = Counter(Path(name).name for name in files)
     rows = []
     with tarfile.open(archive) as bundle:
-        for name in yaml_files:
+        for name in files:
             source = bundle.getmember(name)
             if not source.isfile():
-                raise ValueError("reviewed YAML must be an archive file")
+                raise ValueError("configuration YAML must be an archive file")
             filename = Path(name).name
             relative = Path(filename) if counts[filename] == 1 else Path("files", name)
             target = run_dir / relative
@@ -87,10 +86,9 @@ def copy_reviewed_yamls(run_dir, archive, files, operator_name):
             with bundle.extractfile(source) as stream:
                 content = stream.read()
             target.write_bytes(content)
-            label = YAML_LABELS.get(filename, filename)
+            label, component = YAML_LABELS[filename]
             if counts[filename] > 1:
                 label += f" ({Path(name).parts[2]})"
-            component = "Node Feature Discovery" if "/nfd-must-gather/" in name else operator_name
             rows.append(
                 f'<details class="run-file"><summary><span class="run-label"><strong>{escape(label)}</strong>'
                 f'<small>{escape(component)}</small><span class="run-toggle">View YAML</span></span></summary>'
@@ -163,7 +161,7 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
         raise ValueError("invalid package digest")
     manifest = json.loads((archive_dir / "index.json").read_text(encoding="utf-8"))
     source = build_path(manifest["build_path"])
-    files = reviewed_paths(manifest["files"]) if manifest["files"] else []
+    files = configuration_paths(manifest["files"])
     if bool(files) != bool(digest):
         raise ValueError("an archive digest is required for runs with configuration files")
     _, job, build_id = source.rsplit("/", 2)
@@ -193,13 +191,26 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
 
     run_dir.mkdir(parents=True, exist_ok=True)
     operator_name = "Network Operator" if operator == "nno" else "GPU Operator"
-    yamls = copy_reviewed_yamls(run_dir, archive_dir / "must-gather.tar.gz", files, operator_name) if files else ""
+    yamls = copy_configuration_yamls(run_dir, archive_dir / "must-gather.tar.gz", files) if files else ""
     run["has_yaml"] = bool(yamls)
     (run_dir / "index.html").write_text(render_run_page(run, yamls, operator_name), encoding="utf-8")
     write_json(existing, run)
     if update_index:
         write_run_index(runs_dir)
     return run_dir.relative_to(pages_dir).as_posix() + "/"
+
+
+def pending_archives(archives, pages):
+    """Check prepared archives against the latest Pages checkout under the publish queue."""
+    index = pages / "runs/index.json"
+    published = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+    for path in sorted(archives.glob("build-*/index.json")):
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        build_id = build_path(manifest["build_path"]).rsplit("/", 1)[-1]
+        if path.parent.name != must_gather.build_tag(build_id):
+            raise ValueError(f"archive directory does not match build {build_id}")
+        if must_gather.needs_publication(published.get(build_id), has_files=bool(manifest["files"])):
+            yield path.parent
 
 
 def stage_batch(archives, pages, deploy, versions):
@@ -223,12 +234,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--digest")
     mode.add_argument("--deploy", type=Path)
+    mode.add_argument("--list-pending", action="store_true")
     parser.add_argument("--package-versions", type=Path)
     args = parser.parse_args()
     versions = None
     if args.package_versions:
         versions = must_gather.package_versions(json.loads(args.package_versions.read_text(encoding="utf-8")))
-    if args.deploy:
+    if args.list_pending:
+        for archive in pending_archives(args.archive, args.pages):
+            print(archive)
+    elif args.deploy:
         print(stage_batch(args.archive, args.pages, args.deploy, versions))
     else:
         print(stage_run(args.archive, args.pages, args.digest, versions))

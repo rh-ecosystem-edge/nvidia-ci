@@ -8,9 +8,6 @@ on:
       prow_build:
         description: Prow build URL or bucket path for one run, or empty for discovery
         type: string
-      reviewed_files:
-        description: Exact reviewed artifact paths for a single build, separated by spaces
-        type: string
       lookback_days:
         description: Days to search in discovery mode
         default: 7
@@ -58,31 +55,20 @@ jobs:
         shell: bash
         env:
           PROW_BUILD: ${{ inputs.prow_build }}
-          REVIEWED_FILES: ${{ inputs.reviewed_files }}
           LOOKBACK_DAYS: ${{ inputs.lookback_days || 7 }}
           UPDATE_NNO_REPORT: ${{ github.event_name == 'schedule' }}
         run: |
           archives="$RUNNER_TEMP/operator-must-gathers"
           mkdir -p "$archives"
+          args=(--index operator-run-pages/runs/index.json --output "$archives"
+                --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT")
           if [[ -n "$PROW_BUILD" ]]; then
-            staging=$(mktemp -d)
-            trap 'rm -rf "$staging"' EXIT
-            tag=$(PYTHONPATH=.github/scripts python3 -m archive_must_gather \
-              --build "$PROW_BUILD" --files "$REVIEWED_FILES" --output "$staging")
-            mv "$staging" "$archives/$tag"
-          else
-            if [[ -n "$REVIEWED_FILES" ]]; then
-              printf 'A build URL is required with an explicit file list.\n' >&2
-              exit 1
-            fi
-            args=(--index operator-run-pages/runs/index.json --output "$archives"
-                  --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT")
-            if [[ "$UPDATE_NNO_REPORT" == true ]]; then
-              args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
-                     --nno-history operator-run-pages/nno_doca2_history.json)
-            fi
-            PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
+            args+=(--build "$PROW_BUILD")
+          elif [[ "$UPDATE_NNO_REPORT" == true ]]; then
+            args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
+                   --nno-history operator-run-pages/nno_doca2_history.json)
           fi
+          PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
           shopt -s nullglob
           candidates=("$archives"/build-*/index.json)
           printf 'Prepared %s run archives.\n' "${#candidates[@]}" >> "$GITHUB_STEP_SUMMARY"
@@ -100,9 +86,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Pass prepared archives to the publisher
+      - name: Upload prepared archives
         id: archives
-        if: env.PUBLISH == 'true' && steps.prepare.outputs.ready == 'true'
+        if: steps.prepare.outputs.ready == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: operator-must-gathers
@@ -116,11 +102,10 @@ jobs:
 
   publish:
     needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.archives != '' }}
+    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && (github.event_name == 'schedule' || inputs.publish) }}
     uses: ./.github/workflows/publish_operator_runs.reusable.yaml
     with:
       artifact: operator-must-gathers
-      skip-published: ${{ inputs.prow_build == '' }}
 
   nno-dashboard:
     needs: discover

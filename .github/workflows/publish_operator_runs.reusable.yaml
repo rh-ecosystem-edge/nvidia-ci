@@ -11,10 +11,6 @@ on:
         description: Prepare archives from the GPU dashboard's inventory
         type: boolean
         default: false
-      skip-published:
-        description: Skip builds that appeared in the Pages index after discovery
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -54,47 +50,39 @@ jobs:
             --gpu-inventory "$archives/gpu-prow-inventory.json" \
             --output "$archives" --github-output "$GITHUB_OUTPUT"
 
-      - name: Check for prepared runs
+      - name: Check for runs that still need publication
         id: candidates
         shell: bash
-        env:
-          ARCHIVES: ${{ runner.temp }}/operator-must-gathers
         run: |
-          shopt -s nullglob
-          candidates=("$ARCHIVES"/build-*/index.json)
-          printf 'count=%s\n' "${#candidates[@]}" >> "$GITHUB_OUTPUT"
+          pending="$RUNNER_TEMP/operator-runs-pending"
+          PYTHONPATH=.github/scripts python3 -m publish_operator_run \
+            --archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --list-pending > "$pending"
+          if [[ -s "$pending" ]]; then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
-        if: steps.candidates.outputs.count != '0'
+        if: steps.candidates.outputs.ready == 'true'
 
       - name: Publish run archives
         id: packages
-        if: steps.candidates.outputs.count != '0'
+        if: steps.candidates.outputs.ready == 'true'
         shell: bash
         env:
-          ARCHIVES: ${{ runner.temp }}/operator-must-gathers
           GHCR_TOKEN: ${{ github.token }}
           PACKAGE: ghcr.io/rh-ecosystem-edge/nvidia-ci-must-gather
-          PAGES: operator-run-pages
-          SKIP_PUBLISHED: ${{ inputs.skip-published }}
         run: |
           printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           failed=false
           count=0
-          for index in "$ARCHIVES"/build-*/index.json; do
-            archive_dir=${index%/*}
-            tag=${archive_dir##*/}
-            if [[ "$SKIP_PUBLISHED" == true && -f "$PAGES/runs/index.json" ]] &&
-               jq -e --arg build "${tag#build-}" 'has($build)' "$PAGES/runs/index.json" > /dev/null; then
-              continue
-            fi
+          while IFS= read -r archive_dir; do
             if bash .github/scripts/publish_operator_archive.sh "$archive_dir"; then
               count=$((count + 1))
             else
               failed=true
-              printf '::error::Could not publish %s\n' "$tag"
+              printf '::error::Could not publish %s\n' "${archive_dir##*/}"
             fi
-          done
+          done < "$RUNNER_TEMP/operator-runs-pending"
           printf 'count=%s\nfailed=%s\n' "$count" "$failed" >> "$GITHUB_OUTPUT"
 
       - name: Read public package links

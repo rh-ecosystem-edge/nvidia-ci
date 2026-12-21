@@ -11,6 +11,8 @@ GPU_DIRECTORY = "gpu-operator-tests-must-gather"
 NNO_POLICY = f"{NNO_DIRECTORY}/nic-cluster-policy.yaml"
 GPU_POLICY = f"{GPU_DIRECTORY}/gpu-must-gather/cluster_policy.yaml"
 NFD_CONFIGURATION = f"{GPU_DIRECTORY}/nfd-must-gather/nfd-resources/nodefeaturediscovery.yaml"
+GPU_CONFIGURATION_PATHS = (GPU_POLICY, NFD_CONFIGURATION)
+NNO_CONFIGURATION_PATHS = (NNO_POLICY, *GPU_CONFIGURATION_PATHS)
 PROW_URL = f"https://prow.ci.openshift.org/view/gs/{GCS_BUCKET}/"
 
 
@@ -18,6 +20,11 @@ def build_tag(build_id):
     if not re.fullmatch(r"[0-9]+", str(build_id)):
         raise ValueError("invalid Prow build ID")
     return f"build-{build_id}"
+
+
+def needs_publication(published_run, *, has_files=True):
+    """Publish new runs and upgrade outcome pages when configuration becomes available."""
+    return published_run is None or (has_files and not published_run.get("package_ref"))
 
 
 def package_versions(pages):
