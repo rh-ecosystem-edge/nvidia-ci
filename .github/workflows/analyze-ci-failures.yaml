@@ -138,9 +138,7 @@ jobs:
             const action = process.env.ACTION;
             const failedStep = process.env.FAILED_STEP || 'unknown';
             const prNumber = process.env.PR_NUMBER;
-            const jobName = process.env.JOB_NAME || '';
             const summary = process.env.SUMMARY || '';
-            const rawSummary = process.env.RAW_SUMMARY || '';
 
             if (!prNumber) {
               console.log('No PR number available, skipping comment');
@@ -202,7 +200,7 @@ jobs:
                 '',
                 '/hold',
                 '',
-                `<sub><b>Failed Step:</b> <code>${failedStep}</code><br><br><b>Analysis:</b> ${rawSummary}</sub>`
+                `<sub><b>Failed Step:</b> <code>${failedStep}</code><br><br><b>Analysis:</b> ${summary}</sub>`
               ].join('\n');
 
             } else {
@@ -220,10 +218,8 @@ jobs:
           ACTION: ${{ steps.classify.outputs.action }}
           FAILED_STEP: ${{ steps.classify.outputs.failed_step }}
           PR_NUMBER: ${{ steps.classify.outputs.pr_number }}
-          JOB_NAME: ${{ steps.classify.outputs.job_name }}
           TEST_ALIAS: ${{ inputs.job_name || (github.event.context != '' && github.event.context) }}
           SUMMARY: ${{ steps.analyze.outputs.summary }}
-          RAW_SUMMARY: ${{ steps.analyze.outputs.raw_summary }}
           PROW_URL: ${{ steps.resolve.outputs.prow_url || github.event.target_url }}
 
       - name: Report analysis error
