@@ -404,6 +404,7 @@ def main():
         comment = format_comment(job_name, build_id, summary, prow_url, key_errors)
 
         set_github_output("summary", comment)
+        set_github_output("raw_summary", summary)
 
         # Also print for local testing
         print("\n" + "=" * 60)
