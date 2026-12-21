@@ -38,6 +38,7 @@ _gcs_retry = Retry(
     backoff_factor=1.0,
     status_forcelist=[429, 500, 502, 503, 504],
     respect_retry_after_header=True,
+    raise_on_status=False,
 )
 _gcs_session = requests.Session()
 _gcs_session.mount("https://", HTTPAdapter(max_retries=_gcs_retry))
