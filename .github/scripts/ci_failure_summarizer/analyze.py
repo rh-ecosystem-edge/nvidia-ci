@@ -22,6 +22,8 @@ import uuid
 from pathlib import Path
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from common.utils import get_logger
@@ -29,6 +31,17 @@ from common.utils import get_logger
 logger = get_logger(__name__)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+_gcs_retry = Retry(
+    total=3,
+    backoff_factor=1.0,
+    status_forcelist=[429, 500, 502, 503, 504],
+    respect_retry_after_header=True,
+    raise_on_status=False,
+)
+_gcs_session = requests.Session()
+_gcs_session.mount("https://", HTTPAdapter(max_retries=_gcs_retry))
 
 
 def strip_ansi(text: str) -> str:
@@ -62,7 +75,7 @@ def set_github_output(name: str, value: str):
 def fetch_file_from_gcs(bucket: str, path: str) -> str:
     """Fetch a file from GCS. Raises on failure."""
     url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{urllib.parse.quote(path, safe='')}"
-    response = requests.get(url, params={"alt": "media"}, timeout=60)
+    response = _gcs_session.get(url, params={"alt": "media"}, timeout=60)
     response.raise_for_status()
     return response.text
 
@@ -91,7 +104,7 @@ def build_junit_path(org_repo: str, pr_number: str, job_name: str, build_id: str
 
 
 def fetch_junit_xml(bucket: str, path: str) -> str | None:
-    """Fetch JUnit XML, returning None only when GCS reports HTTP 404."""
+    """Fetch JUnit XML, treating HTTP 404 as an unavailable artifact."""
     try:
         return fetch_file_from_gcs(bucket, path)
     except requests.HTTPError as error:
@@ -256,21 +269,27 @@ def _fallback_payload(log: str) -> dict:
     }
 
 
-def _parse_fallback_content(content: str) -> dict:
-    """Parse and validate the two-line fallback response."""
+def _parse_fallback_content(content: str) -> dict | None:
+    """Parse the preferred two-line response or a meaningful plain-text reply."""
     category_match = re.search(r"CATEGORY:\s*(.+)", content)
     error_match = re.search(r"ERROR:\s*(.+)", content)
-    if not category_match or not error_match:
-        raise ValueError("llama.cpp fallback response missing CATEGORY or ERROR")
+    if category_match and error_match:
+        category = category_match.group(1).strip()
+        if category not in AI_FALLBACK_CATEGORIES:
+            category = "Test Failed"
+        return {
+            "root_cause_category": f"[AI] {category}",
+            "root_cause": error_match.group(1).strip()[:200],
+        }
 
-    category = category_match.group(1).strip()
-    if category not in AI_FALLBACK_CATEGORIES:
-        category = "Test Failed"
+    plain_text = content.strip()
+    if plain_text:
+        return {
+            "root_cause_category": "[AI] Test Failed",
+            "root_cause": plain_text[:200],
+        }
 
-    return {
-        "root_cause_category": f"[AI] {category}",
-        "root_cause": error_match.group(1).strip()[:200],
-    }
+    return None
 
 
 def ai_fallback_detect_error(log: str) -> dict:
@@ -395,8 +414,9 @@ def main():
 
         if key_errors.get("root_cause_category") == "Unknown":
             ai_result = ai_fallback_detect_error(build_log)
-            key_errors["root_cause"] = ai_result["root_cause"]
-            key_errors["root_cause_category"] = ai_result["root_cause_category"]
+            if ai_result:
+                key_errors["root_cause"] = ai_result["root_cause"]
+                key_errors["root_cause_category"] = ai_result["root_cause_category"]
 
         summary = summarize_with_llama_cpp(job_name, build_log, key_errors)
 
