@@ -17,7 +17,8 @@ import (
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
-	. "github.com/onsi/gomega"    //nolint:staticcheck
+	ginkgotypes "github.com/onsi/ginkgo/v2/types"
+	. "github.com/onsi/gomega" //nolint:staticcheck
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
@@ -691,8 +692,10 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 
 }
 
-// CleanupGPUOperatorResources performs cleanup of GPU Operator resources
-// It checks if cleanup should run based on cleanupAfterTest and cleanup label
+// CleanupGPUOperatorResources performs cleanup of GPU Operator resources.
+// It checks if cleanup should run based on cleanupAfterTest. Each teardown
+// step is registered independently (defer LIFO) so an Expect failure in an
+// earlier step still attempts the remaining deletions.
 func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Cleanup GPU Operator Resources"))
 	if !cleanupAfterTest {
@@ -701,15 +704,15 @@ func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 	}
 
 	glog.V(gpuparams.GpuLogLevel).Infof("Starting cleanup of GPU Operator Resources")
-
+	defer func() {
+		glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
+	}()
+	defer cleanupGPUBurnNamespace(burnNamespace)
+	defer cleanupGPUOperatorNamespace()
+	defer cleanupOperatorGroup()
+	defer cleanupSubscription()
+	defer cleanupCSV()
 	cleanupClusterPolicy()
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
-	cleanupGPUBurnNamespace(burnNamespace)
-
-	glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
 }
 
 // cleanupClusterPolicy deletes the ClusterPolicy resource if it exists
@@ -835,21 +838,58 @@ func AnyLabelInFilter(labels ...string) bool {
 	return false
 }
 
-// ShouldKeepOperator checks if the operator should be kept based on test labels and upgrade channel
+// dcgmMonitoringSpecLabels is the full inherited label set on
+// "Validate DCGM metrics via OpenShift Monitoring": Describe LabelSuite "gpu",
+// Context "deploy-gpu-with-dtk", plus the It labels. Used so retention follows
+// whether that spec is selected (including filters like deploy-gpu-with-dtk),
+// not a substring match on "gpu" alone.
+var dcgmMonitoringSpecLabels = []string{
+	"gpu", "deploy-gpu-with-dtk", "nvidia-ci:gpu", "dcgm-monitoring",
+}
+
+// labelFilterSelects reports whether filterQuery would select a spec that carries
+// all of specLabels (Ginkgo label-filter semantics, including && / !).
+func labelFilterSelects(filterQuery string, specLabels []string) bool {
+	if filterQuery == "" || len(specLabels) == 0 {
+		return false
+	}
+	filter, err := ginkgotypes.ParseLabelFilter(filterQuery)
+	if err != nil {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Failed to parse Ginkgo label filter %q: %v", filterQuery, err)
+		return false
+	}
+	return filter(specLabels)
+}
+
+// ShouldKeepOperator checks if the operator should be kept based on test labels.
+// An empty/unset Ginkgo label filter (no TEST_LABELS) selects the full Ordered
+// suite, including later siblings such as DCGM, so the operator is retained
+// until suite teardown. When a filter is set, the operator is kept if that
+// filter selects the DCGM monitoring spec (complete label set) or any chained
+// follow-on label in labelsToCheck; otherwise cleanup can run immediately.
 func ShouldKeepOperator(labelsToCheck []string) bool {
 	glog.V(gpuparams.Gpu100LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "ShouldKeepOperator"))
 
-	// Get the label filter from Ginkgo command line
 	filterQuery := GinkgoLabelFilter()
 	specReport := CurrentSpecReport()
 	currentLabels := specReport.Labels()
 
-	// Log the labels present in the ginkgo command line before the for loop
 	glog.V(gpuparams.Gpu100LogLevel).Infof("Ginkgo label filter from command line: %s", filterQuery)
 	glog.V(gpuparams.Gpu100LogLevel).Infof("Current test labels from Ginkgo: %v", currentLabels)
-	glog.V(gpuparams.Gpu100LogLevel).Infof("CurrentSpecReport: %v", currentLabels)
 
-	// Check if test has any of these labels
+	if filterQuery == "" {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"No Ginkgo label filter set; keeping operator for Ordered suite siblings")
+		return true
+	}
+
+	if labelFilterSelects(filterQuery, dcgmMonitoringSpecLabels) {
+		glog.V(gpuparams.GpuLogLevel).Infof(
+			"Keeping operator; filter %q selects DCGM monitoring spec labels %v",
+			filterQuery, dcgmMonitoringSpecLabels)
+		return true
+	}
 
 	for _, label := range labelsToCheck {
 		glog.V(gpuparams.Gpu100LogLevel).Infof("Checking if label %s is present in Ginkgo label filter", label)

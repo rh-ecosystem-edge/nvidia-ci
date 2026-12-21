@@ -103,6 +103,10 @@ See the [Testing native DRA with GPU Operator](#testing-native-dra-with-gpu-oper
 below for the "native-dra" testcase, which is part of the `nvidiagpu` feature/suite and reuses
 the `NVIDIAGPU_*` variables above (no separate variables of its own).
 
+See the [Testing DCGM metrics via OpenShift Monitoring](#testing-dcgm-metrics-via-openshift-monitoring)
+section below for the `dcgm-monitoring` testcase (also under `nvidiagpu`; same `NVIDIAGPU_*`
+variables, no DCGM-specific env vars).
+
 NVIDIA Network Operator-specific (NNO) parameters for the script are controlled by the following environment variables:
 
 - `NVIDIANETWORK_CATALOGSOURCE`: custom catalogsource to be used.  If not specified, the default "certified-operators" catalog is used - *optional*
@@ -266,6 +270,72 @@ $ export TEST_FEATURES="timeslicing"
 $ export TEST_LABELS='nvidia-ci,timeslicing'
 $ make run-tests
 ```
+
+### Testing DCGM metrics via OpenShift Monitoring
+
+The `dcgm-monitoring` testcase (in the `nvidiagpu` feature/suite, `tests/nvidiagpu`) is a
+bounded end-to-end check of the GPU Operator DCGM path: metrics customization, exposure
+through OpenShift Monitoring (Thanos Querier), and availability of the official NVIDIA DCGM
+console dashboard. It is labeled `nvidia-ci:gpu` and `dcgm-monitoring`, so it runs after
+the Deploy DTK testcase when `TEST_LABELS` includes `gpu` / `nvidia-ci:gpu`, and can also
+be selected standalone with `dcgm-monitoring` when the GPU Operator is already installed.
+
+#### Prerequisites
+
+- GPU Operator installed with a ready `ClusterPolicy` (not the native-DRA `NVIDIADriver` /
+  `GPUCluster` path).
+- `ClusterPolicy.spec.dcgmExporter.enabled=true` and
+  `ClusterPolicy.spec.dcgmExporter.serviceMonitor.enabled=true` so Prometheus scrapes the
+  exporter.
+- OpenShift Monitoring available (Thanos Querier Route or in-cluster Service).
+- At least one GPU worker node for gpu-burn load during metric polling.
+- Network access from the test runner to download the official dashboard JSON when the
+  console ConfigMap is missing (GitHub raw URL used by the NVIDIA OpenShift docs).
+
+#### What it does
+
+1. Verifies DCGM exporter / ServiceMonitor prerequisites and ensures the NVIDIA DCGM
+   OpenShift console dashboard ConfigMap exists (creates or repairs it when needed).
+2. **Phase 1 (default collectors):** runs gpu-burn and polls Thanos for the default DCGM
+   metric families (utilization, temperature, power, framebuffer) with advancing
+   temperature scrape timestamps.
+3. **Phase 2 (custom ConfigMap):** points `ClusterPolicy.spec.dcgmExporter.config.name` at
+   a short `dcgm-sanity-check` metrics list (TEMP + UTIL), confirms a default-only family
+   from phase 1 stops receiving fresh scrapes, then runs a second gpu-burn and polls for
+   the custom metrics.
+4. Restores the previous exporter metrics ConfigMap setting and cleans up RBAC / sanity
+   ConfigMap changes created by the test.
+
+#### Steps to run with Deploy + DCGM (recommended)
+
+Shares the Deploy DTK Ordered path; keep the operator until DCGM finishes (cleanup is
+deferred when the label filter selects the DCGM spec):
+
+```bash
+$ export KUBECONFIG=/path/to/kubeconfig
+$ export DUMP_FAILED_TESTS=true
+$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
+$ export TEST_FEATURES="nvidiagpu"
+$ export TEST_LABELS='nvidia-ci,gpu'
+$ export TEST_TRACE=true
+$ export VERBOSE_LEVEL=100
+$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
+$ export NVIDIAGPU_CLEANUP=true
+$ make run-tests ARGS="-- --nvidia-ci.burntime=120"
+```
+
+`TEST_LABELS='dcgm-monitoring'` alone also selects the testcase when the operator is
+already installed. Increase `--nvidia-ci.burntime` if scrapes need a longer concurrent
+load window (default is 60 seconds).
+
+#### Cleanup
+
+With `NVIDIAGPU_CLEANUP=true`, suite teardown removes GPU Operator resources after the
+Ordered container finishes (including after DCGM when it ran under `gpu` /
+`nvidia-ci:gpu`). Temporary metrics RBAC objects use run-specific names and are removed
+by the test’s own `DeferCleanup`. See
+[Cleaning up leftover resources](#cleaning-up-leftover-resources) if you left the
+operator installed with `NVIDIAGPU_CLEANUP=false`.
 
 ### Testing native DRA with GPU Operator
 
