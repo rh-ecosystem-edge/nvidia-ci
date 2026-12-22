@@ -1218,7 +1218,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			// Save the last live read before the cleanup defer can delete the policy.
 			policyForGather := pulledNicClusterPolicy.Definition
 			defer func() {
-				if err := gatherNNOPolicy(policyForGather); err != nil {
+				if err := gatherNNOPolicy(policyForGather, mellanoxInfinibandInterfaceName, mellanoxEthernetInterfaceName); err != nil {
 					glog.Warningf("NNO policy gather failed: %v", err)
 				}
 			}()

@@ -14,25 +14,24 @@ POLICY = ARTIFACTS + "nno-operator-tests-must-gather/nic-cluster-policy.yaml"
 EVIDENCE = ARTIFACTS + "nno-signed-driver-images.json"
 
 
-def test_archive_projects_configuration_for_the_exact_build(tmp_path, monkeypatch):
+def test_archive_keeps_the_must_gather_yaml_for_the_exact_build(tmp_path, monkeypatch):
+    content = ("apiVersion: mellanox.com/v1alpha1\nkind: NicClusterPolicy\n"
+               "spec: {ofedDriver: {forcePrecompiled: true}, rdmaSharedDevicePlugin: {useCdi: true}}\n")
+
     def download(source, destination):
         assert source == f"{BUILD}/{POLICY}"
-        destination.write_text("apiVersion: mellanox.com/v1alpha1\nkind: NicClusterPolicy\n"
-                               "spec: {ofedDriver: {forcePrecompiled: true, env: [sensitive-marker]}}\n")
+        destination.write_text(content)
 
     monkeypatch.setattr(archive, "download_public", download)
     assert archive.assemble(must_gather.PROW_URL + BUILD, [POLICY], tmp_path, result="FAILURE")
     with tarfile.open(tmp_path / "must-gather.tar.gz") as result:
         assert result.getnames() == [POLICY]
-        content = result.extractfile(POLICY).read().decode()
-        assert "forcePrecompiled: true" in content
-        assert "sensitive-marker" not in content
+        assert result.extractfile(POLICY).read() == content.encode()
     assert json.loads((tmp_path / "index.json").read_text()) == {
         "prow_url": must_gather.PROW_URL + BUILD,
         "build_path": BUILD,
         "result": "FAILURE",
         "files": [POLICY],
-        "configuration": "selected fields",
     }
 
 
@@ -54,7 +53,7 @@ def test_package_version_points_to_the_published_digest():
     assert must_gather.package_versions(versions) == {"build-42": {"url": url, "ref": f"{must_gather.PACKAGE_REF}@{digest}"}}
 
 
-def test_run_pages_show_filtered_gpu_nfd_and_nno_yaml(tmp_path, monkeypatch):
+def test_run_pages_show_must_gather_gpu_nfd_and_nno_yaml(tmp_path, monkeypatch):
     gpu = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-dra-nvidia-dra-gpu-e2e/43"
     gather = "artifacts/dra/gpu-test/artifacts/gpu-operator-tests-must-gather/"
     cluster = gather + "gpu-must-gather/cluster_policy.yaml"
@@ -80,15 +79,15 @@ def test_run_pages_show_filtered_gpu_nfd_and_nno_yaml(tmp_path, monkeypatch):
     gpu_path = stage_run(gpu_archive, pages, digest, {"build-43": {"ref": ref, "url": package_url}})
     assert gpu_path == "runs/gpu/43/"
     gpu_page = pages / gpu_path
-    assert "strategy: single" in (gpu_page / "cluster_policy.yaml").read_text()
-    assert "kind: NodeFeatureDiscovery" in (gpu_page / "nodefeaturediscovery.yaml").read_text()
+    assert (gpu_page / "cluster_policy.yaml").read_text() == source_files[f"{gpu}/{cluster}"]
+    assert (gpu_page / "nodefeaturediscovery.yaml").read_text() == source_files[f"{gpu}/{nfd}"]
     assert not list(pages.rglob("*.tar.gz"))
     html = (gpu_page / "index.html").read_text()
     assert "Node Feature Discovery" in html and "ClusterPolicy" in html
     assert 'href="../../../styles.css"' in html
     assert "GPU Operator configuration" in html and "OpenShift 4.21" in html
     assert '<details class="run-file">' in html and '<details open' not in html
-    assert "check()" not in html
+    assert "&lt;script&gt;check()&lt;/script&gt;" in html
     assert "oras pull " + ref in html and package_url in html
 
     nno_archive = tmp_path / "nno"

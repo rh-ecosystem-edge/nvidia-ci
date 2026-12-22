@@ -2,7 +2,6 @@ import json
 import tarfile
 
 import requests
-import yaml
 
 import archive_must_gather
 import discover_operator_runs as discovery
@@ -68,18 +67,18 @@ def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, cap
     assert f"::error::Could not read Prow build index for {failed_job} (Timeout)" in capsys.readouterr().out
 
 
-def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypatch):
+def test_batch_stages_must_gather_yamls_and_completed_empty_run(tmp_path, monkeypatch):
     policy = STEP + must_gather.GPU_POLICY
     nfd = STEP + must_gather.NFD_CONFIGURATION
     empty_nfd = "artifacts/gpu/gpu-repeat/artifacts/" + must_gather.NFD_CONFIGURATION
     source = {
         policy: "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\nspec:\n"
-                "  toolkit: {enabled: true, installDir: /internal/hidden}\n"
-                "  driver: {repository: private.example/a, image: nvcr.io/nvidia/driver, version: '620.70.10'}\n"
-                "metadata: {name: gpu-cluster-policy, annotations: {internal: hidden}}\n",
+                "  toolkit: {enabled: true}\n"
+                "  driver: {rdma: {enabled: false}, kernelModuleType: open}\n"
+                "metadata: {name: gpu-cluster-policy}\n",
         nfd: "apiVersion: v1\nkind: List\nitems:\n- apiVersion: nfd.openshift.io/v1\n"
-             "  kind: NodeFeatureDiscovery\n  spec: {workerConfig: {configData: hidden}, enableTaints: false}\n",
-        empty_nfd: "apiVersion: v1\nkind: List\nitems: []\n",
+             "  kind: NodeFeatureDiscovery\n  spec: {enableTaints: false}\n",
+        empty_nfd: "",
     }
     processed = []
 
@@ -109,11 +108,8 @@ def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypa
     assert processed == [GPU + "/", NNO + "/", NNO.replace("42", "44") + "/"]
     with tarfile.open(archives / "build-43/must-gather.tar.gz") as bundle:
         assert set(bundle.getnames()) == {policy, nfd}
-        cluster = yaml.safe_load(bundle.extractfile(policy))
-        assert cluster["spec"]["toolkit"] == {"enabled": True}
-        assert cluster["spec"]["driver"] == {"image": "nvcr.io/nvidia/driver", "version": "620.70.10"}
-        assert cluster["metadata"] == {"name": "gpu-cluster-policy"}
-        assert yaml.safe_load(bundle.extractfile(nfd))["items"][0]["spec"] == {"enableTaints": False}
+        assert bundle.extractfile(policy).read() == source[policy].encode()
+        assert bundle.extractfile(nfd).read() == source[nfd].encode()
 
     (archives / "build-43/publication-digest").write_text("sha256:" + "a" * 64)
     (archives / "build-42/publication-digest").write_text("none")

@@ -1,4 +1,4 @@
-"""Build GitHub Pages run views from filtered Prow configuration archives."""
+"""Build GitHub Pages run views from Prow must-gather configuration archives."""
 
 import argparse
 import json
@@ -140,7 +140,6 @@ def render_run_page(run, yamls, operator_name):
         archive_section = ('<section class="run-section" id="package" aria-labelledby="package-title">'
                            '<h2 class="section-label" id="package-title">Archive</h2>'
                            f'{package_link}<pre class="run-command">oras pull {escape(package_ref)}</pre></section>')
-    scope = '<p class="run-meta">Selected fields from the captured configuration.</p>' if run.get("configuration") and yamls else ""
     content = (
         '<nav class="run-nav" aria-label="Reports"><a href="../../../index.html">← Reports</a>'
         '<a href="../../">All runs</a></nav>'
@@ -151,8 +150,8 @@ def render_run_page(run, yamls, operator_name):
         f'<a href="{escape(run["prow_url"])}" title="{escape(job)}">Prow build {run["build_id"]}</a>'
         f'{archive_action}</div>'
         '<section aria-labelledby="configuration-title">'
-        '<h2 class="section-label" id="configuration-title">Applied configuration</h2>'
-        f'{scope}{yamls or "<p>No configuration captured.</p>"}</section>{archive_section}</section>')
+        '<h2 class="section-label" id="configuration-title">Must-gather YAML</h2>'
+        f'{yamls or "<p>No configuration captured.</p>"}</section>{archive_section}</section>')
     return page(title, content, "../../../")
 
 
@@ -173,8 +172,6 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
         "build_id": build_id, "operator": operator, "job": job, "result": manifest["result"],
         "prow_url": must_gather.PROW_URL + source,
     }
-    if manifest.get("configuration"):
-        run["configuration"] = manifest["configuration"]
     if digest:
         run["package_ref"] = f"{must_gather.PACKAGE_REF}@{digest}"
         version = versions.get(tag, {}) if versions is not None else {}
