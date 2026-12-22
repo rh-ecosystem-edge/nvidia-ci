@@ -3,12 +3,12 @@
 import argparse
 import json
 import re
-import shutil
 import tarfile
 from collections import Counter
 from html import escape
 from pathlib import Path
 from string import Template
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from archive_must_gather import configuration_paths, publication_build
@@ -72,14 +72,15 @@ def copy_configuration_yamls(run_dir, archive, files):
     return "".join(rows)
 
 
-def write_run_index(runs_dir):
+def write_run_index(runs_dir, published=None):
     runs = {}
-    for path in sorted(runs_dir.glob("*/*/index.json"), key=lambda path: path.parent.name, reverse=True):
+    for path in runs_dir.glob("*/*/index.json"):
         run = json.loads(path.read_text(encoding="utf-8"))
         build_id = run["build_id"]
         if build_id in runs:
             raise ValueError(f"multiple Pages entries for build {build_id}")
         runs[build_id] = run
+    runs = dict(sorted({**(published or {}), **runs}.items(), reverse=True))
     rows = "".join(
         f'<tr><td>{run["operator"].upper()}</td><td>{escape(run["job"])}</td>'
         f'<td><a href="{run["operator"]}/{build_id}/">{build_id}</a></td>'
@@ -101,11 +102,13 @@ def render_run_page(run, yamls, operator_name):
     title = f"{operator_name} configuration" if run["has_yaml"] else f"{operator_name} run"
     archive_action = ""
     archive_section = ""
-    if package_url := run.get("package_url"):
+    if run.get("package_public"):
+        package_url = run.get("package_url")
+        package_link = f'<p><a href="{escape(package_url)}">Open GitHub Package</a></p>' if package_url else ""
         archive_action = '<a href="#package">Archive</a>'
         archive_section = ('<section class="run-section" id="package" aria-labelledby="package-title">'
                            '<h2 class="section-label" id="package-title">Archive</h2>'
-                           f'<p><a href="{escape(package_url)}">Open GitHub Package</a></p>'
+                           f'{package_link}'
                            f'<pre class="run-command">oras pull {escape(run["package_ref"])}</pre></section>')
     configuration = ('<p class="run-meta">YAML files available at first archive publication.</p>' + yamls
                      if yamls else "<p>No configuration captured.</p>")
@@ -124,11 +127,12 @@ def render_run_page(run, yamls, operator_name):
     return page(title, content, "../../../")
 
 
-def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
+def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True, published_pages=None,
+              verified_gpu_builds=()):
     if digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("invalid package digest")
     manifest = json.loads((archive_dir / "index.json").read_text(encoding="utf-8"))
-    source, operator = publication_build(manifest["build_path"])
+    source, operator = publication_build(manifest["build_path"], verified_gpu_builds)
     files = configuration_paths(manifest["files"])
     if bool(files) != bool(digest):
         raise ValueError("an archive digest is required for runs with configuration files")
@@ -142,12 +146,15 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
     }
     if digest:
         run["package_ref"] = f"{must_gather.PACKAGE_REF}@{digest}"
-        version = versions.get(tag, {}) if versions is not None else {}
-        if version.get("ref") == run["package_ref"]:
-            run["package_url"] = version["url"]
+        if versions is not None:
+            run["package_public"] = True
+            version = versions.get(tag, {})
+            if version.get("ref") == run["package_ref"]:
+                run["package_url"] = version["url"]
     existing = run_dir / "index.json"
-    if existing.exists():
-        previous = json.loads(existing.read_text(encoding="utf-8"))
+    baseline = (published_pages / existing.relative_to(pages_dir)) if published_pages is not None else existing
+    if baseline.exists():
+        previous = json.loads(baseline.read_text(encoding="utf-8"))
         if previous["prow_url"] != run["prow_url"] or (previous.get("package_ref") and
                                                       previous["package_ref"] != run.get("package_ref")):
             raise ValueError(f"different archive already staged for build {build_id}")
@@ -163,13 +170,17 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
     return run_dir.relative_to(pages_dir).as_posix() + "/"
 
 
-def pending_archives(archives, pages):
-    """Check prepared archives against the latest Pages checkout under the publish queue."""
+def read_run_index(pages):
     index = pages / "runs/index.json"
-    published = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+    return json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+
+
+def pending_archives(archives, pages, verified_gpu_builds=()):
+    """Check prepared archives against the latest Pages checkout under the publish queue."""
+    published = read_run_index(pages)
     for path in sorted(archives.glob("build-*/index.json")):
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        source, _ = publication_build(manifest["build_path"])
+        source, _ = publication_build(manifest["build_path"], verified_gpu_builds)
         build_id = source.rsplit("/", 1)[-1]
         if path.parent.name != must_gather.build_tag(build_id):
             raise ValueError(f"archive directory does not match build {build_id}")
@@ -177,18 +188,27 @@ def pending_archives(archives, pages):
             yield path.parent
 
 
-def stage_batch(archives, pages, deploy, versions):
+def stage_batch(archives, pages, deploy, versions, verified_gpu_builds=()):
     count = 0
+    failed = False
+    deploy.mkdir(parents=True, exist_ok=True)
     for marker in sorted(archives.glob("build-*/publication-digest")):
-        digest = marker.read_text(encoding="utf-8").strip()
-        run_path = stage_run(marker.parent, pages, None if digest == "none" else digest, versions, update_index=False)
-        shutil.copytree(pages / run_path, deploy / run_path)
-        count += 1
+        try:
+            digest = marker.read_text(encoding="utf-8").strip()
+            with TemporaryDirectory(dir=deploy) as workspace:
+                staging = Path(workspace)
+                run_path = stage_run(marker.parent, staging, None if digest == "none" else digest, versions,
+                                     update_index=False, published_pages=pages, verified_gpu_builds=verified_gpu_builds)
+                destination = deploy / run_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                (staging / run_path).rename(destination)
+                count += 1
+        except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+            failed = True
+            print(f"::error::Could not stage run page for {marker.parent.name} ({type(error).__name__})")
     if count:
-        write_run_index(pages / "runs")
-        for name in ("index.html", "index.json"):
-            shutil.copyfile(pages / "runs" / name, deploy / "runs" / name)
-    return count
+        write_run_index(deploy / "runs", read_run_index(pages))
+    return count, failed
 
 
 def main():
@@ -199,19 +219,27 @@ def main():
     mode.add_argument("--digest")
     mode.add_argument("--deploy", type=Path)
     mode.add_argument("--list-pending", action="store_true")
-    parser.add_argument("--package-versions", type=Path)
+    parser.add_argument("--package-versions", type=Path, help="Confirmed public package versions, possibly empty")
+    parser.add_argument("--verified-gpu-builds", type=Path, help="GPU builds verified by the publication job")
+    parser.add_argument("--github-output", type=Path, help="Write batch staging results")
     args = parser.parse_args()
     versions = None
     if args.package_versions:
         versions = must_gather.package_versions(json.loads(args.package_versions.read_text(encoding="utf-8")))
+    verified = set(json.loads(args.verified_gpu_builds.read_text(encoding="utf-8"))) if args.verified_gpu_builds else set()
     if args.list_pending:
-        for archive in pending_archives(args.archive, args.pages):
+        for archive in pending_archives(args.archive, args.pages, verified):
             print(archive)
     elif args.deploy:
-        print(stage_batch(args.archive, args.pages, args.deploy, versions))
+        count, failed = stage_batch(args.archive, args.pages, args.deploy, versions, verified)
+        print(count)
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as output:
+                output.write(f"ready={str(count > 0).lower()}\nfailed={str(failed).lower()}\n")
+        return int(failed and args.github_output is None)
     else:
-        print(stage_run(args.archive, args.pages, args.digest, versions))
+        print(stage_run(args.archive, args.pages, args.digest, versions, verified_gpu_builds=verified))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

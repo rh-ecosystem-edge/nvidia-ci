@@ -55,6 +55,10 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: read
+  packages: write
+  pull-requests: read
+  statuses: read
 
 jobs:
   generate-matrix:
@@ -74,11 +78,17 @@ jobs:
     permissions:
       contents: write
       issues: write
+    outputs:
+      publication-manifest: ${{ steps.publication-manifest.outputs.artifact-id }}
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
       DASHBOARD_DEPLOY_DIR: '.github/scripts/test_matrix_dashboard/deploy'
       DASHBOARD_DATA_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.data-filename }}'
       DASHBOARD_HTML_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.html-filename }}'
+      PUBLISH_GPU: >-
+        ${{ github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main' &&
+        inputs.branch == 'main' && inputs.gh-pages-branch == 'gh-pages' && inputs.pr-number != 'all' &&
+        (github.event_name != 'pull_request_target' || github.event.pull_request.merged) }}
     steps:
       - name: Check out dashboard code
         uses: actions/checkout@v6
@@ -114,25 +124,50 @@ jobs:
 
       - name: Generate dashboard
         id: generate-dashboard
+        shell: bash
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         run: |
           cd "${{ env.DASHBOARD_OUTPUT_DIR }}"
+          rendered=true
           if [[ "${{ inputs.force-generate }}" != "true" ]] &&
              git ls-files --error-unmatch "${{ inputs.data-filename }}" >/dev/null 2>&1 &&
              git diff --exit-code "${{ inputs.data-filename }}"; then
             echo "No changes for ${{ inputs.verification-label }}"
-            echo "rendered=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            rendered=false
+            if [[ "$PUBLISH_GPU" != true ]]; then
+              echo "rendered=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           cd "${{ github.workspace }}"
+          args=()
+          manifest="$RUNNER_TEMP/gpu-publication-manifest.json"
+          if [[ "$PUBLISH_GPU" == true ]]; then
+            args+=(--publication-manifest "$manifest" --publication-pr "$PR_NUMBER")
+          fi
           echo "Generating ${{ inputs.verification-label }} dashboard..."
           PYTHONPATH=.github/scripts python -m gpu_operator_dashboard.generate_ci_dashboard \
             --dashboard_data_filepath "${{ env.DASHBOARD_DATA_FILEPATH }}" \
             --dashboard_html_filepath "${{ env.DASHBOARD_HTML_FILEPATH }}" \
             --title "${{ inputs.dashboard-title }}" \
             --sibling-url "${{ inputs.sibling-url }}" \
-            --sibling-label "${{ inputs.sibling-label }}"
-          echo "rendered=true" >> "$GITHUB_OUTPUT"
+            --sibling-label "${{ inputs.sibling-label }}" "${args[@]}"
+          echo "rendered=$rendered" >> "$GITHUB_OUTPUT"
+          if [[ "$PUBLISH_GPU" == true ]] && jq -e 'length > 0' "$manifest" >/dev/null; then
+            echo "has-candidates=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pass displayed GPU builds to publication
+        id: publication-manifest
+        if: steps.generate-dashboard.outputs.has-candidates == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gpu-publication-manifest
+          path: ${{ runner.temp }}/gpu-publication-manifest.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Stage variant-owned dashboard files
         if: steps.generate-dashboard.outputs.rendered == 'true'
@@ -166,3 +201,11 @@ jobs:
         uses: ./.github/actions/notify-failure
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-run-archives:
+    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.outputs.publication-manifest != '' }}
+    uses: ./.github/workflows/publish_operator_runs.reusable.yaml
+    with:
+      artifact: gpu-publication-manifest
+      gpu-pr: ${{ inputs.pr-number }}

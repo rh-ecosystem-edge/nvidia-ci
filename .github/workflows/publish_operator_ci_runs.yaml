@@ -15,8 +15,11 @@ on:
         type: boolean
 
 permissions:
+  actions: read
   contents: write
   packages: write
+  pull-requests: read
+  statuses: read
 
 jobs:
   discover:
@@ -47,7 +50,7 @@ jobs:
           path: operator-run-pages
           persist-credentials: false
 
-      - name: Prepare a run archive or NNO dashboard inventory
+      - name: Prepare run archives and the scheduled NNO inventory
         id: prepare
         shell: bash
         env:
@@ -56,12 +59,12 @@ jobs:
         run: |
           archives="$RUNNER_TEMP/operator-must-gathers"
           mkdir -p "$archives"
-          args=(--github-output "$GITHUB_OUTPUT")
+          args=(--output "$archives" --index operator-run-pages/runs/index.json --github-output "$GITHUB_OUTPUT")
           if [[ "$UPDATE_NNO_REPORT" == true ]]; then
             args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
                    --nno-history operator-run-pages/nno_doca2_history.json)
           else
-            args+=(--build "$PROW_BUILD" --output "$archives" --index operator-run-pages/runs/index.json)
+            args+=(--build "$PROW_BUILD")
           fi
           PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
           shopt -s nullglob
@@ -97,7 +100,7 @@ jobs:
 
   publish:
     needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && inputs.publish }}
+    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && (github.event_name == 'schedule' || inputs.publish) }}
     uses: ./.github/workflows/publish_operator_runs.reusable.yaml
     with:
       artifact: operator-must-gathers

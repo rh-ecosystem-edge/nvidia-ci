@@ -28,9 +28,10 @@ function addPublishedRunLinks(target, buildId, {label = "View configuration", pr
     } else {
       target.append(" · ", link);
     }
-    if (run.package_ref) {
+    const packageUrl = run.package_url?.startsWith("https://github.com/") ? run.package_url : null;
+    if (run.package_ref && (run.package_public === true || packageUrl)) {
       const archive = document.createElement("a");
-      archive.href = run.package_url?.startsWith("https://github.com/") ? run.package_url : `${url}#package`;
+      archive.href = packageUrl ?? `${url}#package`;
       archive.textContent = "Package";
       target.append(" · ", archive);
     }

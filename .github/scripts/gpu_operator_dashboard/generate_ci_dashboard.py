@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from common.utils import logger
 from common.templates import load_template
 from common.html_builders import build_toc, build_notes
+from common.must_gather import GPU_VERIFICATION_BUILD, PROW_URL
 from common.validation import has_valid_semantic_versions
 from gpu_operator_dashboard.fetch_ci_data import (
     OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, CLUSTER_POLICY_URL, STATUS_ABORTED)
@@ -58,7 +59,7 @@ def sort_ocp_minor_versions(ocp_keys: List[str]) -> List[str]:
 
 
 def generate_test_matrix(ocp_data: Dict[str, Dict[str, Any]], title: str = DEFAULT_TITLE,
-                         sibling_url: str = "", sibling_label: str = "") -> str:
+                         sibling_url: str = "", sibling_label: str = "", *, publication_builds=None) -> str:
     """
     Build the final HTML report by:
       1. Reading the header template,
@@ -96,7 +97,7 @@ def generate_test_matrix(ocp_data: Dict[str, Dict[str, Any]], title: str = DEFAU
             if has_valid_semantic_versions(r, operator_key=GPU_OPERATOR_VERSION) and r.get("test_status") != STATUS_ABORTED:
                 regular_results.append(r)
         notes_html = build_notes(notes)
-        table_rows_html = build_catalog_table_rows(regular_results, show_driver_branch)
+        table_rows_html = build_catalog_table_rows(regular_results, show_driver_branch, publication_builds=publication_builds)
         bundle_info_html = build_bundle_info(bundle_results)
         table_block = main_table_template
         table_block = table_block.replace("{ocp_key}", ocp_key)
@@ -116,7 +117,8 @@ def generate_test_matrix(ocp_data: Dict[str, Dict[str, Any]], title: str = DEFAU
     return html_content
 
 
-def build_catalog_table_rows(regular_results: List[Dict[str, Any]], show_driver_branch: bool = False) -> str:
+def build_catalog_table_rows(regular_results: List[Dict[str, Any]], show_driver_branch: bool = False, *,
+                             publication_builds=None) -> str:
     """
     Build the <tr> rows for the table, grouped by the full OCP version.
 
@@ -187,6 +189,10 @@ def build_catalog_table_rows(regular_results: List[Dict[str, Any]], show_driver_
             else:
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="failed-link">{r[GPU_OPERATOR_VERSION]} (Failed)</a>'
             gpu_links.append(link)
+            if publication_builds is not None and r["prow_job_url"].startswith(PROW_URL):
+                candidate = r["prow_job_url"].removeprefix(PROW_URL).split("/artifacts/", 1)[0].rstrip("/")
+                if GPU_VERIFICATION_BUILD.fullmatch(candidate):
+                    publication_builds.add(candidate)
             version = html.escape(r[GPU_OPERATOR_VERSION], quote=True)
             policy_link = "—"
             if policy_url := r.get(CLUSTER_POLICY_URL):
@@ -291,15 +297,23 @@ def main():
                         help="URL of the sibling dashboard (e.g. precompiled/signed or standard)")
     parser.add_argument("--sibling-label", default="",
                         help="Label for the sibling dashboard link (e.g. 'Precompiled/Signed' or 'Standard')")
+    parser.add_argument("--publication-manifest", type=Path, help="Write the Prow builds rendered in this report")
+    parser.add_argument("--publication-pr", help="Limit the publication manifest to this PR")
     args = parser.parse_args()
+    if args.publication_manifest and not (args.publication_pr and args.publication_pr.isascii() and args.publication_pr.isdecimal()):
+        parser.error("--publication-manifest requires a numeric --publication-pr")
     with open(args.dashboard_data_filepath, "r") as f:
         ocp_data = json.load(f)
     logger.info(
         f"Loaded JSON data with keys: {list(ocp_data.keys())} from {args.dashboard_data_filepath}")
 
-    html_content = generate_test_matrix(ocp_data, title=args.title,
-                                        sibling_url=args.sibling_url,
-                                        sibling_label=args.sibling_label)
+    publication_builds = set() if args.publication_manifest else None
+    html_content = generate_test_matrix(ocp_data, title=args.title, sibling_url=args.sibling_url,
+                                        sibling_label=args.sibling_label, publication_builds=publication_builds)
+    if args.publication_manifest:
+        candidates = [path for path in sorted(publication_builds)
+                      if GPU_VERIFICATION_BUILD.fullmatch(path)["pr"] == args.publication_pr]
+        args.publication_manifest.write_text(json.dumps(candidates) + "\n", encoding="utf-8")
 
     with open(args.dashboard_html_filepath, "w", encoding="utf-8") as f:
         f.write(html_content)

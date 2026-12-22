@@ -70,7 +70,7 @@ def list_build_artifacts(operator, build, *, report=False):
     return {"operator": operator, "files": files, "finished": finished}
 
 
-def stage_archives(inventory, published, output):
+def stage_archives(inventory, published, output, *, verified_gpu_builds=()):
     failed = False
     for build, entry in inventory.items():
         build_id = build.rsplit("/", 1)[-1]
@@ -83,7 +83,7 @@ def stage_archives(inventory, published, output):
                 raise ValueError("unexpected Prow result")
             files = [path for path in entry["files"] if configuration_path(path) in ARTIFACTS[entry["operator"]]]
             if assemble(build, files, output / must_gather.build_tag(build_id), result=result,
-                        skip_empty=previous is not None):
+                        skip_empty=previous is not None, verified_gpu_builds=verified_gpu_builds):
                 print(f"{build_id}: {result}, {len(files)} configuration artifact candidates")
         except (requests.RequestException, ValueError, KeyError, OSError) as error:
             failed = True

@@ -14,6 +14,11 @@ NFD_CONFIGURATION = f"{GPU_DIRECTORY}/nfd-must-gather/nfd-resources/nodefeatured
 GPU_CONFIGURATION_PATHS = (GPU_POLICY, NFD_CONFIGURATION)
 NNO_CONFIGURATION_PATHS = (NNO_POLICY, *GPU_CONFIGURATION_PATHS)
 PROW_URL = f"https://prow.ci.openshift.org/view/gs/{GCS_BUCKET}/"
+GPU_VERIFICATION_BUILD = re.compile(
+    r"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/(?P<pr>[0-9]+)/"
+    r"(?P<job>pull-ci-rh-ecosystem-edge-nvidia-ci-main-[0-9]+\.[0-9]+-stable-"
+    r"nvidia-gpu-operator-e2e-(?P<variant>[0-9]+-[0-9]+-x(?:-signed)?))/(?P<id>[0-9]+)"
+)
 
 
 def build_tag(build_id):

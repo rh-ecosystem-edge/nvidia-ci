@@ -4,16 +4,24 @@ on:
   workflow_call:
     inputs:
       artifact:
-        description: Workflow artifact containing prepared archives
+        description: Workflow artifact containing prepared archives or GPU report candidates
         type: string
         required: true
+      gpu-pr:
+        description: GPU verification PR to check before preparing the candidate archives
+        type: string
+        default: ''
 
 permissions:
+  actions: read
   contents: write
   packages: write
+  pull-requests: read
+  statuses: read
 
 jobs:
   publish:
+    if: github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: pages-publication-gh-pages
@@ -33,15 +41,33 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: ${{ inputs.artifact }}
-          path: ${{ runner.temp }}/operator-must-gathers
+          path: ${{ runner.temp }}/${{ inputs.gpu-pr != '' && 'gpu-publication-input' || 'operator-must-gathers' }}
+
+      - name: Verify and prepare GPU report builds
+        id: gpu
+        if: inputs.gpu-pr != ''
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GPU_PR: ${{ inputs.gpu-pr }}
+        run: |
+          archives="$RUNNER_TEMP/operator-must-gathers"
+          PYTHONPATH=.github/scripts python3 -m gpu_operator_dashboard.prepare_publication \
+            --pr "$GPU_PR" --candidates "$RUNNER_TEMP/gpu-publication-input/gpu-publication-manifest.json" \
+            --archive "$archives" --pages operator-run-pages \
+            --verified "$RUNNER_TEMP/verified-gpu-builds.json" --github-output "$GITHUB_OUTPUT"
 
       - name: Check for runs that still need publication
         id: candidates
         shell: bash
         run: |
           pending="$RUNNER_TEMP/operator-runs-pending"
+          args=()
+          if [[ -f "$RUNNER_TEMP/verified-gpu-builds.json" ]]; then
+            args+=(--verified-gpu-builds "$RUNNER_TEMP/verified-gpu-builds.json")
+          fi
           PYTHONPATH=.github/scripts python3 -m publish_operator_run \
-            --archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --list-pending > "$pending"
+            --archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --list-pending "${args[@]}" > "$pending"
           if [[ -s "$pending" ]]; then
             printf 'ready=true\n' >> "$GITHUB_OUTPUT"
           fi
@@ -82,8 +108,8 @@ jobs:
             printf '::warning::Could not verify public package visibility. Run pages will omit archive download instructions.\n'
           elif [[ "$visibility" == public ]]; then
             if ! gh api --paginate --slurp "$endpoint/versions?per_page=100" > "$versions"; then
-              rm -f "$versions"
-              printf '::warning::Could not list public package versions. Run pages will omit archive download instructions.\n'
+              printf '[]\n' > "$versions"
+              printf '::warning::Could not list public package versions. Run pages will link by digest.\n'
             fi
           fi
 
@@ -95,15 +121,18 @@ jobs:
           ARCHIVES: ${{ runner.temp }}/operator-must-gathers
           PAGES: operator-run-pages
         run: |
-          args=(--archive "$ARCHIVES" --pages "$PAGES" --deploy operator-runs-deploy)
+          args=(--archive "$ARCHIVES" --pages "$PAGES" --deploy operator-runs-deploy --github-output "$GITHUB_OUTPUT")
           if [[ -f "$RUNNER_TEMP/operator-run-versions.json" ]]; then
             args+=(--package-versions "$RUNNER_TEMP/operator-run-versions.json")
+          fi
+          if [[ -f "$RUNNER_TEMP/verified-gpu-builds.json" ]]; then
+            args+=(--verified-gpu-builds "$RUNNER_TEMP/verified-gpu-builds.json")
           fi
           PYTHONPATH=.github/scripts python3 -m publish_operator_run "${args[@]}"
 
       - name: Publish run pages in one update
         id: deploy
-        if: steps.pages.outcome == 'success'
+        if: steps.pages.outputs.ready == 'true'
         uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4
         with:
           branch: gh-pages
@@ -117,6 +146,6 @@ jobs:
         run: printf '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report runs that need a retry
-        if: always() && steps.packages.outputs.failed == 'true'
+        if: always() && (steps.gpu.outputs.failed == 'true' || steps.packages.outputs.failed == 'true' || steps.pages.outputs.failed == 'true')
         shell: bash
         run: exit 1
