@@ -605,13 +605,16 @@ def _is_not_found(error: requests.HTTPError) -> bool:
 
 def _nno_policy_link(path: str) -> dict[str, str] | None:
     """Describe a live policy captured in a Prow step's gather directory."""
-    parts = path.rsplit("/", 6)
-    if len(parts) != 7:
+    identity = source_identity(path)
+    if identity is None:
         return None
-    _, job_artifacts, _, step, step_artifacts, directory, filename = parts
+    parts = path.removeprefix(identity["build_path"] + "/").split("/", 4)
+    if len(parts) != 5:
+        return None
+    job_artifacts, _, step, step_artifacts, artifact = parts
     if job_artifacts != "artifacts" or step_artifacts != "artifacts":
         return None
-    if directory != must_gather.NNO_DIRECTORY or filename != NNO_POLICY_FILE:
+    if artifact not in {must_gather.NNO_LEGACY_POLICY, must_gather.NNO_POLICY}:
         return None
     return {"step": step, "url": gcs_utils.build_public_artifact_url(path)}
 

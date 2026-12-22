@@ -532,7 +532,8 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         gpu_file = {'name': f'{artifact_path}/operator.version'}
         policy_path = f'{artifact_path}/gpu-operator-tests-must-gather/gpu-must-gather/cluster_policy.yaml'
         policy_file = {'name': policy_path}
-        nfd_path = f'{artifact_path}/gpu-operator-tests-must-gather/nfd-must-gather/nfd-resources/nodefeaturediscovery.yaml'
+        public_policy = policy_path.replace('/gpu-must-gather/', '/public-configuration/')
+        nfd_path = f'{artifact_path}/gpu-operator-tests-must-gather/public-configuration/nodefeaturediscovery.yaml'
         nfd_file = {'name': nfd_path}
         unfinished_policy = {'name': policy_path.replace('/100/artifacts/', '/101/artifacts/')}
         unrelated_policy = {'name': f'{artifact_path}/example/cluster_policy.yaml'}
@@ -541,7 +542,7 @@ class TestProcessTestsForOpenShiftFive(TestCase):
         def listing(_url, params, headers):
             for name in ('finished.json', 'ocp.version', 'operator.version', 'cluster_policy.yaml', 'nodefeaturediscovery.yaml'):
                 self.assertIn(name, params['matchGlob'])
-            return {'items': [finished_file, ocp_file, gpu_file, policy_file, nfd_file,
+            return {'items': [finished_file, ocp_file, gpu_file, policy_file, {'name': public_policy}, nfd_file,
                               unfinished_policy, unrelated_policy, other_variant]}
 
         mock_list.side_effect = listing
@@ -569,7 +570,8 @@ class TestProcessTestsForOpenShiftFive(TestCase):
             process_tests_for_pr('123', results_by_ocp, inventory_output=inventory)
             builds = json.loads(inventory.read_text())
         self.assertEqual(list(builds), [build_path])
-        self.assertIn(policy_path.removeprefix(f'{build_path}/'), builds[build_path]['files'])
+        self.assertIn(public_policy.removeprefix(f'{build_path}/'), builds[build_path]['files'])
+        self.assertNotIn(policy_path.removeprefix(f'{build_path}/'), builds[build_path]['files'])
         self.assertIn(nfd_path.removeprefix(f'{build_path}/'), builds[build_path]['files'])
         mock_list.assert_called_once()
         self.assertEqual(mock_fetch_content.call_args_list.count(mock.call(finished_file['name'])), 1)

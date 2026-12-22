@@ -1,4 +1,4 @@
-"""Project approved public Prow configuration into one build archive."""
+"""Package public configuration files from a Prow must-gather."""
 
 import json
 import re
@@ -11,7 +11,7 @@ from urllib.parse import quote
 import requests
 
 from common import gcs_utils, must_gather
-from operator_configuration import configuration_yaml
+from operator_configuration import validate_configuration
 
 REPO_JOB = r"ci-rh-ecosystem-edge-nvidia-ci-[\w.-]+"
 BUILD_PATH = re.compile(
@@ -57,21 +57,19 @@ def download_public(path, destination):
 
 
 def assemble(build, paths, output, *, result, skip_empty=False):
-    """Stage a filtered archive and return whether it needs publishing."""
+    """Stage an archive as emitted by the gathers and return whether it needs publishing."""
     build = build_path(build)
     paths = configuration_paths(paths)
     with TemporaryDirectory() as directory:
         staging = Path(directory)
         index = {"prow_url": must_gather.PROW_URL + build, "build_path": build,
-                 "result": result, "files": [], "configuration": "selected fields"}
+                 "result": result, "files": [], "configuration": "public must-gather copy"}
         file = staging / "file"
         with tarfile.open(staging / "must-gather.tar.gz", "w:gz") as archive:
             for name in paths:
                 download_public(f"{build}/{name}", file)
-                selected = configuration_yaml(Path(name).name, file.read_text(encoding="utf-8"))
-                if selected is None:
+                if not validate_configuration(Path(name).name, file.read_text(encoding="utf-8")):
                     continue
-                file.write_text(selected, encoding="utf-8")
                 archive.add(file, arcname=name)
                 index["files"].append(name)
         if skip_empty and not index["files"]:

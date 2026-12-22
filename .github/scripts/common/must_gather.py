@@ -8,10 +8,13 @@ PACKAGE = "nvidia-ci-must-gather"
 PACKAGE_REF = f"ghcr.io/rh-ecosystem-edge/{PACKAGE}"
 NNO_DIRECTORY = "nno-operator-tests-must-gather"
 GPU_DIRECTORY = "gpu-operator-tests-must-gather"
-NNO_POLICY = f"{NNO_DIRECTORY}/nic-cluster-policy.yaml"
+PUBLIC_CONFIGURATION = "public-configuration"
+NNO_LEGACY_POLICY = f"{NNO_DIRECTORY}/nic-cluster-policy.yaml"
+NNO_POLICY = f"{NNO_DIRECTORY}/{PUBLIC_CONFIGURATION}/nic-cluster-policy.yaml"
 GPU_POLICY = f"{GPU_DIRECTORY}/gpu-must-gather/cluster_policy.yaml"
-NFD_CONFIGURATION = f"{GPU_DIRECTORY}/nfd-must-gather/nfd-resources/nodefeaturediscovery.yaml"
-GPU_CONFIGURATION_PATHS = (GPU_POLICY, NFD_CONFIGURATION)
+GPU_PUBLIC_POLICY = f"{GPU_DIRECTORY}/{PUBLIC_CONFIGURATION}/cluster_policy.yaml"
+NFD_CONFIGURATION = f"{GPU_DIRECTORY}/{PUBLIC_CONFIGURATION}/nodefeaturediscovery.yaml"
+GPU_CONFIGURATION_PATHS = (GPU_PUBLIC_POLICY, NFD_CONFIGURATION)
 NNO_CONFIGURATION_PATHS = (NNO_POLICY, *GPU_CONFIGURATION_PATHS)
 PROW_URL = f"https://prow.ci.openshift.org/view/gs/{GCS_BUCKET}/"
 

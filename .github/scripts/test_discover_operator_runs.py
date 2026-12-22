@@ -68,17 +68,17 @@ def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, cap
     assert f"::error::Could not read Prow build index for {failed_job} (Timeout)" in capsys.readouterr().out
 
 
-def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypatch):
-    policy = STEP + must_gather.GPU_POLICY
+def test_batch_stages_public_files_and_completed_empty_run(tmp_path, monkeypatch):
+    policy = STEP + must_gather.GPU_PUBLIC_POLICY
     nfd = STEP + must_gather.NFD_CONFIGURATION
     empty_nfd = "artifacts/gpu/gpu-repeat/artifacts/" + must_gather.NFD_CONFIGURATION
     source = {
         policy: "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\nspec:\n"
-                "  toolkit: {enabled: true, installDir: /internal/hidden}\n"
-                "  driver: {repository: private.example/a, image: nvcr.io/nvidia/driver, version: '620.70.10'}\n"
-                "metadata: {name: gpu-cluster-policy, annotations: {internal: hidden}}\n",
+                "  toolkit: {enabled: true, installDir: '[redacted]'}\n"
+                "  driver: {image: nvcr.io/nvidia/driver, version: '620.70.10', kernelModuleType: open}\n"
+                "metadata: {name: gpu-cluster-policy}\n",
         nfd: "apiVersion: v1\nkind: List\nitems:\n- apiVersion: nfd.openshift.io/v1\n"
-             "  kind: NodeFeatureDiscovery\n  spec: {workerConfig: {configData: hidden}, enableTaints: false}\n",
+             "  kind: NodeFeatureDiscovery\n  spec: {workerConfig: {configData: '[redacted]'}, enableTaints: false}\n",
         empty_nfd: "apiVersion: v1\nkind: List\nitems: []\n",
     }
     processed = []
@@ -87,7 +87,7 @@ def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypa
         prefix = params["prefix"]
         processed.append(prefix)
         if prefix == GPU + "/":
-            paths = ["finished.json", policy, nfd, empty_nfd, STEP + "unrelated/cluster_policy.yaml"]
+            paths = ["finished.json", policy, nfd, empty_nfd, STEP + must_gather.GPU_POLICY]
         elif prefix == NNO + "/":
             paths = ["finished.json"]
         else:
@@ -110,10 +110,10 @@ def test_batch_stages_selected_fields_and_completed_empty_run(tmp_path, monkeypa
     with tarfile.open(archives / "build-43/must-gather.tar.gz") as bundle:
         assert set(bundle.getnames()) == {policy, nfd}
         cluster = yaml.safe_load(bundle.extractfile(policy))
-        assert cluster["spec"]["toolkit"] == {"enabled": True}
-        assert cluster["spec"]["driver"] == {"image": "nvcr.io/nvidia/driver", "version": "620.70.10"}
+        assert cluster["spec"]["toolkit"] == {"enabled": True, "installDir": "[redacted]"}
+        assert cluster["spec"]["driver"]["kernelModuleType"] == "open"
         assert cluster["metadata"] == {"name": "gpu-cluster-policy"}
-        assert yaml.safe_load(bundle.extractfile(nfd))["items"][0]["spec"] == {"enableTaints": False}
+        assert bundle.extractfile(nfd).read() == source[nfd].encode()
 
     (archives / "build-43/publication-digest").write_text("sha256:" + "a" * 64)
     (archives / "build-42/publication-digest").write_text("none")
@@ -188,8 +188,8 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
         source[f"artifacts/nno/{step}/artifacts/{must_gather.NNO_POLICY}"] = (
             policy + f"spec: {{ofedDriver: {{forcePrecompiled: {precompiled}}}}}\n"
         )
-    source[STEP + must_gather.GPU_POLICY] = "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\n"
-    source[STEP + must_gather.NFD_CONFIGURATION] = "apiVersion: nfd.openshift.io/v1\nkind: NodeFeatureDiscovery\n"
+    source[STEP + must_gather.GPU_PUBLIC_POLICY] = "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\nspec: {}\n"
+    source[STEP + must_gather.NFD_CONFIGURATION] = "apiVersion: nfd.openshift.io/v1\nkind: NodeFeatureDiscovery\nspec: {}\n"
 
     scheduled = tmp_path / "scheduled"
     manual = tmp_path / "manual"

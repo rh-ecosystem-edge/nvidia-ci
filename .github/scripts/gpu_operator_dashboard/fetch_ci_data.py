@@ -12,7 +12,7 @@ from pydantic import BaseModel
 import semver
 
 from common.utils import logger
-from common.must_gather import GPU_DIRECTORY, GPU_POLICY, NFD_CONFIGURATION
+from common.must_gather import GPU_CONFIGURATION_PATHS, GPU_DIRECTORY, GPU_POLICY
 from common.gcs_utils import (
     GCS_API_BASE_URL,
     GCS_MAX_RESULTS_PER_REQUEST,
@@ -183,17 +183,17 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, An
     return all_items
 
 
-def fetch_pr_files(pr_number: str, *, include_nfd=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def fetch_pr_files(pr_number: str, *, include_public_configuration=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch all required file types for a PR using targeted filtering."""
     if os.environ.get("PROW_TOKEN"):
-        return _fetch_pr_files_gcsweb(pr_number, include_nfd=include_nfd)
+        return _fetch_pr_files_gcsweb(pr_number, include_public_configuration=include_public_configuration)
 
     logger.info(f"Fetching files for PR #{pr_number}")
 
     step_paths = set(STEP_FILE_TYPES)
-    if include_nfd:
-        step_paths.add(NFD_CONFIGURATION)
-    names = ["finished.json", *(path.rsplit("/", 1)[-1] for path in sorted(step_paths))]
+    if include_public_configuration:
+        step_paths.update(GPU_CONFIGURATION_PATHS)
+    names = sorted({"finished.json", *(path.rsplit("/", 1)[-1] for path in step_paths)})
     items = fetch_filtered_files(pr_number, f"**/{{{','.join(names)}}}")
     all_finished_files = [item for item in items if item["name"].endswith("/finished.json")]
     step_artifacts = [item for item in items
@@ -201,7 +201,7 @@ def fetch_pr_files(pr_number: str, *, include_nfd=False) -> tuple[list[dict[str,
     return all_finished_files, step_artifacts
 
 
-def _fetch_pr_files_gcsweb(pr_number: str, *, include_nfd=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _fetch_pr_files_gcsweb(pr_number: str, *, include_public_configuration=False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch PR files via gcsweb with targeted directory traversal.
 
     Instead of crawling the entire tree, walks only the directories
@@ -250,10 +250,13 @@ def _fetch_pr_files_gcsweb(pr_number: str, *, include_nfd=False) -> tuple[list[d
                     art_dirs, art_files = list_gcsweb_directory(art_path)
                     step_artifacts.extend({"name": art_path + name} for name in art_files if name in STEP_FILE_TYPES)
                     if GPU_DIRECTORY in art_dirs:
-                        for gather_path in (GPU_POLICY, NFD_CONFIGURATION) if include_nfd else (GPU_POLICY,):
+                        selected = (GPU_POLICY, *GPU_CONFIGURATION_PATHS) if include_public_configuration else (GPU_POLICY,)
+                        directories = {}
+                        for gather_path in selected:
                             directory, filename = gather_path.rsplit("/", 1)
-                            _, files = list_gcsweb_directory(f"{art_path}{directory}/")
-                            if filename in files:
+                            if directory not in directories:
+                                _, directories[directory] = list_gcsweb_directory(f"{art_path}{directory}/")
+                            if filename in directories[directory]:
                                 step_artifacts.append({"name": art_path + gather_path})
 
     logger.info(
@@ -464,7 +467,7 @@ def archive_inventory(finished_files, step_artifacts, read_outcome):
     for item in step_artifacts:
         path = item["name"]
         build, _, artifact = path.partition("/artifacts/")
-        if build in inventory and path.partition(GPU_STEP_ARTIFACTS)[2] in {GPU_POLICY, NFD_CONFIGURATION}:
+        if build in inventory and path.partition(GPU_STEP_ARTIFACTS)[2] in GPU_CONFIGURATION_PATHS:
             inventory[build]["files"].append(f"artifacts/{artifact}")
     return inventory
 
@@ -477,7 +480,7 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
     logger.info(f"Fetching test data for PR #{pr_number}")
 
     # Step 1: Fetch all required files
-    all_finished_files, step_artifacts = fetch_pr_files(pr_number, include_nfd=inventory_output is not None)
+    all_finished_files, step_artifacts = fetch_pr_files(pr_number, include_public_configuration=inventory_output is not None)
     read_outcome = cache(read_finished)
 
     # Step 2: Filter to get the preferred finished.json files (nested when available, otherwise top-level)
