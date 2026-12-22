@@ -44,6 +44,7 @@ class FailureEvidence:
     failed_step: str
     failed_tests: tuple[TestFailure, ...] = ()
     log_excerpt: str = ""
+    failure_line: str = ""
 
 
 def strip_ansi(text: str) -> str:
@@ -192,6 +193,8 @@ def extract_log_evidence(log: str, known_failed_step: str | None = None) -> Fail
     failed_step = known_failed_step or "unknown"
     step_index = _find_failed_step_index(lines, failed_step)
     anchor_index = _nearest_failure_anchor(lines, step_index)
+    if anchor_index is None:
+        anchor_index = step_index
 
     if anchor_index is None:
         raise ValueError("Build log contains no test-failure details")
@@ -200,17 +203,30 @@ def extract_log_evidence(log: str, known_failed_step: str | None = None) -> Fail
     return FailureEvidence(
         failed_step=failed_step or "unknown",
         log_excerpt=excerpt,
+        failure_line=lines[anchor_index],
     )
 
 
 def build_ai_user_prompt(job_name: str, evidence: FailureEvidence) -> str:
     """Provide known facts and bounded evidence without asking the model to classify."""
-    sections = [f"Job: {job_name}", f"FAILED STEP: {evidence.failed_step}"]
+    metadata = [f"Job: {job_name}", f"FAILED STEP: {evidence.failed_step}"]
+    evidence_heading = "FAILURE EVIDENCE:"
+    metadata_budget = (
+        MAX_AI_CONTEXT_CHARS + 1000
+        - len(evidence_heading)
+        - len(evidence.log_excerpt)
+        - 2
+    )
     if evidence.failed_tests:
-        sections.append("FAILED TESTS:")
-        sections.extend(f"- {failure.test_name}" for failure in evidence.failed_tests)
-    sections.extend(("FAILURE EVIDENCE:", evidence.log_excerpt))
-    return "\n".join(sections)[:MAX_AI_CONTEXT_CHARS + 1000]
+        metadata.append("FAILED TESTS:")
+        for failure in evidence.failed_tests:
+            candidate = f"- {failure.test_name}"
+            if len("\n".join(metadata + [candidate])) > metadata_budget:
+                break
+            metadata.append(candidate)
+
+    metadata_text = "\n".join(metadata)[:max(0, metadata_budget)]
+    return f"{metadata_text}\n{evidence_heading}\n{evidence.log_excerpt}"
 
 
 def _response_content(response: requests.Response) -> str:
@@ -269,7 +285,7 @@ def _fallback_summary(evidence: FailureEvidence) -> str:
             details.append(f"`{_safe_inline(failure.test_name)}`: {message}")
         summary = "AI summary unavailable; extracted JUnit failure: " + "; ".join(details)
     else:
-        first_line = next(
+        first_line = evidence.failure_line or next(
             (line.strip() for line in evidence.log_excerpt.splitlines() if line.strip()),
             "No failure details were extracted",
         )

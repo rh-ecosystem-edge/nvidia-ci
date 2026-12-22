@@ -51,6 +51,33 @@ def test_collect_evidence_falls_back_to_log_when_junit_has_no_failures(monkeypat
     assert "expected GPU failure" in evidence.log_excerpt
 
 
+def test_extract_log_evidence_uses_failed_step_without_failure_marker():
+    evidence = analyze.extract_log_evidence(
+        "Step gpu-tests failed", known_failed_step="gpu-tests"
+    )
+
+    assert "Step gpu-tests failed" in evidence.log_excerpt
+    assert evidence.failure_line == "Step gpu-tests failed"
+
+
+def test_build_ai_user_prompt_preserves_failure_evidence():
+    failures = tuple(
+        analyze.TestFailure("t" * 100, "GPU failure evidence") for _ in range(60)
+    )
+    evidence = analyze.FailureEvidence(
+        failed_step="gpu-tests",
+        failed_tests=failures,
+        log_excerpt="x" * analyze.MAX_AI_CONTEXT_CHARS,
+    )
+
+    prompt = analyze.build_ai_user_prompt("job", evidence)
+    metadata, evidence_text = prompt.split("FAILURE EVIDENCE:\n", 1)
+
+    assert len(prompt) <= analyze.MAX_AI_CONTEXT_CHARS + 1000
+    assert evidence_text == evidence.log_excerpt
+    assert len(metadata) <= 1000
+
+
 def test_generate_summary_falls_back_when_model_response_is_malformed(monkeypatch):
     evidence = analyze.FailureEvidence(
         failed_step="gpu-tests",
@@ -71,7 +98,8 @@ def test_generate_summary_falls_back_when_model_response_is_malformed(monkeypatc
 def test_generate_summary_falls_back_when_model_is_unreachable(monkeypatch):
     evidence = analyze.FailureEvidence(
         failed_step="gpu-tests",
-        log_excerpt="[FAILED] expected GPU failure",
+        log_excerpt="setup line\n[FAILED] expected GPU failure",
+        failure_line="[FAILED] expected GPU failure",
     )
 
     def unreachable(*args, **kwargs):
