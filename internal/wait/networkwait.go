@@ -7,7 +7,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidianetwork"
 
 	"github.com/golang/glog"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"k8s.io/apimachinery/pkg/util/wait"
 
@@ -21,12 +20,12 @@ func NicClusterPolicyReady(apiClient *clients.Settings, nicClusterPolicyName str
 			nicClusterPolicy, err := nvidianetwork.PullNicClusterPolicy(apiClient, nicClusterPolicyName)
 
 			if err != nil {
-				glog.V(networkparams.LogLevel).Infof("NicClusterPolicy pull from cluster error: %s\n", err)
+				glog.V(nvidianetwork.LogLevel).Infof("NicClusterPolicy pull from cluster error: %s\n", err)
 
 				return false, err
 			}
 
-			glog.V(networkparams.LogLevel).Infof("NicClusterPolicy %s in now in %s state",
+			glog.V(nvidianetwork.LogLevel).Infof("NicClusterPolicy %s in now in %s state",
 				nicClusterPolicy.Object.Name, nicClusterPolicy.Object.Status.State)
 
 			// returns true, nil when NicClusterPolicy is ready, this exits out of the PollUntilContextTimeout()
@@ -42,12 +41,12 @@ func MacvlanNetworkReady(apiClient *clients.Settings, macvlanNetworkName string,
 			macVlanNetwork, err := nvidianetwork.PullMacvlanNetwork(apiClient, macvlanNetworkName)
 
 			if err != nil {
-				glog.V(networkparams.LogLevel).Infof("MacvlanNetwork pull from cluster error: %s\n", err)
+				glog.V(nvidianetwork.LogLevel).Infof("MacvlanNetwork pull from cluster error: %s\n", err)
 
 				return false, err
 			}
 
-			glog.V(networkparams.LogLevel).Infof("MacvlanNetwork %s in now in %s state",
+			glog.V(nvidianetwork.LogLevel).Infof("MacvlanNetwork %s in now in %s state",
 				macVlanNetwork.Object.Name, macVlanNetwork.Object.Status.State)
 
 			// returns true, nil when MacvlanNetwork is ready, this exits out of the PollUntilContextTimeout()
@@ -63,12 +62,12 @@ func IPoIBNetworkReady(apiClient *clients.Settings, ipoibNetworkName string, pol
 			ipoIBNetwork, err := nvidianetwork.PullIPoIBNetwork(apiClient, ipoibNetworkName)
 
 			if err != nil {
-				glog.V(networkparams.LogLevel).Infof("IPoIBNetwork pull from cluster error: %s\n", err)
+				glog.V(nvidianetwork.LogLevel).Infof("IPoIBNetwork pull from cluster error: %s\n", err)
 
 				return false, err
 			}
 
-			glog.V(networkparams.LogLevel).Infof("IPoIBNetwork %s in now in %s state",
+			glog.V(nvidianetwork.LogLevel).Infof("IPoIBNetwork %s in now in %s state",
 				ipoIBNetwork.Object.Name, ipoIBNetwork.Object.Status.State)
 
 			// returns true, nil when IPoIBNetwork is ready, this exits out of the PollUntilContextTimeout()

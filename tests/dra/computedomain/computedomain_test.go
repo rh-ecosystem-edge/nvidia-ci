@@ -15,6 +15,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
@@ -178,7 +179,7 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-imex"), f
 
 			resources := corev1.ResourceRequirements{
 				Limits: corev1.ResourceList{
-					"nvidia.com/gpu": resource.MustParse("1"),
+					corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
 				},
 				Claims: []corev1.ResourceClaim{
 					{

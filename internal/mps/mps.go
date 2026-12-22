@@ -8,6 +8,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	corev1 "k8s.io/api/core/v1"
@@ -15,8 +16,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
-
-const nvidiaGPUResourceName = "nvidia.com/gpu"
 
 var (
 	isFalse             bool = false
@@ -126,7 +125,7 @@ func CreateMPSTestPod(apiClient *clients.Settings, podName, podNamespace string,
 					Operator: corev1.TolerationOpExists,
 				},
 				{
-					Key:      nvidiaGPUResourceName,
+					Key:      global.GPUCapacityKey,
 					Effect:   corev1.TaintEffectNoSchedule,
 					Operator: corev1.TolerationOpExists,
 				},
@@ -149,7 +148,7 @@ func CreateMPSTestPod(apiClient *clients.Settings, podName, podNamespace string,
 					},
 					Resources: corev1.ResourceRequirements{
 						Limits: corev1.ResourceList{
-							nvidiaGPUResourceName: resource.MustParse("1"),
+							corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -171,7 +170,7 @@ func CreateMPSTestPod(apiClient *clients.Settings, podName, podNamespace string,
 				},
 			},
 			NodeSelector: map[string]string{
-				"nvidia.com/gpu.present":         "true",
+				global.GPUPresentLabel:           "true",
 				"node-role.kubernetes.io/worker": "",
 			},
 		},
@@ -188,7 +187,7 @@ func CreateDevicePluginConfigMap(apiClient *clients.Settings, replicas int, conf
 				"renameByDefault": renameByDefault,
 				"resources": []map[string]interface{}{
 					{
-						"name":     nvidiaGPUResourceName,
+						"name":     global.GPUCapacityKey,
 						"replicas": replicas,
 					},
 				},

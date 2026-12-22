@@ -13,9 +13,9 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/tests/dra/shared"
 	"golang.org/x/sync/errgroup"
 	"helm.sh/helm/v3/pkg/action"
@@ -79,7 +79,7 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 
 		By("Waiting for GPU capacity on all nodes with GPU present to become 0")
 		noGPUCapacityCondition := func(node *corev1.Node) (bool, error) {
-			gpuCount, ok := node.Status.Capacity[corev1.ResourceName(nvidiagpu.GPUCapacityKey)]
+			gpuCount, ok := node.Status.Capacity[corev1.ResourceName(global.GPUCapacityKey)]
 			if ok {
 				glog.V(gpuparams.GpuLogLevel).Infof("Node's %s GPU capacity: %v", node.Name, gpuCount.String())
 				return gpuCount.IsZero(), nil
@@ -88,7 +88,7 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 			return true, nil
 		}
 
-		err = wait.WaitForNodes(inittools.APIClient, labels.Set{nvidiagpu.GPUPresentLabel: "true"}, noGPUCapacityCondition, 20*time.Second, 10*time.Minute)
+		err = wait.WaitForNodes(inittools.APIClient, labels.Set{global.GPUPresentLabel: "true"}, noGPUCapacityCondition, 20*time.Second, 10*time.Minute)
 		Expect(err).ToNot(HaveOccurred(), "Failed to wait for GPU capacity on GPU nodes to become 0")
 
 		By("Installing DRA Driver's Helm chart")
@@ -118,7 +118,7 @@ var _ = Describe("DRA Driver Installation", Ordered, Label("dra", "dra-gpu"), fu
 
 		It("Should report the correct GPU device inventory in ResourceSlice", func() {
 			gpuNodes, err := nodes.List(inittools.APIClient,
-				metav1.ListOptions{LabelSelector: labels.Set{nvidiagpu.GPUPresentLabel: "true"}.String()})
+				metav1.ListOptions{LabelSelector: labels.Set{global.GPUPresentLabel: "true"}.String()})
 			Expect(err).ToNot(HaveOccurred(), "Failed to list GPU-present nodes")
 			Expect(gpuNodes).ToNot(BeEmpty(), "No GPU-present nodes found")
 

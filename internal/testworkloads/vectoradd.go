@@ -6,6 +6,7 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -40,16 +41,16 @@ func NewVectorAdd(podName string) *VectorAddWorkload {
 		image:   DefaultImage,
 		resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{
-				"nvidia.com/gpu": resource.MustParse("1"),
+				corev1.ResourceName(global.GPUCapacityKey): resource.MustParse("1"),
 			},
 		},
 		nodeSelector: map[string]string{
-			"nvidia.com/gpu.present":         "true",
+			global.GPUPresentLabel:           "true",
 			"node-role.kubernetes.io/worker": "",
 		},
 		tolerations: []corev1.Toleration{
 			{
-				Key:      "nvidia.com/gpu",
+				Key:      global.GPUCapacityKey,
 				Effect:   corev1.TaintEffectNoSchedule,
 				Operator: corev1.TolerationOpExists,
 			},
