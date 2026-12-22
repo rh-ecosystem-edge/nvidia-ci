@@ -39,8 +39,18 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def render_configuration_file(template, label, component, relative_path, yaml_text):
+    return template.substitute(
+        label=escape(label),
+        component=escape(component),
+        raw_url=quote(relative_path.as_posix()),
+        yaml_text=escape(yaml_text),
+    )
+
+
 def copy_configuration_yamls(run_dir, archive, files):
     """Copy and render only YAML files named in the publication index."""
+    template = Template(load_template("operator_run_file.html"))
     counts = Counter(Path(name).name for name in files)
     rows = []
     with tarfile.open(archive) as bundle:
@@ -58,11 +68,7 @@ def copy_configuration_yamls(run_dir, archive, files):
             label, component = YAML_LABELS[filename]
             if counts[filename] > 1:
                 label += f" ({Path(name).parts[2]})"
-            rows.append(
-                f'<details class="run-file"><summary><span class="run-label"><strong>{escape(label)}</strong>'
-                f'<small>{escape(component)}</small><span class="run-toggle">View YAML</span></span></summary>'
-                f'<p class="run-raw"><a href="{quote(relative.as_posix())}">Raw YAML</a></p>'
-                f'<pre class="run-yaml">{escape(content.decode("utf-8"))}</pre></details>')
+            rows.append(render_configuration_file(template, label, component, relative, content.decode("utf-8")))
     return "".join(rows)
 
 
