@@ -8,16 +8,11 @@ import re
 
 import requests
 
-from archive_must_gather import assemble, build_path, configuration_path
+from archive_must_gather import PUBLICATION_JOBS, assemble, configuration_path, publication_build, publication_operator
 from common import gcs_utils, must_gather, prow_index
 from nno_pair_report.collect import REPORT_JOBS, needs_refresh, report_artifact_names
 
 
-JOB_PREFIX = "ci-rh-ecosystem-edge-nvidia-ci-main-"
-JOB_FAMILIES = {
-    "gpu": re.compile(r"\d+\.\d+-(?:stable-nvidia-gpu-operator-e2e-(?:master|\d+-\d+-x)(?:-signed)?|dra-nvidia-dra-gpu-e2e)"),
-    "nno": re.compile(r"(?:doca\d+|nno-\d+\.\d+(?:-maintenance)?)-nno-(?:e2e|signed(?:-auto)?)"),
-}
 ARTIFACTS = {
     "gpu": must_gather.GPU_CONFIGURATION_PATHS,
     "nno": must_gather.NNO_CONFIGURATION_PATHS,
@@ -30,39 +25,22 @@ def build_id_at(cutoff):
     return (int(cutoff.timestamp() * 1000) - SNOWFLAKE_EPOCH_MS) << 22
 
 
-def job_operator(job):
-    family = job.partition(JOB_PREFIX)[2]
-    return next((operator for operator, pattern in JOB_FAMILIES.items() if pattern.fullmatch(family)), None)
-
-
-def job_indexes(root, job_prefix):
-    params = {"prefix": root + job_prefix, "delimiter": "/", "fields": "prefixes,nextPageToken"}
-    for page in prow_index.pages(params):
-        for job_path in page.get("prefixes", []):
-            job = job_path.removeprefix(root).rstrip("/")
-            if operator := job_operator(job):
-                yield operator, job, job_path
-
-
-def discover(first_id, *, include_nno_history=False):
+def discover(first_id, *, include_archives=True, include_nno_history=False):
     """Return available build paths and whether any Prow index failed."""
     builds = []
     failed = False
-    for root, trigger in (("pr-logs/directory/", "pull"), ("logs/", "periodic")):
-        job_prefix = f"{trigger}-{JOB_PREFIX}"
+    jobs = set(PUBLICATION_JOBS) if include_archives else set()
+    if include_nno_history:
+        jobs.update(REPORT_JOBS)
+    for job in sorted(jobs):
+        start = None if include_nno_history and job in REPORT_JOBS else first_id
         try:
-            for operator, job, job_path in job_indexes(root, job_prefix):
-                try:
-                    start = None if include_nno_history and job in REPORT_JOBS else first_id
-                    paths = (prow_index.list_presubmit_builds(job, first_id=start) if trigger == "pull"
-                             else periodic_builds(job_path, start))
-                    builds.extend((operator, path) for path in paths)
-                except (requests.RequestException, ValueError, KeyError) as error:
-                    failed = True
-                    print(f"::error::Could not read Prow build index for {job} ({type(error).__name__})")
+            paths = (prow_index.list_presubmit_builds(job, first_id=start) if job.startswith("pull-")
+                     else periodic_builds(f"logs/{job}/", start))
+            builds.extend(paths)
         except (requests.RequestException, ValueError, KeyError) as error:
             failed = True
-            print(f"::error::Could not list {trigger} Prow jobs ({type(error).__name__})")
+            print(f"::error::Could not read Prow build index for {job} ({type(error).__name__})")
     return builds, failed
 
 
@@ -114,11 +92,8 @@ def stage_archives(inventory, published, output):
 
 
 def prepare_build(value, published, output):
-    build = build_path(value)
-    _, job, build_id = build.rsplit("/", 2)
-    operator = job_operator(job)
-    if operator is None:
-        raise ValueError("select a supported GPU or NNO build")
+    build, operator = publication_build(value)
+    build_id = build.rsplit("/", 1)[-1]
     if not must_gather.needs_publication(published.get(build_id)):
         print(f"{build_id}: configuration already published")
         return False
@@ -130,19 +105,22 @@ def prepare_build(value, published, output):
 
 def prepare(published, output, cutoff, *, nno_inventory=None, nno_history=()):
     first_id = build_id_at(cutoff)
-    builds, failed = discover(first_id, include_nno_history=nno_inventory is not None)
+    builds, failed = discover(first_id, include_archives=output is not None,
+                              include_nno_history=nno_inventory is not None)
     history = {entry["build_path"]: entry for entry in nno_history}
     archives = {}
     seen = set()
-    for operator, build in builds:
+    for build in builds:
         _, job, build_id = build.rsplit("/", 2)
-        archive = int(build_id) >= first_id and must_gather.needs_publication(published.get(build_id))
+        operator = publication_operator(build)
+        archive = (output is not None and operator is not None and int(build_id) >= first_id
+                   and must_gather.needs_publication(published.get(build_id)))
         report = nno_inventory is not None and job in REPORT_JOBS and needs_refresh(history.get(build), cutoff)
         if build in seen or not (archive or report):
             continue
         seen.add(build)
         try:
-            entry = list_build_artifacts(operator, build, report=report)
+            entry = list_build_artifacts(operator or "nno", build, report=report)
         except (requests.RequestException, ValueError, KeyError, OSError) as error:
             failed = True
             print(f"::error::Could not list artifacts for build {build_id} ({type(error).__name__})")
@@ -156,26 +134,24 @@ def prepare(published, output, cutoff, *, nno_inventory=None, nno_history=()):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--index", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--index", type=Path, help="Existing published run index")
+    parser.add_argument("--output", type=Path, help="Stage archives in this directory")
     parser.add_argument("--lookback-days", type=int, default=LOOKBACK_DAYS)
     parser.add_argument("--github-output", type=Path)
-    target = parser.add_mutually_exclusive_group()
-    target.add_argument("--build", help="Package one finished GPU or NNO Prow build by URL or bucket path")
-    target.add_argument("--gpu-inventory", type=Path, help="Package builds listed by the GPU dashboard")
+    parser.add_argument("--build", help="Package one allowlisted periodic Prow build by URL or bucket path")
     parser.add_argument("--nno-inventory", type=Path, help="Write the shared NNO dashboard inventory")
     parser.add_argument("--nno-history", type=Path, help="Read existing history for NNO report backfill")
     args = parser.parse_args()
     if args.lookback_days < 1:
         parser.error("--lookback-days must be positive")
-    published = json.loads(args.index.read_text(encoding="utf-8")) if args.index.exists() else {}
+    if not args.output and (args.build or not args.nno_inventory):
+        parser.error("--output is required when preparing archives")
+    published = json.loads(args.index.read_text(encoding="utf-8")) if args.index and args.index.exists() else {}
     if args.build:
         try:
             failed = prepare_build(args.build, published, args.output)
         except ValueError as error:
             parser.error(str(error))
-    elif args.gpu_inventory:
-        failed = stage_archives(json.loads(args.gpu_inventory.read_text()), published, args.output)
     else:
         nno_inventory = {} if args.nno_inventory else None
         history = json.loads(args.nno_history.read_text()) if args.nno_history and args.nno_history.exists() else {}

@@ -12,21 +12,32 @@ import requests
 
 from common import gcs_utils, must_gather
 
-REPO_JOB = r"ci-rh-ecosystem-edge-nvidia-ci-[\w.-]+"
-BUILD_PATH = re.compile(
-    rf"(?:logs/periodic-{REPO_JOB}|"
-    rf"pr-logs/pull/(?:rh-ecosystem-edge_nvidia-ci|openshift_release)/[0-9]+/"
-    rf"(?:pull|rehearse-[0-9]+-pull|rehearse-[0-9]+-periodic)-{REPO_JOB})/[0-9]+",
-    re.ASCII,
-)
+PERIODIC_BUILD = re.compile(r"logs/([^/]+)/[0-9]+")
 STEP_ARTIFACT = re.compile(r"artifacts/[\w.-]+/[\w.-]+/artifacts/(.+)", re.ASCII)
+PUBLICATION_JOBS = {
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-dra-nvidia-dra-gpu-e2e": "gpu",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.19-nno-e2e": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.20-maintenance-nno-e2e": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.20-nno-e2e": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e": "nno",
+    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e": "nno",
+}
 
 
-def build_path(value):
+def publication_operator(path):
+    match = PERIODIC_BUILD.fullmatch(path)
+    return PUBLICATION_JOBS.get(match[1]) if match else None
+
+
+def publication_build(value):
+    """Accept only configured periodic builds from the Prow periodic root."""
     path = value.strip().removeprefix(must_gather.PROW_URL).rstrip("/")
-    if not BUILD_PATH.fullmatch(path):
-        raise ValueError("provide a Prow URL or bucket path for an nvidia-ci build")
-    return path
+    operator = publication_operator(path)
+    if operator is None:
+        raise ValueError("select a build from an allowlisted periodic Prow job")
+    return path, operator
 
 
 def configuration_path(path):
@@ -57,7 +68,7 @@ def download_public(path, destination):
 
 def assemble(build, paths, output, *, result, skip_empty=False):
     """Stage the available YAML files and return whether the run needs publishing."""
-    build = build_path(build)
+    build, _ = publication_build(build)
     paths = configuration_paths(paths)
     with TemporaryDirectory() as directory:
         staging = Path(directory)

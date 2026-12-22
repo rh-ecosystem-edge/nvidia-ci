@@ -4,14 +4,40 @@ import tarfile
 import pytest
 
 import archive_must_gather as archive
-from publish_operator_run import stage_run
+from discover_operator_runs import prepare_build
+from publish_operator_run import pending_archives, stage_run
 from common import must_gather
 
 
-BUILD = "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/895/pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed/42"
+BUILD = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto/42"
 ARTIFACTS = "artifacts/nno-signed/nno-install-signed-driver/artifacts/"
 POLICY = ARTIFACTS + "nno-operator-tests-must-gather/nic-cluster-policy.yaml"
 EVIDENCE = ARTIFACTS + "nno-signed-driver-images.json"
+
+
+@pytest.mark.parametrize("build", [
+    "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/895/pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed/42",
+    "pr-logs/pull/openshift_release/895/rehearse-895-" + BUILD.removeprefix("logs/"),
+    BUILD.replace("doca2", "doca3"),
+])
+def test_only_allowlisted_periodic_builds_reach_publication(build, tmp_path):
+    match = "allowlisted periodic Prow job"
+    archives = tmp_path / "archives"
+    prepared = archives / "build-42"
+    pages = tmp_path / "pages"
+    with pytest.raises(ValueError, match=match):
+        prepare_build(build, {}, prepared)
+    with pytest.raises(ValueError, match=match):
+        archive.assemble(build, [POLICY], prepared, result="SUCCESS")
+    assert not prepared.exists()
+
+    prepared.mkdir(parents=True)
+    (prepared / "index.json").write_text(json.dumps({"build_path": build, "files": [POLICY]}))
+    with pytest.raises(ValueError, match=match):
+        list(pending_archives(archives, pages))
+    with pytest.raises(ValueError, match=match):
+        stage_run(prepared, pages, "sha256:" + "a" * 64, {})
+    assert not pages.exists()
 
 
 def test_archive_keeps_the_must_gather_yaml_for_the_exact_build(tmp_path, monkeypatch):
@@ -97,14 +123,20 @@ def test_run_pages_show_must_gather_gpu_nfd_and_nno_yaml(tmp_path, monkeypatch):
     assert "Network Operator configuration" in nno_html and "NicClusterPolicy" in nno_html
     assert 'href="../styles.css"' in (pages / "runs/index.html").read_text()
 
-    # A retry can recover the same page even if the package metadata API is unavailable.
-    assert stage_run(gpu_archive, pages, digest, None) == gpu_path
+    assert "oras pull" not in nno_html
+    assert "YAML files available at first archive publication" in nno_html
+    assert f'href="{must_gather.PROW_URL}{BUILD}"' in nno_html
+
     index = json.loads((pages / "runs/index.json").read_text())
     assert set(index) == {"42", "43"}
     assert index["42"]["operator"] == "nno"
     assert index["43"]["package_url"] == package_url
-    stage_run(gpu_archive, pages, digest, {})
+    # Restaging without current package metadata still serves the YAML and archive identity.
+    assert stage_run(gpu_archive, pages, digest, None) == gpu_path
     index = json.loads((pages / "runs/index.json").read_text())
     assert "package_url" not in index["43"]
+    assert index["43"]["package_ref"] == ref
+    assert "oras pull" not in (gpu_page / "index.html").read_text()
+    assert (gpu_page / "cluster_policy.yaml").exists()
     with pytest.raises(ValueError, match="different archive"):
         stage_run(gpu_archive, pages, "sha256:" + "b" * 64, {})

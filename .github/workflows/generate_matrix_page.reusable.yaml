@@ -55,7 +55,6 @@ on:
 permissions:
   contents: write
   issues: write
-  packages: write
 
 jobs:
   generate-matrix:
@@ -75,17 +74,11 @@ jobs:
     permissions:
       contents: write
       issues: write
-    outputs:
-      archive_inventory: ${{ steps.inventory.outputs.artifact-id }}
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
       DASHBOARD_DEPLOY_DIR: '.github/scripts/test_matrix_dashboard/deploy'
       DASHBOARD_DATA_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.data-filename }}'
       DASHBOARD_HTML_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.html-filename }}'
-      PUBLISH_RUN_ARCHIVES: >-
-        ${{ github.repository == 'rh-ecosystem-edge/nvidia-ci' &&
-        github.ref == 'refs/heads/main' && inputs.branch == 'main' &&
-        inputs.gh-pages-branch == 'gh-pages' && inputs.pr-number != 'all' }}
     steps:
       - name: Check out dashboard code
         uses: actions/checkout@v6
@@ -112,26 +105,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=()
-          if [[ "$PUBLISH_RUN_ARCHIVES" == true ]]; then
-            args+=(--inventory-output "$RUNNER_TEMP/gpu-prow-inventory.json")
-          fi
           echo "Processing ${{ inputs.verification-label }} results for PR: ${{ inputs.pr-number }}"
           PYTHONPATH=.github/scripts python -m gpu_operator_dashboard.fetch_ci_data \
             --pr_number "${{ inputs.pr-number }}" \
             --baseline_data_filepath "${{ env.DASHBOARD_DATA_FILEPATH }}" \
             --merged_data_filepath "${{ env.DASHBOARD_DATA_FILEPATH }}" \
-            --job-suffix="${{ inputs.job-suffix }}" "${args[@]}"
-
-      - name: Pass targeted Prow builds to packaging
-        id: inventory
-        if: env.PUBLISH_RUN_ARCHIVES == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: gpu-prow-inventory
-          path: ${{ runner.temp }}/gpu-prow-inventory.json
-          if-no-files-found: error
-          retention-days: 1
+            --job-suffix="${{ inputs.job-suffix }}"
 
       - name: Generate dashboard
         id: generate-dashboard
@@ -187,11 +166,3 @@ jobs:
         uses: ./.github/actions/notify-failure
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-
-  publish-run-archives:
-    needs: generate-matrix
-    if: ${{ !cancelled() && needs.generate-matrix.outputs.archive_inventory != '' }}
-    uses: ./.github/workflows/publish_operator_runs.reusable.yaml
-    with:
-      artifact: gpu-prow-inventory
-      prepare-gpu-inventory: true

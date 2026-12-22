@@ -2,42 +2,41 @@ import json
 import tarfile
 from datetime import datetime, timezone
 
+import pytest
 import requests
 
 import archive_must_gather
 import discover_operator_runs as discovery
 from common import must_gather, prow_index
-from nno_pair_report import collect
+from nno_pair_report import collect, signed
 from publish_operator_run import pending_archives, stage_batch
 
 
-GPU_JOB = "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-26-3-x-signed"
-GPU = f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/{GPU_JOB}/43"
+GPU_JOB = "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-dra-nvidia-dra-gpu-e2e"
+GPU = f"logs/{GPU_JOB}/43"
 NNO_JOB = "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e"
 NNO = f"logs/{NNO_JOB}/42"
+NNO_PRESUBMIT = f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/895/{signed.MANUAL_JOB}/41"
 STEP = "artifacts/gpu/gpu-operator-e2e/artifacts/"
 CUTOFF = datetime.fromtimestamp(discovery.SNOWFLAKE_EPOCH_MS / 1000, timezone.utc)
 
 
 def test_discovery_reads_bounded_job_indexes(monkeypatch):
+    prefixes = {f"logs/{GPU_JOB}/": GPU, f"logs/{NNO_JOB}/": NNO}
+
     def pages(params):
-        if params["prefix"].startswith("pr-logs/directory/"):
-            return [{"prefixes": [f"pr-logs/directory/{GPU_JOB}/", "pr-logs/directory/pull-ci-rh-ecosystem-edge-nvidia-ci-main-images/"]}]
-        if params["prefix"] == f"logs/{NNO_JOB}/":
-            assert params["startOffset"] == f"logs/{NNO_JOB}/40"
-            return [{"prefixes": [NNO + "/", f"logs/{NNO_JOB}/39/"]}]
-        return [{"prefixes": [f"logs/{NNO_JOB}/"]}]
+        prefix = params["prefix"]
+        assert params["startOffset"] == f"{prefix}40"
+        assert params["delimiter"] == "/"
+        return [{"prefixes": [prefixes[prefix] + "/", f"{prefix}39/"]}]
 
-    def presubmits(job, *, first_id):
-        assert job == GPU_JOB and first_id == 40
-        return [GPU]
-
+    monkeypatch.setattr(discovery, "PUBLICATION_JOBS", {GPU_JOB: "gpu", NNO_JOB: "nno"})
     monkeypatch.setattr(prow_index, "pages", pages)
-    monkeypatch.setattr(prow_index, "list_presubmit_builds", presubmits)
-    assert discovery.discover(40) == ([("gpu", GPU), ("nno", NNO)], False)
+    assert discovery.discover(40) == ([GPU, NNO], False)
 
 
-def test_scheduled_nno_inventory_backfills_older_missing_builds(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prepare_archives", [False, True])
+def test_scheduled_nno_inventory_backfills_older_missing_builds(tmp_path, monkeypatch, prepare_archives):
     cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
     first_id = discovery.build_id_at(cutoff)
     prefix = f"logs/{NNO_JOB}/"
@@ -48,14 +47,10 @@ def test_scheduled_nno_inventory_backfills_older_missing_builds(tmp_path, monkey
     stage_calls = []
 
     def pages(params):
-        if params["prefix"] == "logs/periodic-" + discovery.JOB_PREFIX:
-            return [{"prefixes": [prefix]}]
-        if params["prefix"] == prefix:
-            assert "startOffset" not in params
-            assert params["delimiter"] == "/"
-            return [{"prefixes": [build + "/" for build in (saved, missing, unfinished, recent)]}]
-        assert params["prefix"] == "pr-logs/directory/pull-" + discovery.JOB_PREFIX
-        return [{}]
+        assert params["prefix"] == prefix
+        assert "startOffset" not in params
+        assert params["delimiter"] == "/"
+        return [{"prefixes": [build + "/" for build in (saved, missing, unfinished, recent)]}]
 
     def artifacts(operator, build, *, report):
         assert operator == "nno" and report
@@ -65,39 +60,34 @@ def test_scheduled_nno_inventory_backfills_older_missing_builds(tmp_path, monkey
     def assemble(build, files, destination, **options):
         stage_calls.append(build)
 
+    monkeypatch.setattr(discovery, "PUBLICATION_JOBS", {NNO_JOB: "nno"})
+    monkeypatch.setattr(discovery, "REPORT_JOBS", {NNO_JOB})
     monkeypatch.setattr(prow_index, "pages", pages)
     monkeypatch.setattr(discovery, "list_build_artifacts", artifacts)
     monkeypatch.setattr(discovery, "assemble", assemble)
 
     inventory = {}
-    assert not discovery.prepare({}, tmp_path, cutoff, nno_inventory=inventory, nno_history=history)
+    output = tmp_path if prepare_archives else None
+    assert not discovery.prepare({}, output, cutoff, nno_inventory=inventory, nno_history=history)
     assert artifact_listings == [missing, unfinished, recent]
     assert set(inventory) == {missing, unfinished, recent}
-    assert stage_calls == [recent]
+    assert stage_calls == ([recent] if prepare_archives else [])
 
 
 def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, capsys):
-    failed_job = GPU_JOB.replace("26-3-x", "26-2-x")
+    failed_job = NNO_JOB.replace("4.21", "4.20")
     staged = []
 
-    def job_indexes(root, _):
-        if root == "pr-logs/directory/":
-            yield "gpu", failed_job, f"{root}{failed_job}/"
-            yield "gpu", GPU_JOB, f"{root}{GPU_JOB}/"
-        else:
-            yield "nno", NNO_JOB, f"{root}{NNO_JOB}/"
-
-    def presubmits(job, *, first_id):
-        if job == failed_job:
+    def periodic(prefix, first_id):
+        if prefix == f"logs/{failed_job}/":
             raise requests.Timeout
-        return [GPU]
+        return [GPU] if prefix == f"logs/{GPU_JOB}/" else [NNO]
 
     def assemble(build, files, destination, **options):
         staged.append((build, destination.name))
 
-    monkeypatch.setattr(discovery, "job_indexes", job_indexes)
-    monkeypatch.setattr(prow_index, "list_presubmit_builds", presubmits)
-    monkeypatch.setattr(discovery, "periodic_builds", lambda *_: [NNO])
+    monkeypatch.setattr(discovery, "PUBLICATION_JOBS", {GPU_JOB: "gpu", NNO_JOB: "nno", failed_job: "nno"})
+    monkeypatch.setattr(discovery, "periodic_builds", periodic)
     monkeypatch.setattr(discovery, "list_build_artifacts",
                         lambda operator, _, **kwargs: {"operator": operator, "files": [],
                                                        "finished": {"result": "SUCCESS"}})
@@ -137,8 +127,7 @@ def test_batch_stages_must_gather_yamls_and_completed_empty_run(tmp_path, monkey
     def download(name, target):
         target.write_text(source[name.removeprefix(GPU + "/")])
 
-    builds = [("gpu", GPU), ("nno", NNO), ("gpu", GPU), ("nno", NNO.replace("42", "44")),
-              ("gpu", GPU.replace("43", "45"))]
+    builds = [GPU, NNO, GPU, NNO.replace("42", "44"), GPU.replace("43", "45")]
     monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: (builds, False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", lambda _: '{"result":"FAILURE"}')
@@ -163,7 +152,8 @@ def test_batch_stages_must_gather_yamls_and_completed_empty_run(tmp_path, monkey
     assert "Node Feature Discovery" in (deploy / "runs/gpu/43/index.html").read_text()
 
 
-def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("finished_at_discovery", [False, True])
+def test_nno_report_reuses_or_fetches_finished_metadata(tmp_path, monkeypatch, finished_at_discovery):
     step_path = f"{NNO}/artifacts/nno-step-result.json"
     listed = []
     downloads = []
@@ -171,13 +161,14 @@ def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, mo
     def listing(params):
         listed.append(params["prefix"])
         assert "nno-step-result*.json" in params["matchGlob"]
-        return [{"items": [{"name": f"{NNO}/finished.json"}, {"name": step_path}]}]
+        paths = [f"{NNO}/finished.json", step_path] if finished_at_discovery else [step_path]
+        return [{"items": [{"name": path} for path in paths]}]
 
     def fetch(path):
         downloads.append(path)
         return '{"result":"FAILURE"}' if path.endswith("finished.json") else '{}'
 
-    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([("nno", NNO)], False))
+    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([NNO], False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(collect, "normalize_artifacts", lambda *_: {"run": {}, "pairs": []})
@@ -188,11 +179,46 @@ def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, mo
     assert not discovery.prepare({"42": {"package_ref": "published"}}, archives, CUTOFF, nno_inventory=inventory)
     assert collect.load_inventory(inventory) == [{"run": {"status": "failure"}, "pairs": []}]
     assert listed == [f"{NNO}/"]
-    assert downloads == [f"{NNO}/finished.json", step_path, f"{NNO}/started.json"]
+    report_reads = [step_path, f"{NNO}/started.json"]
+    finished_path = f"{NNO}/finished.json"
+    assert downloads == ([finished_path, *report_reads] if finished_at_discovery else [*report_reads, finished_path])
     assert not archives.exists()
 
 
-def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path, monkeypatch):
+def test_presubmit_remains_in_report_and_does_not_stage_an_archive(tmp_path, monkeypatch):
+    step = f"{NNO_PRESUBMIT}/artifacts/nno-step-result.json"
+    policy = f"{NNO_PRESUBMIT}/artifacts/nno/deploy/artifacts/{must_gather.NNO_POLICY}"
+    finished = f"{NNO_PRESUBMIT}/finished.json"
+
+    def presubmits(job, *, first_id):
+        assert job == signed.MANUAL_JOB and first_id is None
+        return [NNO_PRESUBMIT]
+
+    def pages(params):
+        assert params["prefix"] == f"{NNO_PRESUBMIT}/"
+        return [{"items": [{"name": path} for path in (step, policy, finished)]}]
+
+    def fetch(path):
+        assert path in {step, finished, f"{NNO_PRESUBMIT}/started.json"}
+        return '{"result":"SUCCESS"}' if path == finished else '{}'
+
+    monkeypatch.setattr(discovery, "REPORT_JOBS", {signed.MANUAL_JOB})
+    monkeypatch.setattr(discovery, "PUBLICATION_JOBS", {})
+    monkeypatch.setattr(prow_index, "list_presubmit_builds", presubmits)
+    monkeypatch.setattr(prow_index, "pages", pages)
+    monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(collect, "normalize_artifacts", lambda *_: {"run": {}, "pairs": []})
+
+    archives = tmp_path / "archives"
+    inventory = {}
+    assert not discovery.prepare({}, archives, CUTOFF, nno_inventory=inventory)
+    builds = collect.load_inventory(inventory)
+    assert builds[0]["run"]["status"] == "success"
+    assert builds[0]["run"]["must_gathers"][0]["url"].endswith(policy)
+    assert not archives.exists()
+
+
+def test_manual_and_bulk_publication_upgrade_an_outcome_page_once(tmp_path, monkeypatch):
     pages = tmp_path / "pages"
     source = {}
 
@@ -203,7 +229,7 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
     def download(path, target):
         target.write_text(source[path.removeprefix(f"{NNO}/")])
 
-    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([("nno", NNO)], False))
+    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([NNO], False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", lambda _: '{"result":"SUCCESS"}')
     monkeypatch.setattr(archive_must_gather, "download_public", download)

@@ -11,7 +11,7 @@ from pathlib import Path
 from string import Template
 from urllib.parse import quote
 
-from archive_must_gather import build_path, configuration_paths
+from archive_must_gather import configuration_paths, publication_build
 from common import must_gather
 from common.templates import load_template
 
@@ -93,15 +93,16 @@ def render_run_page(run, yamls, operator_name):
     if "-signed" in job:
         target.append("Signed")
     title = f"{operator_name} configuration" if run["has_yaml"] else f"{operator_name} run"
-    package_link = (f'<p><a href="{escape(run["package_url"])}">Open GitHub Package</a></p>'
-                    if "package_url" in run else "")
     archive_action = ""
     archive_section = ""
-    if package_ref := run.get("package_ref"):
+    if package_url := run.get("package_url"):
         archive_action = '<a href="#package">Archive</a>'
         archive_section = ('<section class="run-section" id="package" aria-labelledby="package-title">'
                            '<h2 class="section-label" id="package-title">Archive</h2>'
-                           f'{package_link}<pre class="run-command">oras pull {escape(package_ref)}</pre></section>')
+                           f'<p><a href="{escape(package_url)}">Open GitHub Package</a></p>'
+                           f'<pre class="run-command">oras pull {escape(run["package_ref"])}</pre></section>')
+    configuration = ('<p class="run-meta">YAML files available at first archive publication.</p>' + yamls
+                     if yamls else "<p>No configuration captured.</p>")
     content = Template(load_template("operator_run.html")).substitute(
         title=escape(title),
         status=status_badge(run["result"]),
@@ -112,7 +113,7 @@ def render_run_page(run, yamls, operator_name):
         build_id=run["build_id"],
         archive_action=archive_action,
         archive_section=archive_section,
-        configuration=yamls or "<p>No configuration captured.</p>",
+        configuration=configuration,
     )
     return page(title, content, "../../../")
 
@@ -121,13 +122,12 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
     if digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("invalid package digest")
     manifest = json.loads((archive_dir / "index.json").read_text(encoding="utf-8"))
-    source = build_path(manifest["build_path"])
+    source, operator = publication_build(manifest["build_path"])
     files = configuration_paths(manifest["files"])
     if bool(files) != bool(digest):
         raise ValueError("an archive digest is required for runs with configuration files")
     _, job, build_id = source.rsplit("/", 2)
     tag = must_gather.build_tag(build_id)
-    operator = "nno" if "-nno-" in job else "gpu"
     runs_dir = pages_dir / "runs"
     run_dir = runs_dir / operator / build_id
     run = {
@@ -145,8 +145,6 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True):
         if previous["prow_url"] != run["prow_url"] or (previous.get("package_ref") and
                                                       previous["package_ref"] != run.get("package_ref")):
             raise ValueError(f"different archive already staged for build {build_id}")
-        if versions is None and "package_url" in previous:
-            run["package_url"] = previous["package_url"]
 
     run_dir.mkdir(parents=True, exist_ok=True)
     operator_name = "Network Operator" if operator == "nno" else "GPU Operator"
@@ -165,7 +163,8 @@ def pending_archives(archives, pages):
     published = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
     for path in sorted(archives.glob("build-*/index.json")):
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        build_id = build_path(manifest["build_path"]).rsplit("/", 1)[-1]
+        source, _ = publication_build(manifest["build_path"])
+        build_id = source.rsplit("/", 1)[-1]
         if path.parent.name != must_gather.build_tag(build_id):
             raise ValueError(f"archive directory does not match build {build_id}")
         if must_gather.needs_publication(published.get(build_id), has_files=bool(manifest["files"])):

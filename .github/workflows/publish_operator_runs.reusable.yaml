@@ -4,13 +4,9 @@ on:
   workflow_call:
     inputs:
       artifact:
-        description: Workflow artifact containing prepared archives or a targeted GPU inventory
+        description: Workflow artifact containing prepared archives
         type: string
         required: true
-      prepare-gpu-inventory:
-        description: Prepare archives from the GPU dashboard's inventory
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -38,17 +34,6 @@ jobs:
         with:
           name: ${{ inputs.artifact }}
           path: ${{ runner.temp }}/operator-must-gathers
-
-      - name: Prepare archives for this verification PR
-        id: prepared
-        if: inputs.prepare-gpu-inventory
-        shell: bash
-        run: |
-          archives="$RUNNER_TEMP/operator-must-gathers"
-          PYTHONPATH=.github/scripts python3 -m discover_operator_runs \
-            --index operator-run-pages/runs/index.json \
-            --gpu-inventory "$archives/gpu-prow-inventory.json" \
-            --output "$archives" --github-output "$GITHUB_OUTPUT"
 
       - name: Check for runs that still need publication
         id: candidates
@@ -94,14 +79,12 @@ jobs:
           endpoint=/orgs/rh-ecosystem-edge/packages/container/nvidia-ci-must-gather
           versions="$RUNNER_TEMP/operator-run-versions.json"
           if ! visibility=$(gh api "$endpoint" --jq '.visibility'); then
-            printf '::warning::Could not read package visibility. Run pages will link by digest.\n'
+            printf '::warning::Could not verify public package visibility. Run pages will omit archive download instructions.\n'
           elif [[ "$visibility" == public ]]; then
             if ! gh api --paginate --slurp "$endpoint/versions?per_page=100" > "$versions"; then
               rm -f "$versions"
-              printf '::warning::Could not list package links. Run pages will link by digest.\n'
+              printf '::warning::Could not list public package versions. Run pages will omit archive download instructions.\n'
             fi
-          else
-            printf '[]\n' > "$versions"
           fi
 
       - name: Stage run pages and shared index
@@ -134,6 +117,6 @@ jobs:
         run: printf '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report runs that need a retry
-        if: always() && (steps.prepared.outputs.discovery_failed == 'true' || steps.packages.outputs.failed == 'true')
+        if: always() && steps.packages.outputs.failed == 'true'
         shell: bash
         run: exit 1

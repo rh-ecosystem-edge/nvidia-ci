@@ -6,12 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       prow_build:
-        description: Prow build URL or bucket path for one run, or empty for discovery
+        description: Prow build URL or bucket path for one allowlisted periodic run
+        required: true
         type: string
-      lookback_days:
-        description: Days to search in discovery mode
-        default: 7
-        type: number
       publish:
         description: Publish configuration to Pages and the corresponding archive to GHCR
         default: false
@@ -31,7 +28,7 @@ jobs:
       nno_inventory: ${{ steps.inventory.outputs.artifact-id }}
       archives: ${{ steps.archives.outputs.artifact-id }}
     env:
-      PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+      PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -43,30 +40,28 @@ jobs:
         run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
 
       - name: Check out the published run index
-        if: env.PUBLISH == 'true' || inputs.prow_build == ''
+        if: github.event_name == 'schedule' || env.PUBLISH == 'true'
         uses: actions/checkout@v6
         with:
           ref: gh-pages
           path: operator-run-pages
           persist-credentials: false
 
-      - name: Prepare run archives
+      - name: Prepare a run archive or NNO dashboard inventory
         id: prepare
         shell: bash
         env:
           PROW_BUILD: ${{ inputs.prow_build }}
-          LOOKBACK_DAYS: ${{ inputs.lookback_days || 7 }}
           UPDATE_NNO_REPORT: ${{ github.event_name == 'schedule' }}
         run: |
           archives="$RUNNER_TEMP/operator-must-gathers"
           mkdir -p "$archives"
-          args=(--index operator-run-pages/runs/index.json --output "$archives"
-                --lookback-days "$LOOKBACK_DAYS" --github-output "$GITHUB_OUTPUT")
-          if [[ -n "$PROW_BUILD" ]]; then
-            args+=(--build "$PROW_BUILD")
-          elif [[ "$UPDATE_NNO_REPORT" == true ]]; then
+          args=(--github-output "$GITHUB_OUTPUT")
+          if [[ "$UPDATE_NNO_REPORT" == true ]]; then
             args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
                    --nno-history operator-run-pages/nno_doca2_history.json)
+          else
+            args+=(--build "$PROW_BUILD" --output "$archives" --index operator-run-pages/runs/index.json)
           fi
           PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
           shopt -s nullglob
@@ -102,7 +97,7 @@ jobs:
 
   publish:
     needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && (github.event_name == 'schedule' || inputs.publish) }}
+    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && inputs.publish }}
     uses: ./.github/workflows/publish_operator_runs.reusable.yaml
     with:
       artifact: operator-must-gathers

@@ -747,7 +747,8 @@ def fetch_optional_metadata(path):
 def load_inventory(inventory):
     paths = {f"{build}/{path}" for build, entry in inventory.items() for path in entry["files"]
              if _is_report_artifact(f"{build}/{path}", True) or path.endswith(f"/{NNO_POLICY_FILE}")}
-    finished = {f"{build}/finished.json": entry["finished"] for build, entry in inventory.items()}
+    finished = {f"{build}/finished.json": entry["finished"] for build, entry in inventory.items()
+                if entry["finished"] is not None}
     return load_report_artifacts(paths, finished)
 
 
