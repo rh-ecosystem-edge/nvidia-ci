@@ -9,13 +9,13 @@ Outputs GitHub Actions step outputs:
 import os
 import re
 import sys
-import urllib.parse
 import uuid
 from pathlib import Path
 
 import requests
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from ci_failure_summarizer.gcs_artifacts import fetch_file_from_gcs
 from common.utils import get_logger
 
 logger = get_logger(__name__)
@@ -64,14 +64,6 @@ def parse_prow_url(url: str) -> dict | None:
             "build_id": match.group(4),
         }
     return None
-
-
-def fetch_file_from_gcs(bucket: str, path: str) -> str:
-    """Fetch a file from GCS. Raises on failure."""
-    url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{urllib.parse.quote(path, safe='')}"
-    response = requests.get(url, params={"alt": "media"}, timeout=60)
-    response.raise_for_status()
-    return response.text
 
 
 def build_log_path(org_repo: str, pr_number: str, job_name: str, build_id: str) -> str:
