@@ -56,6 +56,9 @@ permissions:
   contents: write
   issues: write
   actions: read
+  packages: write
+  pull-requests: read
+  statuses: read
 
 jobs:
   generate-matrix:
@@ -69,11 +72,23 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh-pages-branch }}
+      queue: max
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      publication-manifest: ${{ steps.publication-manifest.outputs.artifact-id }}
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
       DASHBOARD_DEPLOY_DIR: '.github/scripts/test_matrix_dashboard/deploy'
       DASHBOARD_DATA_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.data-filename }}'
       DASHBOARD_HTML_FILEPATH: '.github/scripts/test_matrix_dashboard/output/${{ inputs.html-filename }}'
+      PUBLISH_GPU: >-
+        ${{ github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main' &&
+        inputs.branch == 'main' && inputs.gh-pages-branch == 'gh-pages' && inputs.pr-number != 'all' &&
+        (github.event_name != 'pull_request_target' || github.event.pull_request.merged) }}
     steps:
       - name: Check out dashboard code
         uses: actions/checkout@v6
@@ -89,92 +104,6 @@ jobs:
         run: |
           pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
 
-      - name: Acquire dashboard publication lock
-        id: publication-lock
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_PAGES_BRANCH: ${{ inputs.gh-pages-branch }}
-        run: |
-          set -euo pipefail
-
-          lock_branch="dashboard-publication-lock/${GH_PAGES_BRANCH}"
-          lock_ref="refs/heads/${lock_branch}"
-          lock_tree="$(git mktree </dev/null)"
-          lock_commit="$(
-            git -c user.name="github-actions[bot]" \
-                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                commit-tree "$lock_tree" \
-                  -m "Dashboard publication lock for ${GH_PAGES_BRANCH}" \
-                  -m "run-id: ${GITHUB_RUN_ID}" \
-                  -m "run-attempt: ${GITHUB_RUN_ATTEMPT}" \
-                  -m "nonce: ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${RANDOM}"
-          )"
-
-          for attempt in $(seq 1 360); do
-            if git push origin "$lock_commit:$lock_ref" >/dev/null 2>&1; then
-              echo "Acquired ${lock_ref} for run ${GITHUB_RUN_ID}"
-              echo "acquired=true" >> "$GITHUB_OUTPUT"
-              echo "lock-sha=${lock_commit}" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            if ! current_sha="$(git ls-remote origin "$lock_ref" | cut -f1)"; then
-              echo "Unable to inspect ${lock_ref}; retrying" >&2
-              sleep 30
-              continue
-            fi
-            if [[ -z "$current_sha" ]]; then
-              echo "Publication lock became available; retrying creation"
-              sleep 1
-              continue
-            fi
-
-            if ! lock_message="$(gh api \
-                  "repos/${GITHUB_REPOSITORY}/git/commits/${current_sha}" \
-                  --jq .message 2>/dev/null)"; then
-              echo "Unable to inspect lock owner commit; retrying" >&2
-              sleep 30
-              continue
-            fi
-
-            owner_run_id="$(printf '%s\n' "$lock_message" | sed -n 's/^run-id: //p')"
-            owner_run_attempt="$(printf '%s\n' "$lock_message" | sed -n 's/^run-attempt: //p')"
-            if [[ ! "$owner_run_id" =~ ^[0-9]+$ ]] ||
-               [[ ! "$owner_run_attempt" =~ ^[0-9]+$ ]]; then
-              echo "${lock_ref} has no valid owning run attempt; refusing unsafe recovery" >&2
-              exit 1
-            fi
-
-            if ! run_status="$(gh run view "$owner_run_id" \
-                  --attempt "$owner_run_attempt" \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --json status \
-                  --jq .status 2>/dev/null)"; then
-              echo "Unable to inspect owning run attempt ${owner_run_id}/${owner_run_attempt}; retrying" >&2
-              sleep 30
-              continue
-            fi
-
-            if [[ "$run_status" != "completed" ]]; then
-              echo "Publication lock is owned by active run attempt ${owner_run_id}/${owner_run_attempt}"
-              sleep 30
-              continue
-            fi
-
-            echo "Recovering stale lock from completed run attempt ${owner_run_id}/${owner_run_attempt}"
-            if git push origin \
-                 --force-with-lease="$lock_ref:$current_sha" \
-                 "$lock_commit:$lock_ref" >/dev/null 2>&1; then
-              echo "Acquired recovered ${lock_ref} for run ${GITHUB_RUN_ID}"
-              echo "acquired=true" >> "$GITHUB_OUTPUT"
-              echo "lock-sha=${lock_commit}" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-
-          echo "Timed out waiting for ${lock_ref}" >&2
-          exit 1
-
       - name: Check out GitHub Pages
         uses: actions/checkout@v6
         with:
@@ -182,6 +111,7 @@ jobs:
           path: ${{ env.DASHBOARD_OUTPUT_DIR }}
 
       - name: Fetch verification results
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -194,25 +124,50 @@ jobs:
 
       - name: Generate dashboard
         id: generate-dashboard
+        shell: bash
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         run: |
           cd "${{ env.DASHBOARD_OUTPUT_DIR }}"
+          rendered=true
           if [[ "${{ inputs.force-generate }}" != "true" ]] &&
              git ls-files --error-unmatch "${{ inputs.data-filename }}" >/dev/null 2>&1 &&
              git diff --exit-code "${{ inputs.data-filename }}"; then
             echo "No changes for ${{ inputs.verification-label }}"
-            echo "rendered=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            rendered=false
+            if [[ "$PUBLISH_GPU" != true ]]; then
+              echo "rendered=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           cd "${{ github.workspace }}"
+          args=()
+          manifest="$RUNNER_TEMP/gpu-publication-manifest.json"
+          if [[ "$PUBLISH_GPU" == true ]]; then
+            args+=(--publication-manifest "$manifest" --publication-pr "$PR_NUMBER")
+          fi
           echo "Generating ${{ inputs.verification-label }} dashboard..."
           PYTHONPATH=.github/scripts python -m gpu_operator_dashboard.generate_ci_dashboard \
             --dashboard_data_filepath "${{ env.DASHBOARD_DATA_FILEPATH }}" \
             --dashboard_html_filepath "${{ env.DASHBOARD_HTML_FILEPATH }}" \
             --title "${{ inputs.dashboard-title }}" \
             --sibling-url "${{ inputs.sibling-url }}" \
-            --sibling-label "${{ inputs.sibling-label }}"
-          echo "rendered=true" >> "$GITHUB_OUTPUT"
+            --sibling-label "${{ inputs.sibling-label }}" "${args[@]}"
+          echo "rendered=$rendered" >> "$GITHUB_OUTPUT"
+          if [[ "$PUBLISH_GPU" == true ]] && jq -e 'length > 0' "$manifest" >/dev/null; then
+            echo "has-candidates=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pass displayed GPU builds to publication
+        id: publication-manifest
+        if: steps.generate-dashboard.outputs.has-candidates == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gpu-publication-manifest
+          path: ${{ runner.temp }}/gpu-publication-manifest.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Stage variant-owned dashboard files
         if: steps.generate-dashboard.outputs.rendered == 'true'
@@ -230,49 +185,6 @@ jobs:
           clean: false
           force: false
 
-      - name: Release dashboard publication lock
-        if: always() && steps.publication-lock.outputs.acquired == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_PAGES_BRANCH: ${{ inputs.gh-pages-branch }}
-          LOCK_SHA: ${{ steps.publication-lock.outputs.lock-sha }}
-        run: |
-          set -euo pipefail
-
-          lock_branch="dashboard-publication-lock/${GH_PAGES_BRANCH}"
-          lock_ref="refs/heads/${lock_branch}"
-
-          for attempt in $(seq 1 10); do
-            if ! current_sha="$(git ls-remote origin "$lock_ref" | cut -f1)"; then
-              echo "Unable to inspect ${lock_ref}; retrying release" >&2
-              sleep 5
-              continue
-            fi
-
-            if [[ -z "$current_sha" ]]; then
-              echo "Publication lock is already released"
-              exit 0
-            fi
-
-            if [[ "$current_sha" != "$LOCK_SHA" ]]; then
-              echo "${lock_ref} is no longer owned by this run; refusing deletion" >&2
-              exit 1
-            fi
-
-            if git push origin \
-                 --force-with-lease="$lock_ref:$LOCK_SHA" \
-                 ":$lock_ref" >/dev/null 2>&1; then
-              echo "Released ${lock_ref}"
-              exit 0
-            fi
-
-            echo "Unable to release ${lock_ref} (attempt ${attempt}/10); retrying"
-            sleep 5
-          done
-
-          echo "Timed out releasing ${lock_ref}" >&2
-          exit 1
-
       - name: Delete merged branch
         if: |
           github.event_name == 'pull_request_target' &&
@@ -289,3 +201,11 @@ jobs:
         uses: ./.github/actions/notify-failure
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-run-archives:
+    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.outputs.publication-manifest != '' }}
+    uses: ./.github/workflows/publish_operator_runs.reusable.yaml
+    with:
+      artifact: gpu-publication-manifest
+      gpu-pr: ${{ inputs.pr-number }}

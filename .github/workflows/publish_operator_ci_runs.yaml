@@ -1,0 +1,114 @@
+name: Publish operator CI runs and refresh NNO dashboard
+
+on:
+  schedule:
+    - cron: '17 6,18 * * *' # Keep the scheduled NNO dashboard cadence.
+  workflow_dispatch:
+    inputs:
+      prow_build:
+        description: Prow build URL or bucket path for one allowlisted periodic run
+        required: true
+        type: string
+      publish:
+        description: Publish configuration to Pages and the corresponding archive to GHCR
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: write
+  packages: write
+  pull-requests: read
+  statuses: read
+
+jobs:
+  discover:
+    if: github.repository == 'rh-ecosystem-edge/nvidia-ci' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      nno_inventory: ${{ steps.inventory.outputs.artifact-id }}
+      archives: ${{ steps.archives.outputs.artifact-id }}
+    env:
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install artifact dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
+
+      - name: Check out the published run index
+        if: github.event_name == 'schedule' || env.PUBLISH == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: operator-run-pages
+          persist-credentials: false
+
+      - name: Prepare run archives and the scheduled NNO inventory
+        id: prepare
+        shell: bash
+        env:
+          PROW_BUILD: ${{ inputs.prow_build }}
+          UPDATE_NNO_REPORT: ${{ github.event_name == 'schedule' }}
+        run: |
+          archives="$RUNNER_TEMP/operator-must-gathers"
+          mkdir -p "$archives"
+          args=(--output "$archives" --index operator-run-pages/runs/index.json --github-output "$GITHUB_OUTPUT")
+          if [[ "$UPDATE_NNO_REPORT" == true ]]; then
+            args+=(--nno-inventory "$RUNNER_TEMP/nno-prow-inventory.json"
+                   --nno-history operator-run-pages/nno_doca2_history.json)
+          else
+            args+=(--build "$PROW_BUILD")
+          fi
+          PYTHONPATH=.github/scripts python3 -m discover_operator_runs "${args[@]}"
+          shopt -s nullglob
+          candidates=("$archives"/build-*/index.json)
+          printf 'Prepared %s run archives.\n' "${#candidates[@]}" >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#candidates[@]} > 0 )); then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pass the shared Prow inventory to the NNO dashboard
+        id: inventory
+        if: github.event_name == 'schedule'
+        uses: actions/upload-artifact@v6
+        with:
+          name: nno-prow-inventory
+          path: ${{ runner.temp }}/nno-prow-inventory.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload prepared archives
+        id: archives
+        if: steps.prepare.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: operator-must-gathers
+          path: ${{ runner.temp }}/operator-must-gathers/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Report runs that need a retry
+        if: always() && steps.prepare.outputs.discovery_failed == 'true'
+        run: exit 1
+
+  publish:
+    needs: discover
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (needs.discover.outputs.archives != '' && inputs.publish)) }}
+    uses: ./.github/workflows/publish_operator_runs.reusable.yaml
+    with:
+      artifact: ${{ needs.discover.outputs.archives != '' && 'operator-must-gathers' || '' }}
+
+  nno-dashboard:
+    needs: discover
+    if: ${{ !cancelled() && needs.discover.outputs.nno_inventory != '' }}
+    uses: ./.github/workflows/generate_nno_pair_matrix.yaml
+    with:
+      use_inventory: true
+      publish: true

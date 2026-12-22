@@ -102,7 +102,7 @@
 </head>
 <body>
   <main class="page">
-    <div class="topline"><span><a href="index.html">&#8592; Back</a></span><span>NNO CI / DOCA2 · __REPORT_LABEL__</span><span class="topline-links"><a href="__EXPLORER_FILE__">Open compatibility explorer →</a><a href="__OTHER_FILE__">View __OTHER_LABEL__ matrix →</a></span></div>
+    <div class="topline"><span><a href="index.html">&#8592; Back</a></span><span>NNO CI / DOCA2 · __REPORT_LABEL__</span><span class="topline-links"><a href="runs/" data-operator-runs-index hidden>All runs</a><a href="__EXPLORER_FILE__">Open compatibility explorer →</a><a href="__OTHER_FILE__">View __OTHER_LABEL__ matrix →</a></span></div>
     <h1>Test Matrix: __REPORT_MODE__NNO and DOCA/OFED on Red Hat OpenShift</h1>
     <p class="intro">OpenShift patch versions lead to the tested NNO and DOCA/OFED driver pairs. Green links have a passing execution; red chips have no passing execution. Select a pair to open its Prow build, or expand a row for checks and history.</p>
     <nav class="toc" id="toc" aria-label="OpenShift version links" hidden><strong>OpenShift</strong></nav>
@@ -112,7 +112,7 @@
   </main>
   <script>
     const report = __REPORT_DATA__;
-__DRIVER_VERSION_HELPERS__
+    __REPORT_HELPERS__
     const $ = id => document.getElementById(id);
     const names = {ocp_version:"OCP version",precompiled_selection:"Precompiled image selection",nno_csv:"NNO CSV",nno_deployment:"NNO deployment",nic_cluster_policy_ready:"NIC cluster policy ready",rdma_shared_device:"Standard RDMA",rdma_gpudirect:"GPUDirect RDMA",driver_image:"DOCA/OFED image",shared_device_policy:"Shared-device policy",gpudirect_rdma_write:"GPUDirect RDMA write"};
     const checkName = key => names[key] || key.replaceAll("_"," ");
@@ -176,6 +176,7 @@ __DRIVER_VERSION_HELPERS__
       if(chosen.note) add(item,"p",chosen.note,"detail-source");
       const source=add(item,"p","Result from ","detail-source");
       link(source,`${run.source||run.kind} build ${run.build_id}`,run.prow_url);
+      addGatherLinks(source,run,link,add);
       add(source,"span",` · ${run.job_name}`);
       add(source,"span",` · ${resultTime(pair.chosen).replace("T"," ").replace("Z"," UTC")} · ${pair.runs.length} execution${pair.runs.length===1?"":"s"}`);
       if(latest!==pair.chosen && latest.pair.status==="failed") {
@@ -246,6 +247,7 @@ __DRIVER_VERSION_HELPERS__
         const row=add(executions,"li","");
         const context=add(row,"div","");
         link(context,`${execution.build.run.kind} build ${execution.build.run.build_id}`,execution.build.run.prow_url);
+        addGatherLinks(context,execution.build.run,link,add);
         add(context,"small",`${resultTime(execution)}${execution===pair.chosen?" · Displayed result":""}`);
         add(row,"span",titleCase(execution.pair.status),`status-${execution.pair.status}`);
       }
@@ -294,6 +296,7 @@ __DRIVER_VERSION_HELPERS__
         for(const build of [...incomplete].sort((a,b)=>b.run.started_at.localeCompare(a.run.started_at))) {
           const row=add(section,"p","");
           link(row,`${build.run.source||build.run.kind} build ${build.run.build_id}`,build.run.prow_url);
+          addGatherLinks(row,build.run,link,add);
           add(row,"span",` · ${build.run.job_name} · ${build.run.status} · ${build.run.discovery?.outcome||"incomplete"} · ${build.run.discovery?.reason||build.run.discovery?.error||build.run.note||build.pairs.map(pair=>pair.note).filter(Boolean).join("; ")||"Validation did not complete"}`);
         }
       }

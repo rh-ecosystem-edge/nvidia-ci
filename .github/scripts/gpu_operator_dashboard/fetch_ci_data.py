@@ -5,17 +5,20 @@ import os
 import re
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Set
+from functools import cache
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 import semver
 
 from common.utils import logger
+from common.must_gather import GPU_DIRECTORY, GPU_POLICY
 from common.gcs_utils import (
     GCS_API_BASE_URL,
     GCS_MAX_RESULTS_PER_REQUEST,
     http_get_json,
     fetch_gcs_file_content,
+    build_public_artifact_url,
     build_prow_job_url,
 )
 from common.data_fetching import int_or_none
@@ -25,6 +28,15 @@ from common.data_fetching import int_or_none
 OCP_FULL_VERSION = "ocp_full_version"
 GPU_OPERATOR_VERSION = "gpu_operator_version"
 DRIVER_BRANCH = "driver_branch"
+CLUSTER_POLICY_URL = "cluster_policy_url"
+
+GPU_STEP_ARTIFACTS = "/gpu-operator-e2e/artifacts/"
+STEP_FILE_TYPES = {
+    "ocp.version": "ocp",
+    "operator.version": "gpu",
+    "driver.branches": "driver_branch",
+    GPU_POLICY: "cluster_policy",
+}
 
 # Constants for job statuses
 STATUS_SUCCESS = "SUCCESS"
@@ -91,6 +103,7 @@ class TestResult:
     prow_job_url: str
     job_timestamp: str
     driver_branch: str = ""
+    cluster_policy_url: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         result = {
@@ -102,6 +115,8 @@ class TestResult:
         }
         if self.driver_branch:
             result[DRIVER_BRANCH] = self.driver_branch
+        if self.cluster_policy_url:
+            result[CLUSTER_POLICY_URL] = self.cluster_policy_url
         return result
 
     def composite_key(self) -> TestResultKey:
@@ -143,6 +158,7 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, An
         "matchGlob": glob_pattern,
         "maxResults": str(GCS_MAX_RESULTS_PER_REQUEST),
         "projection": "noAcl",
+        "fields": "items(name),nextPageToken",
     }
     headers = {"Accept": "application/json"}
 
@@ -167,26 +183,22 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> List[Dict[str, An
     return all_items
 
 
-def fetch_pr_files(pr_number: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+def fetch_pr_files(pr_number: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch all required file types for a PR using targeted filtering."""
     if os.environ.get("PROW_TOKEN"):
         return _fetch_pr_files_gcsweb(pr_number)
 
     logger.info(f"Fetching files for PR #{pr_number}")
 
-    # Fetch the 4 file types we need using glob patterns
-    all_finished_files = fetch_filtered_files(pr_number, "**/finished.json")
-    ocp_version_files = fetch_filtered_files(
-        pr_number, "**/gpu-operator-e2e/artifacts/ocp.version")
-    gpu_version_files = fetch_filtered_files(
-        pr_number, "**/gpu-operator-e2e/artifacts/operator.version")
-    driver_branch_files = fetch_filtered_files(
-        pr_number, "**/gpu-operator-e2e/artifacts/driver.branches")
-
-    return all_finished_files, ocp_version_files, gpu_version_files, driver_branch_files
+    names = ["finished.json", *(path.rsplit("/", 1)[-1] for path in sorted(STEP_FILE_TYPES))]
+    items = fetch_filtered_files(pr_number, f"**/{{{','.join(names)}}}")
+    all_finished_files = [item for item in items if item["name"].endswith("/finished.json")]
+    step_artifacts = [item for item in items
+                      if item["name"].partition(GPU_STEP_ARTIFACTS)[2] in STEP_FILE_TYPES]
+    return all_finished_files, step_artifacts
 
 
-def _fetch_pr_files_gcsweb(pr_number: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _fetch_pr_files_gcsweb(pr_number: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch PR files via gcsweb with targeted directory traversal.
 
     Instead of crawling the entire tree, walks only the directories
@@ -198,9 +210,7 @@ def _fetch_pr_files_gcsweb(pr_number: str) -> Tuple[List[Dict[str, Any]], List[D
     base = f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/{pr_number}/"
 
     finished_files: List[Dict[str, Any]] = []
-    ocp_version_files: List[Dict[str, Any]] = []
-    gpu_version_files: List[Dict[str, Any]] = []
-    driver_branch_files: List[Dict[str, Any]] = []
+    step_artifacts: List[Dict[str, Any]] = []
 
     job_dirs, _ = list_gcsweb_directory(base)
 
@@ -233,22 +243,20 @@ def _fetch_pr_files_gcsweb(pr_number: str) -> Tuple[List[Dict[str, Any]], List[D
                     finished_files.append({"name": f"{step_path}finished.json"})
 
                 if "artifacts" in step_subdirs:
-                    _, art_files = list_gcsweb_directory(f"{step_path}artifacts/")
                     art_path = f"{step_path}artifacts/"
-
-                    if "ocp.version" in art_files:
-                        ocp_version_files.append({"name": f"{art_path}ocp.version"})
-                    if "operator.version" in art_files:
-                        gpu_version_files.append({"name": f"{art_path}operator.version"})
-                    if "driver.branches" in art_files:
-                        driver_branch_files.append({"name": f"{art_path}driver.branches"})
+                    art_dirs, art_files = list_gcsweb_directory(art_path)
+                    step_artifacts.extend({"name": art_path + name} for name in art_files if name in STEP_FILE_TYPES)
+                    if GPU_DIRECTORY in art_dirs:
+                        directory, filename = GPU_POLICY.rsplit("/", 1)
+                        _, files = list_gcsweb_directory(f"{art_path}{directory}/")
+                        if filename in files:
+                            step_artifacts.append({"name": art_path + GPU_POLICY})
 
     logger.info(
         f"PR #{pr_number} via gcsweb: {len(finished_files)} finished.json, "
-        f"{len(ocp_version_files)} ocp.version, {len(gpu_version_files)} operator.version, "
-        f"{len(driver_branch_files)} driver.branches"
+        f"{len(step_artifacts)} GPU step artifacts"
     )
-    return finished_files, ocp_version_files, gpu_version_files, driver_branch_files
+    return finished_files, step_artifacts
 
 
 def extract_build_components(path: str) -> Tuple[str, str, str, str]:
@@ -344,56 +352,34 @@ def filter_gpu_finished_files(all_finished_files: List[Dict[str, Any]]) -> Tuple
 
 def build_files_lookup(
     finished_files: List[Dict[str, Any]],
-    ocp_version_files: List[Dict[str, Any]],
-    gpu_version_files: List[Dict[str, Any]],
-    driver_branch_files: Optional[List[Dict[str, Any]]] = None
-) -> Tuple[Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]], Set[Tuple[str, str, str]]]:
-    """Build a single lookup dictionary mapping build keys to all their related files.
+    step_artifacts: List[Dict[str, Any]],
+) -> Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]]:
+    """Attach step artifacts to builds with a recorded outcome."""
+    build_files = {}
+    for item in finished_files:
+        _, pr_number, job_name, build_id = extract_build_components(item["name"])
+        if build_id not in {"latest-build.txt", "latest-build"}:
+            build_files[pr_number, job_name, build_id] = {"finished": item}
 
-    Returns a dictionary where each key (pr_number, job_name, build_id) maps to a structure containing
-    all related files: {finished: file, ocp: file, gpu: file, driver_branch: file}
-
-    Much cleaner than maintaining three separate lookup dictionaries.
-    """
-    build_files = {}  # {(pr_number, job_name, build_id): {finished: file, ocp: file, gpu: file, driver_branch: file}}
-    all_builds = set()
-
-    # Combine all files into a single list with their file type
-    all_files_with_type = []
-    for file_item in finished_files:
-        all_files_with_type.append((file_item, 'finished'))
-    for file_item in ocp_version_files:
-        all_files_with_type.append((file_item, 'ocp'))
-    for file_item in gpu_version_files:
-        all_files_with_type.append((file_item, 'gpu'))
-    for file_item in (driver_branch_files or []):
-        all_files_with_type.append((file_item, 'driver_branch'))
-
-    # Process all files in a single pass - parse each path only once
-    for file_item, file_type in all_files_with_type:
-        path = file_item.get("name", "")
-
-        # Skip non-GPU operator paths early
+    for item in step_artifacts:
+        path = item["name"]
+        _, separator, relative = path.rpartition(GPU_STEP_ARTIFACTS)
+        file_type = STEP_FILE_TYPES.get(relative)
+        if not separator or not file_type:
+            continue
         try:
-            repo, pr_number, job_name, build_id = extract_build_components(path)
+            _, pr_number, job_name, build_id = extract_build_components(path)
         except ValueError:
             continue
+        files = build_files.get((pr_number, job_name, build_id))
+        if files is not None:
+            files[file_type] = item
 
-        if build_id in ['latest-build.txt', 'latest-build']:
-            continue
+    return build_files
 
-        # Build key from extracted components
-        key = (pr_number, job_name, build_id)
 
-        # Ensure the build entry exists
-        if key not in build_files:
-            build_files[key] = {}
-
-        # Store file in the appropriate slot
-        build_files[key][file_type] = file_item
-        all_builds.add(key)
-
-    return build_files, all_builds
+def read_finished(path):
+    return json.loads(fetch_gcs_file_content(path))
 
 
 def process_single_build(
@@ -403,7 +389,8 @@ def process_single_build(
     ocp_version: str,
     gpu_suffix: str,
     build_files: Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]],
-    dual_builds_info: Optional[Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]]] = None
+    dual_builds_info: Optional[Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]]] = None,
+    *, read_outcome=read_finished,
 ) -> TestResult:
     """Process a single build and return its test result."""
     # No need to reconstruct path - versions already extracted by caller
@@ -414,8 +401,7 @@ def process_single_build(
 
     # Get build status and timestamp from finished.json
     finished_file = build_file_set['finished']
-    finished_content = fetch_gcs_file_content(finished_file['name'])
-    finished_data = json.loads(finished_content)
+    finished_data = read_outcome(finished_file['name'])
     status = finished_data["result"]
     timestamp = finished_data["timestamp"]
 
@@ -424,13 +410,8 @@ def process_single_build(
         dual_files = dual_builds_info[key]
         if 'nested' in dual_files and 'top_level' in dual_files:
             # Fetch both statuses for comparison
-            nested_content = fetch_gcs_file_content(dual_files['nested']['name'])
-            nested_data = json.loads(nested_content)
-            nested_status = nested_data["result"]
-
-            top_level_content = fetch_gcs_file_content(dual_files['top_level']['name'])
-            top_level_data = json.loads(top_level_content)
-            top_level_status = top_level_data["result"]
+            nested_status = read_outcome(dual_files['nested']['name'])["result"]
+            top_level_status = read_outcome(dual_files['top_level']['name'])["result"]
 
             # Warn if GPU operator succeeded but overall build failed
             if nested_status == STATUS_SUCCESS and top_level_status != STATUS_SUCCESS:
@@ -455,20 +436,16 @@ def process_single_build(
         driver_branch = ", ".join(line for line in raw.splitlines() if line.strip())
         logger.info(f"Found driver branch for build {build_id}: {driver_branch}")
 
+    exact_ocp = ocp_version
+    exact_gpu_version = gpu_suffix
     if ocp_version_file and gpu_version_file:
         exact_ocp = fetch_gcs_file_content(ocp_version_file['name']).strip()
-        exact_gpu_version = fetch_gcs_file_content(
-            gpu_version_file['name']).strip()
-        result = TestResult(exact_ocp, exact_gpu_version,
-                            status, job_url, timestamp,
-                            driver_branch=driver_branch)
-    else:
-        # Use base versions
-        result = TestResult(ocp_version, gpu_suffix,
-                            status, job_url, timestamp,
-                            driver_branch=driver_branch)
+        exact_gpu_version = fetch_gcs_file_content(gpu_version_file['name']).strip()
 
-    return result
+    policy = build_file_set.get("cluster_policy")
+    policy_url = build_public_artifact_url(policy["name"]) if policy else ""
+    return TestResult(exact_ocp, exact_gpu_version, status, job_url, timestamp,
+                      driver_branch=driver_branch, cluster_policy_url=policy_url)
 
 
 def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any]]) -> None:
@@ -479,22 +456,21 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
     logger.info(f"Fetching test data for PR #{pr_number}")
 
     # Step 1: Fetch all required files
-    all_finished_files, ocp_version_files, gpu_version_files, driver_branch_files = fetch_pr_files(
-        pr_number)
+    all_finished_files, step_artifacts = fetch_pr_files(pr_number)
+    read_outcome = cache(read_finished)
 
     # Step 2: Filter to get the preferred finished.json files (nested when available, otherwise top-level)
     finished_files, dual_builds_info = filter_gpu_finished_files(all_finished_files)
 
     # Step 3: Build single unified lookup for all file types
-    build_files, all_builds = build_files_lookup(
-        finished_files, ocp_version_files, gpu_version_files, driver_branch_files)
+    build_files = build_files_lookup(finished_files, step_artifacts)
 
-    logger.info(f"Found {len(all_builds)} builds to process")
+    logger.info(f"Found {len(build_files)} builds to process")
 
-    # Step 4: Process each job/build combination (already unique from all_builds set)
+    # Step 4: Process each job/build combination
     processed_count = 0
 
-    for pr_num, job_name, build_id in sorted(all_builds):
+    for pr_num, job_name, build_id in sorted(build_files):
         # Determine repository from job name pattern
         if job_name.startswith("rehearse-"):
             repo = "openshift_release"
@@ -515,7 +491,8 @@ def process_tests_for_pr(pr_number: str, results_by_ocp: Dict[str, Dict[str, Any
             f"Processing build {build_id} for {ocp_version} + {gpu_suffix}")
 
         result = process_single_build(
-            pr_num, job_name, build_id, ocp_version, gpu_suffix, build_files, dual_builds_info)
+            pr_num, job_name, build_id, ocp_version, gpu_suffix, build_files, dual_builds_info,
+            read_outcome=read_outcome)
 
         # Initialize the OCP version structure if it doesn't exist
         results_by_ocp.setdefault(ocp_version, {"bundle_tests": [], "release_tests": [], "job_history_links": set()})

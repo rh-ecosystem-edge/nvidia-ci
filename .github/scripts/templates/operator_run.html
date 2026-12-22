@@ -1,0 +1,17 @@
+<nav class="run-nav" aria-label="Reports">
+  <a href="../../../index.html">← Reports</a>
+  <a href="../../">All runs</a>
+</nav>
+<section class="ocp-version-container">
+  <header class="ocp-version-header run-header"><h1>$title</h1>$status</header>
+  <p class="$context_class">$context</p>
+  <div class="run-actions">
+    <a href="$prow_url" title="$job">Prow build $build_id</a>
+    $archive_action
+  </div>
+  <section aria-labelledby="configuration-title">
+    <h2 class="section-label" id="configuration-title">Must-gather YAML</h2>
+    $configuration
+  </section>
+  $archive_section
+</section>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<link rel="stylesheet" href="${site_root}styles.css">
+<style>
+.run-page{max-width:980px;margin:auto}
+.run-nav,.run-actions,.run-header,.run-label{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.run-nav{font-size:14px;margin-bottom:16px}
+.run-page a{color:#00796b;text-underline-offset:2px}
+.run-page a:focus-visible,.run-page summary:focus-visible{outline:2px solid #00796b;outline-offset:3px}
+.run-header{justify-content:space-between}
+.run-header h1{font-size:inherit;color:inherit;margin:0}
+.run-status{display:inline-block;padding:2px 8px;border-radius:4px;background:#eceff1;color:#455a64;font-size:13px;font-weight:600;white-space:nowrap}
+.run-status.success{background:#d9eee7;color:#176a48}
+.run-status.failure{background:#ffebee;color:#b52623}
+.run-context{margin:0 0 7px;font-weight:600}
+.run-meta,.run-context,.run-label small{overflow-wrap:anywhere}
+.run-meta,.run-label small{font-size:13px;color:#52636e}
+.run-actions{margin:0 0 22px;font-size:14px}
+.run-section{margin-top:22px}
+.run-section .section-label{margin:0 0 9px}
+.run-file{margin:0;border-top:1px solid #d9dfe1}
+.run-file:last-child{border-bottom:1px solid #d9dfe1}
+.run-file summary{cursor:pointer;padding:12px 8px;overflow-wrap:anywhere}
+.run-file summary:hover{background:#f4f7f7}
+.run-label{display:inline-flex;vertical-align:middle;gap:4px 12px;margin-left:6px;width:calc(100% - 1.65em)}
+.run-toggle{margin-left:auto;color:#00796b;font-size:13px}
+.run-file[open] .run-toggle{visibility:hidden}
+.run-yaml,.run-command{background:#f4f7f7;border:1px solid #d9dfe1;border-radius:4px;padding:12px;overflow:auto;font:13px/1.5 monospace;tab-size:2}
+.run-yaml{max-height:27rem}
+.run-raw{margin:2px 8px 0;font-size:13px}
+.run-table-wrap{overflow-x:auto}
+.run-table-wrap table{width:100%;margin:0}
+.run-table-wrap td{overflow-wrap:anywhere;vertical-align:top}
+@media(max-width:600px){.run-page .ocp-version-container{padding:14px}.run-table-wrap table{min-width:470px}}
+</style>
+<main class="run-page">
+$content
+</main>
+</html>

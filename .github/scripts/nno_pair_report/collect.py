@@ -16,13 +16,19 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from common import gcs_utils
+from common import gcs_utils, must_gather, prow_index
 
 from nno_pair_report import signed
 
 BUCKET = gcs_utils.GCS_BUCKET
 STEP_RESULT_NAME = "nno-step-result.json"
 STEP_RESULT_PREFIX = "nno-step-result-"
+NNO_POLICY_FILE = "nic-cluster-policy.yaml"
+NNO_PERIODIC_JOBS = tuple(
+    f"periodic-ci-rh-ecosystem-edge-nvidia-ci-main-{variant}-nno-e2e"
+    for variant in ("doca2", "nno-5.0", "nno-4.21", "nno-4.20", "nno-4.19", "nno-4.20-maintenance")
+) + (signed.AUTOMATIC_JOB,)
+REPORT_JOBS = frozenset((*NNO_PERIODIC_JOBS, signed.MANUAL_JOB))
 PR_PATH = re.compile(
     r"^pr-logs/pull/(?P<repo>[^/]+)/(?P<pr>\d+)/(?P<job>[^/]+)/(?P<build>[^/]+)/"
 )
@@ -546,9 +552,16 @@ def _is_report_artifact(path: str, include_metadata: bool) -> bool:
     identity = source_identity(path)
     if _is_step_result_name(name):
         return not identity or not signed.is_signed_job(identity["job_name"]) or include_metadata
-    return bool(include_metadata and identity and signed.is_signed_job(identity["job_name"]) and name in {
-        signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json",
-    })
+    if not (include_metadata and identity and signed.is_signed_job(identity["job_name"])):
+        return False
+    if name in {signed.REQUEST, signed.DISCOVERY, signed.WORKERS}:
+        return True
+    relative = path.removeprefix(identity["build_path"] + "/")
+    if relative in {"started.json", "finished.json"}:
+        return True
+    parts = relative.split("/")
+    return (name == "finished.json" and len(parts) == 4 and parts[0] == "artifacts"
+            and parts[2] in signed.STAGES.values())
 
 
 def load_local(root: Path) -> list[dict[str, Any]]:
@@ -590,61 +603,46 @@ def _is_not_found(error: requests.HTTPError) -> bool:
     )
 
 
+def _nno_policy_link(path: str) -> dict[str, str] | None:
+    """Describe a live policy captured in a Prow step's gather directory."""
+    parts = path.rsplit("/", 6)
+    if len(parts) != 7:
+        return None
+    _, job_artifacts, _, step, step_artifacts, directory, filename = parts
+    if job_artifacts != "artifacts" or step_artifacts != "artifacts":
+        return None
+    if directory != must_gather.NNO_DIRECTORY or filename != NNO_POLICY_FILE:
+        return None
+    return {"step": step, "url": gcs_utils.build_public_artifact_url(path)}
+
+
+def report_artifact_names(include_metadata: bool) -> list[str]:
+    names = ["nno-step-result*.json", NNO_POLICY_FILE]
+    if include_metadata:
+        names.extend((signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json"))
+    return names
+
+
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
-    """List sidecars and, for signed jobs, requests and Prow outcomes."""
-    names = "{nno-step-result*.json,nno-doca2-signed-request.json,nno-discovery-result.json,nno-signed-driver-images.json,started.json,finished.json}"
-    pattern = f"{prefix}**/" + (names if include_metadata else "nno-step-result*.json")
+    """List NNO results, gather evidence, and signed job metadata."""
+    names = report_artifact_names(include_metadata)
+    pattern = f"{prefix}**/{{{','.join(names)}}}"
     if gcs_utils.gcsweb_enabled():
         # The curated client implements only *, ** and ?. Apply the name filter
         # locally instead of relying on GCS's brace expansion in that backend.
-        if include_metadata:
-            pattern = f"{prefix}**/*.json"
+        pattern = f"{prefix}**/*"
         paths = [item["name"] for item in gcs_utils.list_gcsweb_objects(prefix, pattern)]
     else:
-        paths = []
-        page_token = ""
-        while True:
-            params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
-            if page_token:
-                params["pageToken"] = page_token
-            page = _gcs_json(params)
-            paths.extend(item["name"] for item in page.get("items", []))
-            page_token = page.get("nextPageToken", "")
-            if not page_token:
-                break
-    return sorted(path for path in paths if _is_report_artifact(path, include_metadata))
+        params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
+        paths = [item["name"] for page in prow_index.pages(params, _gcs_json) for item in page.get("items", [])]
+    policy_suffix = f"/{NNO_POLICY_FILE}"
+    return sorted(path for path in paths if _is_report_artifact(path, include_metadata)
+                  or path.endswith(policy_suffix))
 
 
 def list_presubmit_builds(job: str, max_builds: int | None) -> list[str]:
     """Resolve Prow's per-job index without depending on PR merge events."""
-    if not re.fullmatch(r"pull-[A-Za-z0-9_.-]+", job):
-        raise ValueError(f"invalid presubmit job name: {job}")
-    prefix = f"pr-logs/directory/{job}/"
-    items, token = [], ""
-    while True:
-        params = {"prefix": prefix, "matchGlob": prefix + "*.txt", "maxResults": "1000",
-                  "fields": "items(name,metadata),nextPageToken"}
-        if token:
-            params["pageToken"] = token
-        page = _gcs_json(params)
-        items.extend(page.get("items", []))
-        token = page.get("nextPageToken", "")
-        if not token:
-            break
-    builds = set()
-    for item in items:
-        filename = item["name"].removeprefix(prefix)
-        if not re.fullmatch(r"\d+\.txt", filename):
-            continue
-        link = item.get("metadata", {}).get("x-goog-meta-link", "")
-        match = re.fullmatch(
-            rf"gs://{re.escape(BUCKET)}/(pr-logs/pull/rh-ecosystem-edge_nvidia-ci/\d+/"
-            + re.escape(job) + "/" + re.escape(filename[:-4]) + ")", link,
-        )
-        if not match:
-            raise ValueError(f"invalid Prow job index link: {item['name']}")
-        builds.add(match[1])
-    return sorted(builds, key=lambda path: int(path.rsplit("/", 1)[-1]), reverse=True)[:max_builds]
+    return prow_index.list_presubmit_builds(job, max_builds, fetch_page=_gcs_json)
 
 
 def _matches_presubmit_job(path: str, job_name: str) -> bool:
@@ -653,6 +651,16 @@ def _matches_presubmit_job(path: str, job_name: str) -> bool:
         return False
     observed = identity["job_name"]
     return observed == job_name or bool(re.fullmatch(r"rehearse-\d+-" + re.escape(job_name), observed))
+
+
+def needs_refresh(previous: dict[str, Any] | None, cutoff: datetime | None) -> bool:
+    """Refresh missing, unfinished, and recent report builds."""
+    if cutoff is None or previous is None:
+        return True
+    if previous["run"].get("status") not in {"success", "failure", "aborted", "error"}:
+        return True
+    timestamp = _started_timestamp(previous["run"].get("started_at"))
+    return not timestamp or datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= cutoff
 
 
 def load_gcs(
@@ -675,19 +683,9 @@ def load_gcs(
     cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours) if lookback_hours is not None else None
     known = {build["build_path"]: build for build in (baseline or {}).get("builds", [])}
 
-    def needs_refresh(build_path: str) -> bool:
-        previous = known.get(build_path)
-        if cutoff is None or previous is None:
-            return True
-        if previous["run"].get("status") not in {"success", "failure", "aborted", "error"}:
-            return True
-        timestamp = _started_timestamp(previous["run"].get("started_at"))
-        # Missing timestamps must not cause results to be dropped from collection.
-        return not timestamp or datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= cutoff
-
     for job in indexed_presubmit_jobs or []:
         for build in list_presubmit_builds(job, max_periodic_builds):
-            if needs_refresh(build):
+            if needs_refresh(known.get(build), cutoff):
                 paths.update(list_gcs_report_artifacts(build + "/", include_metadata=True))
     for pr in pr_numbers:
         if not pr.isdigit():
@@ -711,8 +709,9 @@ def load_gcs(
             build_dirs, _ = gcs_utils.list_gcsweb_directory(f"logs/{job}/")
             recent = sorted((build for build in build_dirs if build.isdigit()), key=int, reverse=True)[:max_periodic_builds]
             for build in recent:
-                if needs_refresh(f"logs/{job}/{build}"):
-                    paths.update(list_gcs_report_artifacts(f"logs/{job}/{build}/", include_metadata=signed.is_signed_job(job)))
+                build_path = f"logs/{job}/{build}"
+                if needs_refresh(known.get(build_path), cutoff):
+                    paths.update(list_gcs_report_artifacts(build_path + "/", include_metadata=signed.is_signed_job(job)))
         else:
             job_paths = list_gcs_report_artifacts(f"logs/{job}/", include_metadata=signed.is_signed_job(job))
             # Prow build IDs are increasing decimal strings. Keep all report artifacts
@@ -730,41 +729,69 @@ def load_gcs(
             paths.update(
                 path for path in job_paths
                 if (identity := source_identity(path)) is not None
-                and identity["build_path"] in recent_builds and needs_refresh(identity["build_path"])
+                and identity["build_path"] in recent_builds and needs_refresh(known.get(identity["build_path"]), cutoff)
             )
 
+    return load_report_artifacts(paths)
+
+
+def fetch_optional_metadata(path):
+    try:
+        return _fetch_gcs_json(path)
+    except requests.HTTPError as error:
+        if not _is_not_found(error):
+            raise
+        return None
+
+
+def load_inventory(inventory):
+    paths = {f"{build}/{path}" for build, entry in inventory.items() for path in entry["files"]
+             if _is_report_artifact(f"{build}/{path}", True) or path.endswith(f"/{NNO_POLICY_FILE}")}
+    finished = {f"{build}/finished.json": entry["finished"] for build, entry in inventory.items()
+                if entry["finished"] is not None}
+    return load_report_artifacts(paths, finished)
+
+
+def load_report_artifacts(paths, discovered_finished=None):
     grouped: dict[str, list[str]] = {}
+    policies: dict[str, list[dict[str, str]]] = {}
+    policy_suffix = f"/{NNO_POLICY_FILE}"
     for path in sorted(paths):
         identity = source_identity(path)
         if identity is None:
             continue
-        grouped.setdefault(identity["build_path"], []).append(path)
+        build_path = identity["build_path"]
+        if path.endswith(policy_suffix):
+            if policy := _nno_policy_link(path):
+                policies.setdefault(build_path, []).append(policy)
+        else:
+            grouped.setdefault(build_path, []).append(path)
 
     builds = []
+    discovered_finished = discovered_finished or {}
     for build_path, step_paths in sorted(grouped.items()):
         try:
-            step_records = [(path, _fetch_gcs_json(path)) for path in sorted(step_paths)]
-            build = normalize_artifacts(step_records, step_records[0][0])
+            step_records = {path: discovered_finished[path] if path in discovered_finished else _fetch_gcs_json(path)
+                            for path in step_paths}
+            build = normalize_artifacts(list(step_records.items()), step_paths[0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)
             continue
-        try:
-            started = _fetch_gcs_json(f"{build_path}/started.json")
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
-        else:
+        if build_path in policies:
+            build["run"]["must_gathers"] = policies[build_path]
+        started_path = f"{build_path}/started.json"
+        started = step_records.get(started_path) if started_path in step_records else fetch_optional_metadata(started_path)
+        if started is not None:
             timestamp = _started_timestamp(started.get("timestamp"))
             if timestamp:
                 build["run"]["started_at"] = timestamp
 
         finished_path = f"{build_path}/finished.json"
-        try:
-            finished = _fetch_gcs_json(finished_path)
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
+        if finished_path in discovered_finished:
+            finished = discovered_finished[finished_path]
         else:
+            finished = step_records.get(finished_path) if finished_path in step_records else fetch_optional_metadata(finished_path)
+        if finished is not None:
             result = str(finished.get("result", "")).lower()
             if result in {"success", "failure", "aborted"}:
                 build["run"]["status"] = result
@@ -842,6 +869,8 @@ def main() -> None:
     parser.add_argument("--pr", action="append", default=[], help="PR number to fetch from public Prow GCS")
     parser.add_argument("--presubmit-job", help="Limit PR artifacts to this Prow job (including rehearsals)")
     parser.add_argument("--periodic-job", action="append", default=[], help="Periodic Prow job to fetch")
+    parser.add_argument("--default-jobs", action="store_true", help="Fetch the NNO dashboard's configured Prow jobs")
+    parser.add_argument("--inventory", type=Path, help="Read the scheduled publisher's NNO build inventory")
     parser.add_argument("--indexed-presubmit-job", action="append", default=[], help="Discover recent PR builds through a Prow job index")
     parser.add_argument("--lookback-hours", type=float, default=168, help="Refresh window in hours (default: 168 / 7 days); missing and unfinished builds are also collected")
     parser.add_argument("--max-builds", type=int, help="Optional per-job build cap for previews; omitted by default to backfill all available history")
@@ -849,13 +878,18 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Report JSON output path")
     parser.add_argument("--summary-output", type=Path, help="JSON summary of artifacts fetched in this run")
     args = parser.parse_args()
+    if args.default_jobs:
+        args.periodic_job.extend(NNO_PERIODIC_JOBS)
+        args.indexed_presubmit_job.append(signed.MANUAL_JOB)
     remote_requested = bool(args.pr or args.periodic_job or args.indexed_presubmit_job)
-    if not args.input_dir and not remote_requested:
-        parser.error("provide --input-dir, --pr, --periodic-job or --indexed-presubmit-job")
+    if not args.input_dir and not args.inventory and not remote_requested:
+        parser.error("provide --input-dir, --inventory, --default-jobs, --pr, --periodic-job or --indexed-presubmit-job")
     existing = json.loads(args.baseline.read_text()) if args.baseline and args.baseline.exists() else {}
     incoming = []
     if args.input_dir:
         incoming.extend(load_local(args.input_dir))
+    if args.inventory:
+        incoming.extend(load_inventory(json.loads(args.inventory.read_text())))
     if remote_requested:
         incoming.extend(load_gcs(args.pr, args.periodic_job, presubmit_job=args.presubmit_job,
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,
