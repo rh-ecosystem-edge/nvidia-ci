@@ -633,17 +633,8 @@ def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) ->
         pattern = f"{prefix}**/*"
         paths = [item["name"] for item in gcs_utils.list_gcsweb_objects(prefix, pattern)]
     else:
-        paths = []
-        page_token = ""
-        while True:
-            params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
-            if page_token:
-                params["pageToken"] = page_token
-            page = _gcs_json(params)
-            paths.extend(item["name"] for item in page.get("items", []))
-            page_token = page.get("nextPageToken", "")
-            if not page_token:
-                break
+        params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
+        paths = [item["name"] for page in prow_index.pages(params, _gcs_json) for item in page.get("items", [])]
     policy_suffix = f"/{NNO_POLICY_FILE}"
     return sorted(path for path in paths if _is_report_artifact(path, include_metadata)
                   or path.endswith(policy_suffix))
@@ -660,6 +651,16 @@ def _matches_presubmit_job(path: str, job_name: str) -> bool:
         return False
     observed = identity["job_name"]
     return observed == job_name or bool(re.fullmatch(r"rehearse-\d+-" + re.escape(job_name), observed))
+
+
+def needs_refresh(previous: dict[str, Any] | None, cutoff: datetime | None) -> bool:
+    """Refresh missing, unfinished, and recent report builds."""
+    if cutoff is None or previous is None:
+        return True
+    if previous["run"].get("status") not in {"success", "failure", "aborted", "error"}:
+        return True
+    timestamp = _started_timestamp(previous["run"].get("started_at"))
+    return not timestamp or datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= cutoff
 
 
 def load_gcs(
@@ -682,19 +683,9 @@ def load_gcs(
     cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours) if lookback_hours is not None else None
     known = {build["build_path"]: build for build in (baseline or {}).get("builds", [])}
 
-    def needs_refresh(build_path: str) -> bool:
-        previous = known.get(build_path)
-        if cutoff is None or previous is None:
-            return True
-        if previous["run"].get("status") not in {"success", "failure", "aborted", "error"}:
-            return True
-        timestamp = _started_timestamp(previous["run"].get("started_at"))
-        # Missing timestamps must not cause results to be dropped from collection.
-        return not timestamp or datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= cutoff
-
     for job in indexed_presubmit_jobs or []:
         for build in list_presubmit_builds(job, max_periodic_builds):
-            if needs_refresh(build):
+            if needs_refresh(known.get(build), cutoff):
                 paths.update(list_gcs_report_artifacts(build + "/", include_metadata=True))
     for pr in pr_numbers:
         if not pr.isdigit():
@@ -718,8 +709,9 @@ def load_gcs(
             build_dirs, _ = gcs_utils.list_gcsweb_directory(f"logs/{job}/")
             recent = sorted((build for build in build_dirs if build.isdigit()), key=int, reverse=True)[:max_periodic_builds]
             for build in recent:
-                if needs_refresh(f"logs/{job}/{build}"):
-                    paths.update(list_gcs_report_artifacts(f"logs/{job}/{build}/", include_metadata=signed.is_signed_job(job)))
+                build_path = f"logs/{job}/{build}"
+                if needs_refresh(known.get(build_path), cutoff):
+                    paths.update(list_gcs_report_artifacts(build_path + "/", include_metadata=signed.is_signed_job(job)))
         else:
             job_paths = list_gcs_report_artifacts(f"logs/{job}/", include_metadata=signed.is_signed_job(job))
             # Prow build IDs are increasing decimal strings. Keep all report artifacts
@@ -737,7 +729,7 @@ def load_gcs(
             paths.update(
                 path for path in job_paths
                 if (identity := source_identity(path)) is not None
-                and identity["build_path"] in recent_builds and needs_refresh(identity["build_path"])
+                and identity["build_path"] in recent_builds and needs_refresh(known.get(identity["build_path"]), cutoff)
             )
 
     return load_report_artifacts(paths)

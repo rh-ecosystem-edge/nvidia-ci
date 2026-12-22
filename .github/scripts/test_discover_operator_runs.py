@@ -1,5 +1,6 @@
 import json
 import tarfile
+from datetime import datetime, timezone
 
 import requests
 
@@ -15,6 +16,7 @@ GPU = f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/{GPU_JOB}/43"
 NNO_JOB = "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e"
 NNO = f"logs/{NNO_JOB}/42"
 STEP = "artifacts/gpu/gpu-operator-e2e/artifacts/"
+CUTOFF = datetime.fromtimestamp(discovery.SNOWFLAKE_EPOCH_MS / 1000, timezone.utc)
 
 
 def test_discovery_reads_bounded_job_indexes(monkeypatch):
@@ -33,6 +35,45 @@ def test_discovery_reads_bounded_job_indexes(monkeypatch):
     monkeypatch.setattr(prow_index, "pages", pages)
     monkeypatch.setattr(prow_index, "list_presubmit_builds", presubmits)
     assert discovery.discover(40) == ([("gpu", GPU), ("nno", NNO)], False)
+
+
+def test_scheduled_nno_inventory_backfills_older_missing_builds(tmp_path, monkeypatch):
+    cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    first_id = discovery.build_id_at(cutoff)
+    prefix = f"logs/{NNO_JOB}/"
+    saved, missing, unfinished, recent = (f"{prefix}{first_id + offset}" for offset in (-3, -2, -1, 1))
+    history = [{"build_path": build, "run": {"status": status, "started_at": "2026-12-14T23:59:59Z"}}
+               for build, status in ((saved, "success"), (unfinished, "unknown"))]
+    artifact_listings = []
+    stage_calls = []
+
+    def pages(params):
+        if params["prefix"] == "logs/periodic-" + discovery.JOB_PREFIX:
+            return [{"prefixes": [prefix]}]
+        if params["prefix"] == prefix:
+            assert "startOffset" not in params
+            assert params["delimiter"] == "/"
+            return [{"prefixes": [build + "/" for build in (saved, missing, unfinished, recent)]}]
+        assert params["prefix"] == "pr-logs/directory/pull-" + discovery.JOB_PREFIX
+        return [{}]
+
+    def artifacts(operator, build, *, report):
+        assert operator == "nno" and report
+        artifact_listings.append(build)
+        return {"operator": operator, "files": [], "finished": {"result": "SUCCESS"}}
+
+    def assemble(build, files, destination, **options):
+        stage_calls.append(build)
+
+    monkeypatch.setattr(prow_index, "pages", pages)
+    monkeypatch.setattr(discovery, "list_build_artifacts", artifacts)
+    monkeypatch.setattr(discovery, "assemble", assemble)
+
+    inventory = {}
+    assert not discovery.prepare({}, tmp_path, cutoff, nno_inventory=inventory, nno_history=history)
+    assert artifact_listings == [missing, unfinished, recent]
+    assert set(inventory) == {missing, unfinished, recent}
+    assert stage_calls == [recent]
 
 
 def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, capsys):
@@ -62,7 +103,7 @@ def test_failed_job_index_does_not_block_other_builds(tmp_path, monkeypatch, cap
                                                        "finished": {"result": "SUCCESS"}})
     monkeypatch.setattr(discovery, "assemble", assemble)
 
-    assert discovery.prepare({}, tmp_path, 40)
+    assert discovery.prepare({}, tmp_path, CUTOFF)
     assert staged == [(GPU, "build-43"), (NNO, "build-42")]
     assert f"::error::Could not read Prow build index for {failed_job} (Timeout)" in capsys.readouterr().out
 
@@ -98,13 +139,13 @@ def test_batch_stages_must_gather_yamls_and_completed_empty_run(tmp_path, monkey
 
     builds = [("gpu", GPU), ("nno", NNO), ("gpu", GPU), ("nno", NNO.replace("42", "44")),
               ("gpu", GPU.replace("43", "45"))]
-    monkeypatch.setattr(discovery, "discover", lambda _: (builds, False))
+    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: (builds, False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", lambda _: '{"result":"FAILURE"}')
     monkeypatch.setattr(archive_must_gather, "download_public", download)
 
     archives = tmp_path / "archives"
-    assert not discovery.prepare({"45": {"package_ref": "published"}}, archives, 40)
+    assert not discovery.prepare({"45": {"package_ref": "published"}}, archives, CUTOFF)
     assert processed == [GPU + "/", NNO + "/", NNO.replace("42", "44") + "/"]
     with tarfile.open(archives / "build-43/must-gather.tar.gz") as bundle:
         assert set(bundle.getnames()) == {policy, nfd}
@@ -136,7 +177,7 @@ def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, mo
         downloads.append(path)
         return '{"result":"FAILURE"}' if path.endswith("finished.json") else '{}'
 
-    monkeypatch.setattr(discovery, "discover", lambda _: ([("nno", NNO)], False))
+    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([("nno", NNO)], False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(collect, "normalize_artifacts", lambda *_: {"run": {}, "pairs": []})
@@ -144,7 +185,7 @@ def test_nno_report_reuses_finished_metadata_from_archive_discovery(tmp_path, mo
     # A published run still feeds the report and is skipped by the archive stage.
     inventory = {}
     archives = tmp_path / "archives"
-    assert not discovery.prepare({"42": {"package_ref": "published"}}, archives, 40, nno_inventory=inventory)
+    assert not discovery.prepare({"42": {"package_ref": "published"}}, archives, CUTOFF, nno_inventory=inventory)
     assert collect.load_inventory(inventory) == [{"run": {"status": "failure"}, "pairs": []}]
     assert listed == [f"{NNO}/"]
     assert downloads == [f"{NNO}/finished.json", step_path, f"{NNO}/started.json"]
@@ -162,13 +203,13 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
     def download(path, target):
         target.write_text(source[path.removeprefix(f"{NNO}/")])
 
-    monkeypatch.setattr(discovery, "discover", lambda _: ([("nno", NNO)], False))
+    monkeypatch.setattr(discovery, "discover", lambda *_args, **_kwargs: ([("nno", NNO)], False))
     monkeypatch.setattr(prow_index, "pages", listing)
     monkeypatch.setattr(discovery.gcs_utils, "fetch_gcs_file_content", lambda _: '{"result":"SUCCESS"}')
     monkeypatch.setattr(archive_must_gather, "download_public", download)
 
     initial = tmp_path / "initial"
-    assert not discovery.prepare({}, initial, 40)
+    assert not discovery.prepare({}, initial, CUTOFF)
     assert list(pending_archives(initial, pages)) == [initial / "build-42"]
     (initial / "build-42/publication-digest").write_text("none")
     assert stage_batch(initial, pages, tmp_path / "first-deploy", {}) == 1
@@ -176,7 +217,7 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
     published = json.loads(index.read_text())
     assert not published["42"]["has_yaml"]
     assert not list(pending_archives(initial, pages))
-    assert not discovery.prepare(published, tmp_path / "still-empty", 40)
+    assert not discovery.prepare(published, tmp_path / "still-empty", CUTOFF)
     assert not (tmp_path / "still-empty").exists()
 
     policy = "apiVersion: mellanox.com/v1alpha1\nkind: NicClusterPolicy\n"
@@ -189,7 +230,7 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
 
     scheduled = tmp_path / "scheduled"
     manual = tmp_path / "manual"
-    assert not discovery.prepare(published, scheduled, 40)
+    assert not discovery.prepare(published, scheduled, CUTOFF)
     assert not discovery.prepare_build(must_gather.PROW_URL + NNO, published, manual)
     assert (scheduled / "build-42/index.json").read_bytes() == (manual / "build-42/index.json").read_bytes()
     with tarfile.open(manual / "build-42/must-gather.tar.gz") as bundle:
@@ -202,5 +243,5 @@ def test_manual_and_scheduled_publication_upgrade_an_outcome_page_once(tmp_path,
     assert "GPU Operator</small>" in html and "Node Feature Discovery</small>" in html
     assert json.loads(index.read_text())["42"]["has_yaml"]
     assert not list(pending_archives(manual, pages))
-    assert not discovery.prepare(json.loads(index.read_text()), tmp_path / "retry", 40)
+    assert not discovery.prepare(json.loads(index.read_text()), tmp_path / "retry", CUTOFF)
     assert not (tmp_path / "retry").exists()
