@@ -100,10 +100,10 @@ jobs:
 
   publish:
     needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.archives != '' && (github.event_name == 'schedule' || inputs.publish) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (needs.discover.outputs.archives != '' && inputs.publish)) }}
     uses: ./.github/workflows/publish_operator_runs.reusable.yaml
     with:
-      artifact: operator-must-gathers
+      artifact: ${{ needs.discover.outputs.archives != '' && 'operator-must-gathers' || '' }}
 
   nno-dashboard:
     needs: discover

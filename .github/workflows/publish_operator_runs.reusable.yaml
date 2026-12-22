@@ -6,7 +6,7 @@ on:
       artifact:
         description: Workflow artifact containing prepared archives or GPU report candidates
         type: string
-        required: true
+        default: ''
       gpu-pr:
         description: GPU verification PR to check before preparing the candidate archives
         type: string
@@ -39,6 +39,7 @@ jobs:
       - name: Install publication dependencies
         run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
       - uses: actions/download-artifact@v7
+        if: inputs.artifact != ''
         with:
           name: ${{ inputs.artifact }}
           path: ${{ runner.temp }}/${{ inputs.gpu-pr != '' && 'gpu-publication-input' || 'operator-must-gathers' }}
@@ -71,13 +72,18 @@ jobs:
           if [[ -s "$pending" ]]; then
             printf 'ready=true\n' >> "$GITHUB_OUTPUT"
           fi
+          unresolved=$(PYTHONPATH=.github/scripts python3 -m publish_operator_run \
+            --archive "$RUNNER_TEMP/operator-must-gathers" --pages operator-run-pages --list-unresolved-packages)
+          if [[ -n "$unresolved" ]]; then
+            printf 'visibility-retry=true\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
-        if: steps.candidates.outputs.ready == 'true'
+        if: steps.candidates.outputs.ready == 'true' || steps.candidates.outputs.visibility-retry == 'true'
 
       - name: Publish run archives
         id: packages
-        if: steps.candidates.outputs.ready == 'true'
+        if: steps.candidates.outputs.ready == 'true' || steps.candidates.outputs.visibility-retry == 'true'
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
@@ -97,7 +103,8 @@ jobs:
           printf 'count=%s\nfailed=%s\n' "$count" "$failed" >> "$GITHUB_OUTPUT"
 
       - name: Read public package links
-        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        id: visibility
+        if: steps.candidates.outputs.visibility-retry == 'true' || (steps.packages.outputs.count != '' && steps.packages.outputs.count != '0')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,19 +118,24 @@ jobs:
               printf '[]\n' > "$versions"
               printf '::warning::Could not list public package versions. Run pages will link by digest.\n'
             fi
+          elif [[ "$visibility" == private || "$visibility" == internal ]]; then
+            printf 'private=true\n' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Stage run pages and shared index
         id: pages
-        if: steps.packages.outputs.count != '' && steps.packages.outputs.count != '0'
+        if: steps.candidates.outputs.visibility-retry == 'true' || (steps.packages.outputs.count != '' && steps.packages.outputs.count != '0')
         shell: bash
         env:
           ARCHIVES: ${{ runner.temp }}/operator-must-gathers
           PAGES: operator-run-pages
+          PACKAGE_PRIVATE: ${{ steps.visibility.outputs.private }}
         run: |
           args=(--archive "$ARCHIVES" --pages "$PAGES" --deploy operator-runs-deploy --github-output "$GITHUB_OUTPUT")
           if [[ -f "$RUNNER_TEMP/operator-run-versions.json" ]]; then
             args+=(--package-versions "$RUNNER_TEMP/operator-run-versions.json")
+          elif [[ "$PACKAGE_PRIVATE" == true ]]; then
+            args+=(--package-private)
           fi
           if [[ -f "$RUNNER_TEMP/verified-gpu-builds.json" ]]; then
             args+=(--verified-gpu-builds "$RUNNER_TEMP/verified-gpu-builds.json")

@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import subprocess
 import tarfile
 from collections import Counter
 from html import escape
@@ -128,7 +129,7 @@ def render_run_page(run, yamls, operator_name):
 
 
 def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True, published_pages=None,
-              verified_gpu_builds=()):
+              verified_gpu_builds=(), package_private=False):
     if digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("invalid package digest")
     manifest = json.loads((archive_dir / "index.json").read_text(encoding="utf-8"))
@@ -146,7 +147,9 @@ def stage_run(archive_dir, pages_dir, digest, versions, *, update_index=True, pu
     }
     if digest:
         run["package_ref"] = f"{must_gather.PACKAGE_REF}@{digest}"
-        if versions is not None:
+        if package_private:
+            run["package_public"] = False
+        elif versions is not None:
             run["package_public"] = True
             version = versions.get(tag, {})
             if version.get("ref") == run["package_ref"]:
@@ -175,6 +178,11 @@ def read_run_index(pages):
     return json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
 
 
+def unresolved_package_runs(published):
+    return [run for run in published.values()
+            if run.get("package_ref") and run.get("package_public") is None and not run.get("package_url")]
+
+
 def pending_archives(archives, pages, verified_gpu_builds=()):
     """Check prepared archives against the latest Pages checkout under the publish queue."""
     published = read_run_index(pages)
@@ -188,7 +196,42 @@ def pending_archives(archives, pages, verified_gpu_builds=()):
             yield path.parent
 
 
-def stage_batch(archives, pages, deploy, versions, verified_gpu_builds=()):
+def move_run(staging, deploy, run_path):
+    destination = deploy / run_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    (staging / run_path).rename(destination)
+
+
+def refresh_package_visibility(run, pages, deploy, versions, package_private):
+    source = run["prow_url"].removeprefix(must_gather.PROW_URL)
+    _, operator = publication_build(source, {source})
+    build_id = source.rsplit("/", 1)[-1]
+    if run["build_id"] != build_id or run["operator"] != operator:
+        raise ValueError("published run path does not match its Prow build")
+
+    run_path = Path("runs", operator, build_id)
+    with TemporaryDirectory(dir=deploy) as workspace:
+        staging = Path(workspace)
+        if package_private:
+            run_dir = staging / run_path
+            run_dir.mkdir(parents=True)
+            write_json(run_dir / "index.json", {**run, "package_public": False})
+        else:
+            ref = run["package_ref"]
+            repository, _, digest = ref.partition("@")
+            if repository != must_gather.PACKAGE_REF or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                raise ValueError("invalid published archive reference")
+            archive = staging / "archive"
+            subprocess.run(["oras", "pull", ref, "--output", str(archive)], check=True)
+            manifest = json.loads((archive / "index.json").read_text(encoding="utf-8"))
+            if manifest["build_path"] != source:
+                raise ValueError("published archive does not match its Prow build")
+            stage_run(archive, staging, digest, versions, update_index=False,
+                      published_pages=pages, verified_gpu_builds={source})
+        move_run(staging, deploy, run_path)
+
+
+def stage_batch(archives, pages, deploy, versions, verified_gpu_builds=(), *, package_private=False):
     count = 0
     failed = False
     deploy.mkdir(parents=True, exist_ok=True)
@@ -198,16 +241,24 @@ def stage_batch(archives, pages, deploy, versions, verified_gpu_builds=()):
             with TemporaryDirectory(dir=deploy) as workspace:
                 staging = Path(workspace)
                 run_path = stage_run(marker.parent, staging, None if digest == "none" else digest, versions,
-                                     update_index=False, published_pages=pages, verified_gpu_builds=verified_gpu_builds)
-                destination = deploy / run_path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                (staging / run_path).rename(destination)
+                                     update_index=False, published_pages=pages, verified_gpu_builds=verified_gpu_builds,
+                                     package_private=package_private)
+                move_run(staging, deploy, run_path)
                 count += 1
         except (OSError, ValueError, KeyError, tarfile.TarError) as error:
             failed = True
             print(f"::error::Could not stage run page for {marker.parent.name} ({type(error).__name__})")
+    published = read_run_index(pages)
+    if versions is not None or package_private:
+        for run in unresolved_package_runs(published):
+            try:
+                refresh_package_visibility(run, pages, deploy, versions, package_private)
+                count += 1
+            except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+                failed = True
+                print(f"::error::Could not refresh package visibility for build {run['build_id']} ({type(error).__name__})")
     if count:
-        write_run_index(deploy / "runs", read_run_index(pages))
+        write_run_index(deploy / "runs", published)
     return count, failed
 
 
@@ -219,7 +270,10 @@ def main():
     mode.add_argument("--digest")
     mode.add_argument("--deploy", type=Path)
     mode.add_argument("--list-pending", action="store_true")
-    parser.add_argument("--package-versions", type=Path, help="Confirmed public package versions, possibly empty")
+    mode.add_argument("--list-unresolved-packages", action="store_true")
+    visibility = parser.add_mutually_exclusive_group()
+    visibility.add_argument("--package-versions", type=Path, help="Confirmed public package versions, possibly empty")
+    visibility.add_argument("--package-private", action="store_true", help="The package is confirmed non-public")
     parser.add_argument("--verified-gpu-builds", type=Path, help="GPU builds verified by the publication job")
     parser.add_argument("--github-output", type=Path, help="Write batch staging results")
     args = parser.parse_args()
@@ -230,15 +284,20 @@ def main():
     if args.list_pending:
         for archive in pending_archives(args.archive, args.pages, verified):
             print(archive)
+    elif args.list_unresolved_packages:
+        for run in unresolved_package_runs(read_run_index(args.pages)):
+            print(run["build_id"])
     elif args.deploy:
-        count, failed = stage_batch(args.archive, args.pages, args.deploy, versions, verified)
+        count, failed = stage_batch(args.archive, args.pages, args.deploy, versions, verified,
+                                    package_private=args.package_private)
         print(count)
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as output:
                 output.write(f"ready={str(count > 0).lower()}\nfailed={str(failed).lower()}\n")
         return int(failed and args.github_output is None)
     else:
-        print(stage_run(args.archive, args.pages, args.digest, versions, verified_gpu_builds=verified))
+        print(stage_run(args.archive, args.pages, args.digest, versions, verified_gpu_builds=verified,
+                        package_private=args.package_private))
 
 
 if __name__ == "__main__":
