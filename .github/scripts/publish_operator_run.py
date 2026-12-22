@@ -8,44 +8,14 @@ import tarfile
 from collections import Counter
 from html import escape
 from pathlib import Path
+from string import Template
 from urllib.parse import quote
 
 from archive_must_gather import build_path, configuration_paths
 from common import must_gather
+from common.templates import load_template
 
 
-STYLES = """<style>
-.run-page{max-width:980px;margin:auto}
-.run-nav,.run-actions,.run-header,.run-label{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
-.run-nav{font-size:14px;margin-bottom:16px}
-.run-page a{color:#00796b;text-underline-offset:2px}
-.run-page a:focus-visible,.run-page summary:focus-visible{outline:2px solid #00796b;outline-offset:3px}
-.run-header{justify-content:space-between}
-.run-header h1{font-size:inherit;color:inherit;margin:0}
-.run-status{display:inline-block;padding:2px 8px;border-radius:4px;background:#eceff1;color:#455a64;font-size:13px;font-weight:600;white-space:nowrap}
-.run-status.success{background:#d9eee7;color:#176a48}
-.run-status.failure{background:#ffebee;color:#b52623}
-.run-context{margin:0 0 7px;font-weight:600}
-.run-meta,.run-context,.run-label small{overflow-wrap:anywhere}
-.run-meta,.run-label small{font-size:13px;color:#52636e}
-.run-actions{margin:0 0 22px;font-size:14px}
-.run-section{margin-top:22px}
-.run-section .section-label{margin:0 0 9px}
-.run-file{margin:0;border-top:1px solid #d9dfe1}
-.run-file:last-child{border-bottom:1px solid #d9dfe1}
-.run-file summary{cursor:pointer;padding:12px 8px;overflow-wrap:anywhere}
-.run-file summary:hover{background:#f4f7f7}
-.run-label{display:inline-flex;vertical-align:middle;gap:4px 12px;margin-left:6px;width:calc(100% - 1.65em)}
-.run-toggle{margin-left:auto;color:#00796b;font-size:13px}
-.run-file[open] .run-toggle{visibility:hidden}
-.run-yaml,.run-command{background:#f4f7f7;border:1px solid #d9dfe1;border-radius:4px;padding:12px;overflow:auto;font:13px/1.5 monospace;tab-size:2}
-.run-yaml{max-height:27rem}
-.run-raw{margin:2px 8px 0;font-size:13px}
-.run-table-wrap{overflow-x:auto}
-.run-table-wrap table{width:100%;margin:0}
-.run-table-wrap td{overflow-wrap:anywhere;vertical-align:top}
-@media(max-width:600px){.run-page .ocp-version-container{padding:14px}.run-table-wrap table{min-width:470px}}
-</style>"""
 YAML_LABELS = {
     "cluster_policy.yaml": ("ClusterPolicy", "GPU Operator"),
     "nic-cluster-policy.yaml": ("NicClusterPolicy", "Network Operator"),
@@ -54,10 +24,9 @@ YAML_LABELS = {
 
 
 def page(title, content, site_root):
-    return (f'<!doctype html><html lang="en"><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<title>{escape(title)}</title><link rel="stylesheet" href="{site_root}styles.css">'
-            f'{STYLES}<main class="run-page">{content}</main></html>\n')
+    return Template(load_template("operator_run_layout.html")).substitute(
+        title=escape(title), site_root=site_root, content=content,
+    )
 
 
 def status_badge(result):
@@ -109,12 +78,7 @@ def write_run_index(runs_dir):
         f'<tr><td>{run["operator"].upper()}</td><td>{escape(run["job"])}</td>'
         f'<td><a href="{run["operator"]}/{build_id}/">{build_id}</a></td>'
         f'<td>{status_badge(run["result"])}</td></tr>' for build_id, run in runs.items())
-    content = ('<nav class="run-nav" aria-label="Reports"><a href="../index.html">← Reports</a></nav>'
-               '<section class="ocp-version-container"><header class="ocp-version-header run-header">'
-               '<h1>Operator CI runs</h1></header><div class="run-table-wrap">'
-               '<table><thead><tr><th scope="col">Operator</th><th scope="col">Prow job</th>'
-               '<th scope="col">Build</th><th scope="col">Result</th></tr></thead>'
-               f'<tbody>{rows}</tbody></table></div></section>')
+    content = Template(load_template("operator_runs_index.html")).substitute(rows=rows)
     (runs_dir / "index.html").write_text(page("Operator CI runs", content, "../"), encoding="utf-8")
     write_json(runs_dir / "index.json", runs)
 
@@ -128,8 +92,6 @@ def render_run_page(run, yamls, operator_name):
         target.append(f"GPU Operator {gpu[1]}.{gpu[2]}.x")
     if "-signed" in job:
         target.append("Signed")
-    context = (f'<p class="run-context">{" · ".join(target)}</p>' if target else
-               f'<p class="run-meta">{escape(job)}</p>')
     title = f"{operator_name} configuration" if run["has_yaml"] else f"{operator_name} run"
     package_link = (f'<p><a href="{escape(run["package_url"])}">Open GitHub Package</a></p>'
                     if "package_url" in run else "")
@@ -140,18 +102,18 @@ def render_run_page(run, yamls, operator_name):
         archive_section = ('<section class="run-section" id="package" aria-labelledby="package-title">'
                            '<h2 class="section-label" id="package-title">Archive</h2>'
                            f'{package_link}<pre class="run-command">oras pull {escape(package_ref)}</pre></section>')
-    content = (
-        '<nav class="run-nav" aria-label="Reports"><a href="../../../index.html">← Reports</a>'
-        '<a href="../../">All runs</a></nav>'
-        '<section class="ocp-version-container">'
-        f'<header class="ocp-version-header run-header"><h1>{title}</h1>{status_badge(run["result"])}</header>'
-        f'{context}'
-        '<div class="run-actions">'
-        f'<a href="{escape(run["prow_url"])}" title="{escape(job)}">Prow build {run["build_id"]}</a>'
-        f'{archive_action}</div>'
-        '<section aria-labelledby="configuration-title">'
-        '<h2 class="section-label" id="configuration-title">Must-gather YAML</h2>'
-        f'{yamls or "<p>No configuration captured.</p>"}</section>{archive_section}</section>')
+    content = Template(load_template("operator_run.html")).substitute(
+        title=escape(title),
+        status=status_badge(run["result"]),
+        context_class="run-context" if target else "run-meta",
+        context=" · ".join(target) if target else escape(job),
+        prow_url=escape(run["prow_url"]),
+        job=escape(job),
+        build_id=run["build_id"],
+        archive_action=archive_action,
+        archive_section=archive_section,
+        configuration=yamls or "<p>No configuration captured.</p>",
+    )
     return page(title, content, "../../../")
 
 
