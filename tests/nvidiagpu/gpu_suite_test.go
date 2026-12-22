@@ -8,7 +8,6 @@ import (
 
 	"github.com/golang/glog"
 
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/mustgather"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/reporter"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 
@@ -41,11 +40,6 @@ var _ = AfterSuite(func() {
 		artifactDir := inittools.GeneralConfig.GetReportPath("gpu-operator-tests-must-gather")
 		if err := reporter.RunMustGather(artifactDir, scriptPath, 5*time.Minute); err != nil {
 			glog.Errorf("Failed to collect must-gather: %v", err)
-		}
-		if mustgather.Enabled() {
-			if err := mustgather.WritePublicGPUConfiguration(artifactDir); err != nil {
-				glog.Warningf("Failed to collect public GPU configuration: %v", err)
-			}
 		}
 	}
 })

@@ -1,4 +1,4 @@
-"""Build GitHub Pages run views from public must-gather configuration archives."""
+"""Build GitHub Pages run views from filtered Prow configuration archives."""
 
 import argparse
 import json
@@ -140,7 +140,7 @@ def render_run_page(run, yamls, operator_name):
         archive_section = ('<section class="run-section" id="package" aria-labelledby="package-title">'
                            '<h2 class="section-label" id="package-title">Archive</h2>'
                            f'{package_link}<pre class="run-command">oras pull {escape(package_ref)}</pre></section>')
-    scope = '<p class="run-meta">Lab-specific values may be marked [redacted].</p>' if run.get("configuration") and yamls else ""
+    scope = '<p class="run-meta">Selected fields from the captured configuration.</p>' if run.get("configuration") and yamls else ""
     content = (
         '<nav class="run-nav" aria-label="Reports"><a href="../../../index.html">← Reports</a>'
         '<a href="../../">All runs</a></nav>'
