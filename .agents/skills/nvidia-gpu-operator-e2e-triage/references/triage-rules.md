@@ -1,12 +1,6 @@
-Use these rules to triage NVIDIA GPU Operator E2E jobs from Slack or a human request.
+Use these rules to triage NVIDIA GPU Operator E2E Prow jobs.
 
-# Failure notifications
-
-A failed GPU Operator E2E job normally sends a Slack message in this format:
-
-```text
-:warning: Job pull-ci-rh-ecosystem-edge-nvidia-ci-main-<OCP-variant>-nvidia-gpu-operator-e2e-<GPU-variant> ([PR #<number>](pr-url) by <author>) ended with failure. [View logs](prow-url) :warning:
-```
+# Scope and sources
 
 - The PR URL leads to the PR that triggered the job.
 - The Prow URL leads to the build log, step results, and artifacts.
@@ -49,7 +43,7 @@ You may use this information internally to find related jobs, select artifacts, 
 - Driver version.
 - PR labels.
 
-Do not repeat routine metadata when the user can see it in the notification or job name. Include a metadata fact only if it changes the user's understanding, action, or risk.
+Do not repeat routine metadata when the input or job name already shows it. Include a metadata fact only if it changes the user's understanding, action, or risk.
 
 Examples:
 
@@ -205,36 +199,19 @@ Check these conditions:
 
 If a test is missing, give the user the exact `/test <job-name>` command. Explain that a human must decide whether to trigger it.
 
-# Format
+# Response
 
-Start with an emoji and a short headline that tells the user the immediate action.
+Start with a short headline that tells the user the immediate action.
 
-Good examples:
+Example actions:
 
-```text
-:warning: Investigate the GPU Operator test failure.
-```
+- Investigate the GPU Operator test failure.
+- Wait for the automatic pre-test rerun.
+- Manually investigate the repeated pre-test failure.
+- Accept the GPU Operator test result. Ignore the optional post-test failure.
+- Accept the GPU Operator test result. Check for orphaned AWS resources.
+- Trigger the missing GPU Operator E2E test.
 
-```text
-:hourglass_flowing_sand: Wait for the automatic pre-test rerun.
-```
-
-```text
-:mag: Manually investigate the repeated pre-test failure.
-```
-
-```text
-:white_check_mark: Accept the GPU Operator test result. Ignore the optional post-test failure.
-```
-
-```text
-:wastebasket: Accept the GPU Operator test result. Check for orphaned AWS resources.
-```
-
-```text
-:rocket: Trigger the missing GPU Operator E2E test.
-```
-
-After the headline, give a concise, strictly relevant summary. Give enough information to explain the situation without requiring the user to open every artifact. State the stage and failed step. Name the exact test when known. Name the likely component when evidence supports one. State your confidence and any important evidence gap. Include metadata only if it explains the failure or changes the recommended action.
+After the headline, give a concise, strictly relevant summary. Give enough information to explain the situation without requiring the user to open every artifact. State the stage and failed step when known. If no job ran, say so. Name the exact test when known. Name the likely component when evidence supports one. State your confidence and any important evidence gap. Include metadata only if it explains the failure or changes the recommended action.
 
 Prefer a clear, short summary and focused follow-up questions over a long deterministic explanation. Do not invent a failed test, stage, component, or root cause. Do not recommend merging solely because the job name contains `nvidia-gpu-operator-e2e`. Do not recommend a retrigger after the test stage failed.
