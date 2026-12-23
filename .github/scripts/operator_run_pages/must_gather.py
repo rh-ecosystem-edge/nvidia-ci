@@ -2,6 +2,7 @@
 
 import re
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 
 PROW_URL = "https://prow.ci.openshift.org/view/gs/test-platform-results-public/"
@@ -36,25 +37,21 @@ _BUILD_PATH = re.compile(r"logs/([A-Za-z0-9_.-]+)/([0-9]+)")
 _STEP_ARTIFACT = re.compile(r"artifacts/[\w.-]+/[\w.-]+/artifacts/(.+)")
 
 
-def build_path(value: str) -> str:
-    """Return the bucket path for one allowlisted NNO periodic build."""
+class Build(NamedTuple):
+    path: str
+    job: str
+    id: str
+    url: str
+
+
+def parse_build(value: str) -> Build:
+    """Parse one allowlisted NNO periodic build."""
     path = value.strip().removeprefix(PROW_URL).rstrip("/")
     match = _BUILD_PATH.fullmatch(path)
     if match is None or match[1] not in NNO_PERIODIC_JOBS:
         raise ValueError("select an allowed NNO periodic Prow build")
-    return path
-
-
-def build_id(path: str) -> str:
-    """Return the numeric Prow build ID from a validated build path."""
-    match = _BUILD_PATH.fullmatch(build_path(path))
-    if match is None:
-        raise ValueError("invalid Prow build path")
-    return match[2]
-
-
-def prow_url(path: str) -> str:
-    return PROW_URL + build_path(path)
+    job, build_id = match.groups()
+    return Build(path, job, build_id, f"{PROW_URL}{path}")
 
 
 def configuration_path(path: str) -> str | None:

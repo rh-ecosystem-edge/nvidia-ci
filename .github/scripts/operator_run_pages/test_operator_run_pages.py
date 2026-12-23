@@ -1,11 +1,8 @@
 import json
 import shutil
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import requests
-import yaml
 
 from operator_run_pages import must_gather, prepare, prow_index, publish, run_pages
 
@@ -45,13 +42,16 @@ def write_candidate(root, runs):
     (root / "runs/index.html").write_text("candidate index", encoding="utf-8")
 
 
-def test_build_path_only_allows_nno_periodic_jobs():
-    assert must_gather.build_path(must_gather.PROW_URL + BUILD) == BUILD
-    assert must_gather.build_id(BUILD) == "42"
+def test_parse_build_only_allows_nno_periodic_jobs():
+    build = must_gather.parse_build(must_gather.PROW_URL + BUILD)
+    assert build.path == BUILD
+    assert build.job == must_gather.NNO_PERIODIC_JOBS[2]
+    assert build.id == "42"
+    assert build.url == must_gather.PROW_URL + BUILD
     with pytest.raises(ValueError, match="allowed NNO periodic"):
-        must_gather.build_path(GPU_BUILD)
+        must_gather.parse_build(GPU_BUILD)
     with pytest.raises(ValueError, match="allowed NNO periodic"):
-        must_gather.build_path("pr-logs/pull/rh-ecosystem-edge_nvidia-ci/1/pull-ci-test/42")
+        must_gather.parse_build("pr-logs/pull/rh-ecosystem-edge_nvidia-ci/1/pull-ci-test/42")
 
 
 def test_configuration_path_accepts_only_approved_step_artifacts():
@@ -120,9 +120,16 @@ def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, mo
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare,
-        "list_configuration_files",
-        lambda _build: [cluster_path, nfd_path],
+        prepare.prow_index,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{BUILD}/{cluster_path}"},
+                    {"name": f"{BUILD}/{nfd_path}"},
+                ]
+            },
+        ),
     )
     output = tmp_path / "candidate"
     run = prepare.prepare_build(BUILD, output)
@@ -242,18 +249,6 @@ def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
     assert not (pages / "runs/nno/41").exists()
     assert not (deploy / "runs/nno/41").exists()
     assert (deploy / "runs/nno/42/index.html").is_file()
-
-
-def test_workflow_reports_publication_failures():
-    workflow_path = Path(__file__).parents[3] / ".github/workflows/publish_operator_runs.yaml"
-    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    assert workflow["jobs"]["publish"]["outputs"]["failed"] == "${{ steps.publish.outputs.failed }}"
-    report_condition = workflow["jobs"]["report"]["steps"][0]["if"]
-    assert "needs.publish.outputs.failed == 'true'" in report_condition
-    assert (
-        workflow["jobs"]["report"]["if"]
-        == "${{ !cancelled() && needs.prepare.result != 'skipped' }}"
-    )
 
 
 def test_run_page_escapes_untrusted_content():

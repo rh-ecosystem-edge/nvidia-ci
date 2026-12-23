@@ -34,15 +34,9 @@ def copy_run(source: Path, deploy: Path, run: dict) -> None:
     """Copy one run through staging outside the deploy directory."""
     destination = deploy / "runs" / run["operator"] / run["build_id"]
     destination.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(
-        tempfile.mkdtemp(
-            prefix=f"operator-run-pages-{run['build_id']}-",
-            dir=deploy.parent,
-        )
-    )
+    staging = Path(tempfile.mkdtemp(prefix="operator-run-pages-", dir=deploy.parent))
     try:
-        staged = staging / destination.relative_to(deploy)
-        staged.parent.mkdir(parents=True)
+        staged = staging / destination.name
         shutil.copytree(source, staged)
         staged.replace(destination)
     finally:
@@ -57,7 +51,7 @@ def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
     if not isinstance(existing_runs, dict):
         raise ValueError("published run index must be an object")
 
-    valid_runs = {}
+    new_runs = {}
     failed = False
     for build_id, run in candidate_runs.items():
         if build_id in existing_runs:
@@ -70,34 +64,22 @@ def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
             for filename in run["files"]:
                 if not (source / filename).is_file():
                     raise ValueError(f"configuration file is missing: {filename}")
-            valid_runs[build_id] = run
-        except (ValueError, OSError) as error:
+            copy_run(source, deploy, run)
+            new_runs[build_id] = run
+        except (OSError, ValueError) as error:
             failed = True
             print(f"::error::Could not publish run {build_id} ({error})")
 
-    if not valid_runs:
+    if not new_runs:
         return 0, failed
 
-    copied_runs = {}
-    for build_id, run in valid_runs.items():
-        source = candidate / "runs" / run["operator"] / build_id
-        try:
-            copy_run(source, deploy, run)
-            copied_runs[build_id] = run
-        except (OSError, ValueError) as error:
-            failed = True
-            print(f"::error::Could not copy run {build_id} ({error})")
-
-    if not copied_runs:
-        return 0, failed
-
-    merged_runs = {**existing_runs, **copied_runs}
+    merged_runs = {**existing_runs, **new_runs}
 
     run_pages.write_json(deploy / "runs/index.json", merged_runs)
     (deploy / "runs/index.html").write_text(
         run_pages.render_index_page(merged_runs), encoding="utf-8"
     )
-    return len(copied_runs), failed
+    return len(new_runs), failed
 
 
 def main() -> int:

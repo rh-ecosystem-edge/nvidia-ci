@@ -12,7 +12,6 @@ from operator_run_pages import must_gather, prow_index, run_pages
 
 
 SNOWFLAKE_EPOCH_MS = 1288834974657
-LOOKBACK_DAYS = 7
 
 
 def recent_build_id(now: datetime, days: int) -> int:
@@ -47,9 +46,9 @@ def list_configuration_files(build: str) -> list[str]:
 
 def prepare_build(build: str, output: Path) -> dict | None:
     """Stage one finished build, or return None when it has no YAML."""
-    build = must_gather.build_path(build)
+    build = must_gather.parse_build(build)
     try:
-        finished = json.loads(gcs_utils.fetch_gcs_file_content(f"{build}/finished.json"))
+        finished = json.loads(gcs_utils.fetch_gcs_file_content(f"{build.path}/finished.json"))
     except requests.HTTPError as error:
         if is_not_found(error):
             return None
@@ -60,9 +59,9 @@ def prepare_build(build: str, output: Path) -> dict | None:
         raise ValueError(f"unexpected Prow result: {result}")
 
     yamls = {}
-    for source in list_configuration_files(build):
+    for source in list_configuration_files(build.path):
         try:
-            content = gcs_utils.fetch_gcs_file_content(f"{build}/{source}")
+            content = gcs_utils.fetch_gcs_file_content(f"{build.path}/{source}")
         except requests.HTTPError as error:
             if is_not_found(error):
                 continue
@@ -75,18 +74,17 @@ def prepare_build(build: str, output: Path) -> dict | None:
     if not yamls:
         return None
 
-    build_id = must_gather.build_id(build)
-    run_dir = output / "runs" / "nno" / build_id
+    run_dir = output / "runs" / "nno" / build.id
     run_dir.mkdir(parents=True, exist_ok=True)
     for filename, content in yamls.items():
         (run_dir / filename).write_text(content, encoding="utf-8")
 
     run = {
-        "build_id": build_id,
+        "build_id": build.id,
         "operator": "nno",
-        "job": build.removeprefix("logs/").rsplit("/", 1)[0],
+        "job": build.job,
         "result": result,
-        "prow_url": must_gather.prow_url(build),
+        "prow_url": build.url,
         "files": sorted(yamls),
     }
     (run_dir / "index.html").write_text(run_pages.render_run_page(run, yamls), encoding="utf-8")
@@ -136,7 +134,7 @@ def main() -> int:
         parser.error("--lookback-days must be positive")
 
     if args.build:
-        builds = [must_gather.build_path(args.build)]
+        builds = [args.build]
         discovery_failed = False
     else:
         first_id = recent_build_id(datetime.now(timezone.utc), args.lookback_days)
