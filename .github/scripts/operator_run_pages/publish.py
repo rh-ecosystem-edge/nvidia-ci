@@ -2,6 +2,7 @@
 
 import argparse
 import shutil
+import tempfile
 from pathlib import Path
 
 from operator_run_pages import must_gather, run_pages
@@ -27,6 +28,25 @@ def validate_run(build_id: str, run: dict) -> None:
         raise ValueError("run contains an unexpected configuration file")
     if sorted(files) != files:
         raise ValueError("run files must be sorted")
+
+
+def copy_run(source: Path, deploy: Path, run: dict) -> None:
+    """Copy one run through staging outside the deploy directory."""
+    destination = deploy / "runs" / run["operator"] / run["build_id"]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=f"operator-run-pages-{run['build_id']}-",
+            dir=deploy.parent,
+        )
+    )
+    try:
+        staged = staging / destination.relative_to(deploy)
+        staged.parent.mkdir(parents=True)
+        shutil.copytree(source, staged)
+        staged.replace(destination)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
@@ -61,28 +81,22 @@ def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
     copied_runs = {}
     for build_id, run in valid_runs.items():
         source = candidate / "runs" / run["operator"] / build_id
-        pages_destination = pages / "runs" / run["operator"] / build_id
-        deploy_destination = deploy / "runs" / run["operator"] / build_id
         try:
-            shutil.copytree(source, pages_destination, dirs_exist_ok=True)
-            shutil.copytree(source, deploy_destination, dirs_exist_ok=True)
+            copy_run(source, deploy, run)
             copied_runs[build_id] = run
-        except OSError as error:
+        except (OSError, ValueError) as error:
             failed = True
             print(f"::error::Could not copy run {build_id} ({error})")
-            shutil.rmtree(pages_destination, ignore_errors=True)
-            shutil.rmtree(deploy_destination, ignore_errors=True)
 
     if not copied_runs:
         return 0, failed
 
     merged_runs = {**existing_runs, **copied_runs}
 
-    for destination in (pages, deploy):
-        run_pages.write_json(destination / "runs/index.json", merged_runs)
-        (destination / "runs/index.html").write_text(
-            run_pages.render_index_page(merged_runs), encoding="utf-8"
-        )
+    run_pages.write_json(deploy / "runs/index.json", merged_runs)
+    (deploy / "runs/index.html").write_text(
+        run_pages.render_index_page(merged_runs), encoding="utf-8"
+    )
     return len(copied_runs), failed
 
 
@@ -97,7 +111,6 @@ def main() -> int:
     count, failed = publish(args.candidate, args.pages, args.deploy)
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"count={count}\n")
             output.write(f"ready={str(count > 0).lower()}\n")
             output.write(f"failed={str(failed).lower()}\n")
     return int(failed and args.github_output is None)

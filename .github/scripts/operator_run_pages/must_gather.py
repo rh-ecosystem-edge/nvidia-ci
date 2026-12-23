@@ -57,12 +57,6 @@ def prow_url(path: str) -> str:
     return PROW_URL + build_path(path)
 
 
-def run_directory(build_id: str) -> str:
-    if not re.fullmatch(r"[0-9]+", build_id):
-        raise ValueError("invalid Prow build ID")
-    return f"runs/nno/{build_id}"
-
-
 def configuration_path(path: str) -> str | None:
     """Return the approved gather path relative to its Prow step."""
     match = _STEP_ARTIFACT.fullmatch(path)

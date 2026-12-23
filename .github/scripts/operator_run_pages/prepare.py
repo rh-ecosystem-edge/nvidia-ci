@@ -146,7 +146,6 @@ def main() -> int:
     failed = discovery_failed or preparation_failed
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"count={len(runs)}\n")
             output.write(f"ready={str(bool(runs)).lower()}\n")
             output.write(f"failed={str(failed).lower()}\n")
     return int(failed and args.github_output is None)

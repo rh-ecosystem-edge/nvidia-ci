@@ -186,13 +186,20 @@ def test_publish_preserves_existing_index_and_skips_a_second_run(tmp_path):
 
     count, failed = publish.publish(candidate, pages, deploy)
     assert (count, failed) == (1, False)
-    merged = run_pages.load_json(pages / "runs/index.json")
+    merged = run_pages.load_json(deploy / "runs/index.json")
     assert set(merged) == {"41", "42"}
+    assert set(run_pages.load_json(pages / "runs/index.json")) == {"41"}
+    assert not (pages / "runs/nno/42").exists()
     assert (deploy / "runs/nno/42/index.html").is_file()
-    assert (deploy / "runs/index.json").read_text() == (pages / "runs/index.json").read_text()
 
     second_deploy = tmp_path / "second-deploy"
-    assert publish.publish(candidate, pages, second_deploy) == (0, False)
+    published_pages = tmp_path / "published-pages"
+    published_pages.mkdir()
+    run_pages.write_json(
+        published_pages / "runs/index.json",
+        run_pages.load_json(deploy / "runs/index.json"),
+    )
+    assert publish.publish(candidate, published_pages, second_deploy) == (0, False)
     assert not second_deploy.exists()
 
 
@@ -207,7 +214,7 @@ def test_publish_rejects_unapproved_paths_and_continues_good_runs(tmp_path):
 
     count, failed = publish.publish(candidate, pages, deploy)
     assert (count, failed) == (1, True)
-    assert set(run_pages.load_json(pages / "runs/index.json")) == {"42"}
+    assert set(run_pages.load_json(deploy / "runs/index.json")) == {"42"}
     assert (deploy / "runs/nno/42/index.html").is_file()
 
 
@@ -231,7 +238,6 @@ def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
     count, failed = publish.publish(candidate, pages, deploy)
 
     assert (count, failed) == (1, True)
-    assert set(run_pages.load_json(pages / "runs/index.json")) == {"42"}
     assert set(run_pages.load_json(deploy / "runs/index.json")) == {"42"}
     assert not (pages / "runs/nno/41").exists()
     assert not (deploy / "runs/nno/41").exists()
@@ -244,6 +250,10 @@ def test_workflow_reports_publication_failures():
     assert workflow["jobs"]["publish"]["outputs"]["failed"] == "${{ steps.publish.outputs.failed }}"
     report_condition = workflow["jobs"]["report"]["steps"][0]["if"]
     assert "needs.publish.outputs.failed == 'true'" in report_condition
+    assert (
+        workflow["jobs"]["report"]["if"]
+        == "${{ !cancelled() && needs.prepare.result != 'skipped' }}"
+    )
 
 
 def test_run_page_escapes_untrusted_content():
