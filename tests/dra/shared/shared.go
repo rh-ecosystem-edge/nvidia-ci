@@ -242,7 +242,7 @@ func VerifyGPUResourceSliceInventory(apiClient *clients.Settings, nodeName strin
 		return fmt.Errorf("failed to get ground-truth GPU UUIDs from node '%s': %w", nodeName, err)
 	}
 
-	return wait.GPUResourceSliceUUIDsMatch(apiClient, nodeName, groundTruth, 5*time.Second, DriverInstallationTimeout)
+	return dra.GPUResourceSliceUUIDsMatch(apiClient, nodeName, groundTruth, 5*time.Second, DriverInstallationTimeout)
 }
 
 // gpuGroundTruthUUIDs finds the classic GPU-Operator driver pod on the given node and

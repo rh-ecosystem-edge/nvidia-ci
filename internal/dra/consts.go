@@ -27,4 +27,12 @@ const (
 	// UUIDAttributeName is the per-device attribute key the driver publishes on
 	// each ResourceSlice device, sourced from NVML.
 	UUIDAttributeName = "uuid"
+
+	// TypeAttributeName is the per-device attribute key that identifies the
+	// device type (e.g. "admin" for the admin-access device).
+	TypeAttributeName = "type"
+
+	// AdminDeviceType is the value of the "type" attribute on admin-access
+	// devices. These devices carry no "uuid" attribute.
+	AdminDeviceType = "admin"
 )
