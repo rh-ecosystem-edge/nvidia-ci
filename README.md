@@ -88,8 +88,9 @@ NVIDIA GPU Operator-specific parameters for the script are controlled by the fol
   - Example instance type: "g4dn.xlarge" in AWS, or "a2-highgpu-1g" in GCP, or "Standard_NC4as_T4_v3" in Azure - _required when need to scale cluster to add GPU node_
 - `NVIDIAGPU_CATALOGSOURCE`: custom catalogsource to be used.  If not specified, the default "certified-operators" catalog is used - _optional_
 - `NVIDIAGPU_SUBSCRIPTION_CHANNEL`: specific subscription channel to be used.  If not specified, the latest channel is used - _optional_
-- `NVIDIAGPU_BUNDLE_IMAGE`: GPU Operator bundle image to deploy with operator-sdk if NVIDIAGPU_DEPLOY_FROM_BUNDLE variable is set to true.  Default value for bundle image if not set: ghcr.io/nvidia/gpu-operator/gpu-operator-bundle:main-latest - _optional when deploying from bundlle_
+- `NVIDIAGPU_BUNDLE_IMAGE`: exact GPU Operator bundle image to deploy with operator-sdk when `NVIDIAGPU_DEPLOY_FROM_BUNDLE=true` - _required when deploying from bundle_
 - `NVIDIAGPU_DEPLOY_FROM_BUNDLE`: boolean flag to deploy GPU operator from bundle image with operator-sdk - Default value is false - _required when deploying from bundle_
+- `NVIDIAGPU_USE_GPU_CLUSTER`: boolean flag that selects the `NVIDIADriver` and `GPUCluster` flow instead of `ClusterPolicy` - Default value is `false`
 - `NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL`: specific subscription channel to upgrade to from previous version.  _required when running operator-upgrade testcase_
 - `NVIDIAGPU_CLEANUP`: boolean flag to cleanup up resources created by testcase after testcase execution - Default value is true - _required only when cleanup is not needed_. See the known issue note in [Cleaning up leftover resources](#cleaning-up-leftover-resources) about automatic cleanup occasionally reporting a spurious NFD-related failure.
 - `NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE`: custom certified-operators catalogsource index image for GPU package - _required when deploying fallback custom GPU catalogsource_
@@ -99,9 +100,9 @@ NVIDIA GPU Operator-specific parameters for the script are controlled by the fol
 - `NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH`: controls which precompiled driver branch(es) to test (only applies when `NVIDIAGPU_USE_PRECOMPILED_DRIVER=true`). When empty (default), tests the first discovered branch. Set to `all` to test all discovered branches (deduplicated by major version). Set to a comma-separated list (e.g. `580.178.04,595.91.07`) to test specific branches. Each branch runs a full GPU burn validation - _optional_
 - `NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE`:  custom redhat-operators catalogsource index image for NFD package - _required when deploying fallback custom NFD catalogsource_
 
-See the [Testing native DRA with GPU Operator](#testing-native-dra-with-gpu-operator) section
-below for the "native-dra" testcase, which is part of the `nvidiagpu` feature/suite and reuses
-the `NVIDIAGPU_*` variables above (no separate variables of its own).
+See the [Testing the GPUCluster flow](#testing-the-gpucluster-flow) section below for the
+`gpu-cluster` testcase, which is part of the `nvidiagpu` feature/suite and reuses the
+`NVIDIAGPU_*` variables above.
 
 See the [Testing DCGM metrics via OpenShift Monitoring](#testing-dcgm-metrics-via-openshift-monitoring)
 section below for the `dcgm-monitoring` testcase (also under `nvidiagpu`; same `NVIDIAGPU_*`
@@ -337,43 +338,38 @@ by the test’s own `DeferCleanup`. See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) if you left the
 operator installed with `NVIDIAGPU_CLEANUP=false`.
 
-### Testing native DRA with GPU Operator
+### Testing the GPUCluster flow
 
-Starting with GPU Operator **26.7.0**, DRA (Dynamic Resource Allocation) enablement can be
-managed natively by the operator through two new custom resources, `NVIDIADriver` and
-`GPUCluster`, instead of `ClusterPolicy`. The `native-dra` testcase (in the `nvidiagpu`
-feature/suite, `tests/nvidiagpu`) deploys the GPU Operator and validates this stack.
+Starting with GPU Operator **26.7.0**, GPU enablement can be managed through two custom
+resources, `NVIDIADriver` and `GPUCluster`, instead of `ClusterPolicy`. The `gpu-cluster`
+testcase in `tests/nvidiagpu` deploys the GPU Operator and validates this stack.
 
 It is a self-contained alternative to the base `"Deploy NVIDIA GPU Operator with DTK"`
 testcase above — the two are mutually exclusive ways of installing/configuring the same GPU
-Operator (`ClusterPolicy` is never created by `native-dra`, and vice versa) — so run it with
-only the `native-dra` label selected, not together with the `gpu` label. Unlike the pre-release
-DRA suites (`tests/dra/gpuallocation`, `tests/dra/computedomain`), which assume a
-`ClusterPolicy` is already deployed and install the DRA driver separately via a Helm chart,
-`native-dra` lets the GPU Operator manage the DRA driver itself.
+Operator (`ClusterPolicy` is never created by `gpu-cluster`, and vice versa) — so run it with
+only the `gpu-cluster` label selected, not together with the `gpu` label.
 
 #### What it does
 
 1. Installs NFD, the same way the base testcase does.
-2. Installs the GPU Operator via OLM (namespace, OperatorGroup, Subscription, waits for the
-   operator Deployment and its CSV to succeed) — reusing the same `NVIDIAGPU_CATALOGSOURCE`/
-   `NVIDIAGPU_SUBSCRIPTION_CHANNEL` variables as the base testcase.
-3. Checks whether the installed GPU Operator version serves the `GPUCluster` CRD. If it
-   doesn't (i.e. the installed version is < 26.7.0), the test is skipped.
+2. Installs the GPU Operator from a catalog or exact bundle image, then waits for its
+   Deployment and CSV to succeed.
+3. Fails if the installed GPU Operator does not serve the `GPUCluster` CRD.
 4. Creates a minimal `NVIDIADriver` and a minimal `GPUCluster` custom resource, built directly
    from the CSV's `alm-examples` (the operator's own suggested minimal samples), and waits for
    both to reach the `ready` state.
 5. Validates GPU functionality by executing `nvidia-smi` inside the driver pod(s) rendered by
    `NVIDIADriver`.
 
-#### Steps to run the native DRA testcase:
+#### Steps to run the GPUCluster testcase:
 
 ```bash
 $ export KUBECONFIG=/path/to/kubeconfig
 $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='native-dra'
+$ export TEST_LABELS='gpu-cluster'
+$ export NVIDIAGPU_USE_GPU_CLUSTER=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
 $ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
@@ -390,9 +386,9 @@ them in place for inspection (e.g. to manually inspect the rendered DRA driver p
 a failure), set `NVIDIAGPU_CLEANUP=false` (same variable used by the base testcase). See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) below.
 
-#### Testing dynamic MIG allocation via native DRA (`native-dra-mig`)
+#### Testing dynamic MIG allocation with GPUCluster (`gpu-cluster-mig`)
 
-The `native-dra-mig` testcase extends `native-dra`: after the GPUCluster is ready, it enables
+The `gpu-cluster-mig` testcase extends `gpu-cluster`: after the GPUCluster is ready, it enables
 the NVIDIA DRA driver's `DynamicMIG` feature gate
 (`GPUCluster.spec.draDriver.featureGates.DynamicMIG = true`) and allocates a MIG device through
 a `ResourceClaimTemplate` (`mig.nvidia.com` DeviceClass), then runs a VectorAdd workload against
@@ -401,7 +397,7 @@ it — proving actual DRA-based MIG scheduling and CDI device injection, not jus
 `DynamicMIG` lets the DRA driver create and destroy MIG GPU instances on demand, per
 `ResourceClaim` (Kubernetes "Partitionable Devices", KEP-4815), instead of requiring MIG
 partitions to be pre-sliced on the node out of band (the classic `mig-manager`/`mig-parted`
-path, which `native-dra`'s GPUCluster stack does not install). As of DRA driver `v0.5.0` (the
+path, which the GPUCluster stack does not install). As of DRA driver `v0.5.0` (the
 version bundled by GPU Operator `v26.7.x`), `DynamicMIG` is still an **Alpha, disabled-by-default**
 feature gate, so this testcase is inherently best-effort and will `Skip()` cleanly rather than
 fail when a prerequisite isn't met:
@@ -419,7 +415,7 @@ fail when a prerequisite isn't met:
 - `DynamicMIG` is mutually exclusive with the driver's `MPSSupport`, `PassthroughSupport` and
   `NVMLDeviceHealthCheck` feature gates.
 
-Must be run together with `native-dra` in the same invocation, since it reuses the GPUCluster
+Must be run together with `gpu-cluster` in the same invocation, since it reuses the GPUCluster
 that testcase creates:
 
 ```bash
@@ -427,7 +423,8 @@ $ export KUBECONFIG=/path/to/kubeconfig
 $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='native-dra,native-dra-mig'
+$ export TEST_LABELS='gpu-cluster,gpu-cluster-mig'
+$ export NVIDIAGPU_USE_GPU_CLUSTER=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
 $ export NVIDIAGPU_CATALOGSOURCE="certified-operators"

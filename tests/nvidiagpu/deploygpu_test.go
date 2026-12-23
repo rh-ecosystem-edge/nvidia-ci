@@ -29,7 +29,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/configmap"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
@@ -40,16 +39,13 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/dcgm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 )
 
 var (
@@ -110,91 +106,15 @@ var (
 	// (CleanupAfterAll) deletes it for the plain gpu / nvidia-ci:gpu path when
 	// cleanupAfterTest is set.
 	scaledGPUMachineSet *machine.SetBuilder
-
-	// nativeDRAInstallResult and nativeDRANVIDIADriverName are populated by the "native DRA"
-	// It below and consumed by cleanupNativeDRAResources (BeforeAll DeferCleanup); they
-	// stay nil/empty if that It never runs or is skipped before reaching that step.
-	nativeDRAInstallResult    *deploy.OLMInstallResult
-	nativeDRANVIDIADriverName = ""
-
-	// nativeDRAGPUClusterOwned records whether the "native DRA" It actually created the
-	// (singleton, fixed-name) GPUCluster resource, as opposed to finding one that already
-	// existed before this suite ran. cleanupNativeDRAResources only deletes GPUCluster when
-	// this is true, so a pre-existing GPUCluster left by something else is treated as setup
-	// state and never removed by this suite.
-	nativeDRAGPUClusterOwned = false
-)
-
-// nativeDRASmiExecTimeout bounds each 'nvidia-smi' pod-exec call in the native DRA It's
-// GPU-functionality validation step.
-const (
-	nativeDRASmiExecTimeout = 1 * time.Minute
-	jsonPatchOpAdd          = "add"
-	jsonPatchKeyPath        = "path"
-	jsonPatchKeyValue       = "value"
 )
 
 const (
-	// nativeDRAMIGRequiredK8sMajor/Minor is the minimum Kubernetes server version required
-	// for the DynamicMIG DRA driver feature gate to work: dynamic MIG partition allocation
-	// depends on the Kubernetes "Partitionable Devices" feature (KEP-4815), available
-	// starting with Kubernetes 1.34 (and, on 1.34/1.35 specifically, also requires the
-	// cluster's own "DRAPartitionableDevices" feature gate to be enabled on the
-	// kube-apiserver/scheduler - not something this test can verify client-side, so a
-	// cluster that reports a new-enough version but hasn't enabled that gate will instead
-	// fail later at the ResourceClaim-allocation step).
-	nativeDRAMIGRequiredK8sMajor = 1
-	nativeDRAMIGRequiredK8sMinor = 34
-
-	nativeDRAMIGNamespace         = "native-dra-mig-test"
-	nativeDRAMIGClaimTemplateName = "native-dra-mig-claim-tpl"
-	nativeDRAMIGClaimName         = "native-dra-mig-claim"
-	nativeDRAMIGPodName           = "native-dra-mig-pod"
-
-	nativeDRAMIGWorkloadTimeout = 2 * time.Minute
+	jsonPatchOpAdd    = "add"
+	jsonPatchKeyPath  = "path"
+	jsonPatchKeyValue = "value"
 )
-
-// createMIGResourceClaimTemplate creates a ResourceClaimTemplate in the given namespace
-// requesting a single device from the mig.nvidia.com DeviceClass, with no CEL selector
-// (i.e. "any available MIG device"). Per the DRA driver's own documentation, this exact
-// request shape is satisfied identically by a statically pre-sliced MIG partition or by
-// one the driver creates on demand when the DynamicMIG feature gate is enabled, so no
-// profile needs to be hardcoded here.
-func createMIGResourceClaimTemplate(namespace, name string) error {
-	rct := &resourcev1.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
-		Spec: resourcev1.ResourceClaimTemplateSpec{
-			Spec: resourcev1.ResourceClaimSpec{
-				Devices: resourcev1.DeviceClaim{
-					Requests: []resourcev1.DeviceRequest{
-						{
-							Name: "mig",
-							Exactly: &resourcev1.ExactDeviceRequest{
-								DeviceClassName: nvidiagpu.MIGDeviceClassName,
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	_, err := inittools.APIClient.K8sClient.ResourceV1().
-		ResourceClaimTemplates(namespace).
-		Create(context.TODO(), rct, metav1.CreateOptions{})
-
-	return err
-}
 
 var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
-
-	var (
-		deployBundle       deploy.Deploy
-		deployBundleConfig deploy.BundleConfig
-	)
 
 	nvidiaGPUConfig = nvidiagpuconfig.NewNvidiaGPUConfig()
 
@@ -252,10 +172,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			// before the final It's DeferCleanup (onsi/ginkgo#1284); tearing down
 			// ClusterPolicy or a ScaleCluster MachineSet in AfterAll would race DCGM's
 			// metrics-config restore. CleanupAfterEach (DCGM restore) runs before
-			// CleanupAfterAll; then LIFO: MachineSet, ClusterPolicy, native-DRA+OLM.
+			// CleanupAfterAll; then LIFO: MachineSet, ClusterPolicy, operator/OLM.
 			// Still runs for standalone dcgm-monitoring when cleanupAfterTest is set.
 			if cleanupAfterTest {
-				DeferCleanup(cleanupOLMResourcesAfterNativeDRA)
+				DeferCleanup(cleanupOLMResources)
 				DeferCleanup(cleanupClusterPolicy)
 				DeferCleanup(cleanupScaledGPUMachineSet)
 			}
@@ -280,19 +200,12 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			if nvidiaGPUConfig.DeployFromBundle {
-				deployFromBundle = nvidiaGPUConfig.DeployFromBundle
-				glog.V(gpuparams.GpuLogLevel).Infof("Flag deploy GPU operator from bundle is set to env "+
-					"variable NVIDIAGPU_DEPLOY_FROM_BUNDLE value '%v'", deployFromBundle)
-				if nvidiaGPUConfig.BundleImage == "" {
-					glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_BUNDLE_IMAGE"+
-						" is not set, will use the default bundle image '%s'",
-						nvidiagpu.OperatorDefaultMasterBundleImage)
-					operatorBundleImage = nvidiagpu.OperatorDefaultMasterBundleImage
-				} else {
-					operatorBundleImage = nvidiaGPUConfig.BundleImage
-					glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_BUNDLE_IMAGE"+
-						" is set, will use the specified bundle image '%s'", operatorBundleImage)
-				}
+				deployFromBundle = true
+				operatorBundleImage = nvidiaGPUConfig.BundleImage
+				Expect(operatorBundleImage).ToNot(BeEmpty(),
+					"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
+				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU Operator from bundle image '%s'",
+					operatorBundleImage)
 			} else {
 				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_DEPLOY_FROM_BUNDLE" +
 					" is set to false or is not set, will deploy GPU Operator from catalogsource")
@@ -399,6 +312,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		It("Deploy NVIDIA GPU Operator with DTK", Label("nvidia-ci:gpu"), func() {
+			if nvidiaGPUConfig.UseGPUCluster {
+				Skip("NVIDIAGPU_USE_GPU_CLUSTER is true; using the GPUCluster flow")
+			}
 
 			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(), inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
 
@@ -491,13 +407,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("cluster architecture for GPU enabled worker node is: %s",
 				clusterArchitecture)
 
-			By("Check if GPU Operator Deployment is from Bundle")
+			By("Resolve GPU Operator installation source")
 			if deployFromBundle {
-				// This returns the Deploy interface object initialized with the API client
-				deployBundle = deploy.NewDeploy(inittools.APIClient)
-				deployBundleConfig.BundleImage = operatorBundleImage
-				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU operator from bundle image '%s'",
-					deployBundleConfig.BundleImage)
+				Expect(operatorBundleImage).ToNot(BeEmpty(),
+					"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
 			} else {
 				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU operator from catalogsource")
 
@@ -580,209 +493,77 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			}
 
-			By("Check if NVIDIA GPU Operator namespace exists, otherwise created it and label it")
-			nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.NvidiaGPUNamespace)
-			if nsBuilder.Exists() {
-				glog.V(gpuparams.GpuLogLevel).Infof("The namespace '%s' already exists",
-					nsBuilder.Object.Name)
-			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("Creating the namespace:  %v", nvidiagpu.NvidiaGPUNamespace)
-				createdNsBuilder, err := nsBuilder.Create()
-				Expect(err).ToNot(HaveOccurred(), "error creating namespace '%s' :  %v ",
-					nsBuilder.Definition.Name, err)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Successfully created namespace '%s'",
-					createdNsBuilder.Object.Name)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Labeling the newly created namespace '%s'",
-					nsBuilder.Object.Name)
-
-				labeledNsBuilder := createdNsBuilder.WithMultipleLabels(commonNamespaceLabels)
-
-				newLabeledNsBuilder, err := labeledNsBuilder.Update()
-				Expect(err).ToNot(HaveOccurred(), "error labeling namespace %v :  %v ",
-					newLabeledNsBuilder.Definition.Name, err)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("The nvidia-gpu-operator labeled namespace has "+
-					"labels:  %v", newLabeledNsBuilder.Object.Labels)
+			By("Install GPU Operator")
+			subscriptionChannel := DefaultSubscriptionChannel
+			if SubscriptionChannel != UndefinedValue {
+				subscriptionChannel = SubscriptionChannel
 			}
+			installResult, err := deploy.InstallOperator(inittools.APIClient, gpuparams.GpuLogLevel, deploy.OLMInstallConfig{
+				Namespace:                       nvidiagpu.NvidiaGPUNamespace,
+				NamespaceLabels:                 commonNamespaceLabels,
+				OperatorGroupName:               nvidiagpu.OperatorGroupName,
+				SubscriptionName:                nvidiagpu.SubscriptionName,
+				PackageName:                     nvidiagpu.Package,
+				CatalogSource:                   CatalogSource,
+				CatalogSourceNamespace:          nvidiagpu.CatalogSourceNamespace,
+				Channel:                         subscriptionChannel,
+				InstallPlanApproval:             InstallPlanApproval,
+				DeploymentName:                  nvidiagpu.OperatorDeployment,
+				DeployFromBundle:                deployFromBundle,
+				BundleImage:                     operatorBundleImage,
+				BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
+				DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
+				DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,
+				DeploymentReadyTimeout:          nvidiagpu.OperatorDeploymentReadyTimeout,
+				InstalledCSVCheckInterval:       nvidiagpu.PackageManifestCheckInterval,
+				InstalledCSVTimeout:             nvidiagpu.PackageManifestTimeout,
+				CSVSucceededCheckInterval:       nvidiagpu.CsvSucceededCheckInterval,
+				CSVSucceededTimeout:             nvidiagpu.CsvSucceededTimeout,
+			})
+			Expect(err).ToNot(HaveOccurred(), "Failed to install GPU Operator: %v", err)
+			Expect(installResult).ToNot(BeNil())
+			Expect(installResult.CSVBuilder).ToNot(BeNil())
 
-			defer func() {
-				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
-					err := nsBuilder.Delete()
-					Expect(err).ToNot(HaveOccurred())
-				}
-			}()
-
-			// Namespace needed to be created by this point or checked if created
-			if deployFromBundle {
-				deployBundleConfig.BundleImage = operatorBundleImage
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Deploy the GPU Operator bundle image '%s'",
-					deployBundleConfig.BundleImage)
-
-				err = deployBundle.DeployBundle(gpuparams.GpuLogLevel, &deployBundleConfig, nvidiagpu.NvidiaGPUNamespace,
-					nvidiagpu.GpuBundleDeploymentTimeout)
-				Expect(err).ToNot(HaveOccurred(), "error from deploy.DeployBundle():  '%v' ", err)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("GPU Operator bundle image '%s' deployed successfully "+
-					"in namespace '%s", deployBundleConfig.BundleImage, nvidiagpu.NvidiaGPUNamespace)
-			} else {
-				By("Create OperatorGroup in NVIDIA GPU Operator Namespace")
-				ogBuilder := olm.NewOperatorGroupBuilder(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.NvidiaGPUNamespace)
-				if ogBuilder.Exists() {
-					glog.V(gpuparams.GpuLogLevel).Infof("The ogBuilder that exists has name:  %v",
-						ogBuilder.Object.Name)
-				} else {
-					glog.V(gpuparams.GpuLogLevel).Infof("Create a new operatorgroup with name:  %v",
-						ogBuilder.Object.Name)
-
-					ogBuilderCreated, err := ogBuilder.Create()
-					Expect(err).ToNot(HaveOccurred(), "error creating operatorgroup %v :  %v ",
-						ogBuilderCreated.Definition.Name, err)
-				}
-
-				defer func() {
-					defer GinkgoRecover()
-					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
-						err := ogBuilder.Delete()
-						Expect(err).ToNot(HaveOccurred())
-					}
-				}()
-
-				By("Create Subscription in NVIDIA GPU Operator Namespace")
-				subBuilder := olm.NewSubscriptionBuilder(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace,
-					CatalogSource, nvidiagpu.CatalogSourceNamespace, nvidiagpu.Package)
-
-				if SubscriptionChannel != UndefinedValue {
-					glog.V(gpuparams.GpuLogLevel).Infof("Setting the subscription channel to: '%s'",
-						SubscriptionChannel)
-					subBuilder.WithChannel(SubscriptionChannel)
-				} else {
-					glog.V(gpuparams.GpuLogLevel).Infof("Setting the subscription channel to default channel: '%s'",
-						DefaultSubscriptionChannel)
-					subBuilder.WithChannel(DefaultSubscriptionChannel)
-				}
-
-				subBuilder.WithInstallPlanApproval(InstallPlanApproval)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Creating the subscription, i.e Deploy the GPU operator")
-				createdSub, err := subBuilder.Create()
-
-				Expect(err).ToNot(HaveOccurred(), "error creating subscription %v :  %v ",
-					createdSub.Definition.Name, err)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Newly created subscription: %s was successfully created",
-					createdSub.Object.Name)
-
-				if createdSub.Exists() {
-					glog.V(gpuparams.GpuLogLevel).Infof("The newly created subscription '%s' in namespace '%v' "+
-						"has current CSV  '%v'", createdSub.Object.Name, createdSub.Object.Namespace,
-						createdSub.Object.Status.CurrentCSV)
-				}
-
-				defer func() {
-					defer GinkgoRecover()
-					if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
-						err := createdSub.Delete()
-						Expect(err).ToNot(HaveOccurred())
-					}
-				}()
-
-			}
-
-			By(fmt.Sprintf("Sleep for %s to allow the GPU Operator deployment to be created", nvidiagpu.OperatorDeploymentCreationDelay))
-			glog.V(gpuparams.GpuLogLevel).Infof("Sleep for %s to allow the GPU Operator deployment to be created", nvidiagpu.OperatorDeploymentCreationDelay)
-			time.Sleep(nvidiagpu.OperatorDeploymentCreationDelay)
-
-			By(fmt.Sprintf("Wait for up to %s for GPU Operator deployment to be created", nvidiagpu.DeploymentCreationTimeout))
-			gpuDeploymentCreated := wait.DeploymentCreated(
-				inittools.APIClient,
-				nvidiagpu.OperatorDeployment,
-				nvidiagpu.NvidiaGPUNamespace,
-				nvidiagpu.DeploymentCreationCheckInterval,
-				nvidiagpu.DeploymentCreationTimeout)
-
-			Expect(gpuDeploymentCreated).ToNot(BeFalse(), "timed out waiting to deploy GPU operator")
-
-			By("Check if the GPU operator deployment is ready")
-			gpuOperatorDeployment, err := deployment.Pull(inittools.APIClient, nvidiagpu.OperatorDeployment, nvidiagpu.NvidiaGPUNamespace)
-
-			Expect(err).ToNot(HaveOccurred(), "Error trying to pull GPU operator "+
-				"deployment is: %v", err)
-
-			glog.V(gpuparams.GpuLogLevel).Infof("Pulled GPU operator deployment is:  %v ",
-				gpuOperatorDeployment.Definition.Name)
-
-			if gpuOperatorDeployment.IsReady(nvidiagpu.OperatorDeploymentReadyTimeout) {
-				glog.V(gpuparams.GpuLogLevel).Infof("Pulled GPU operator deployment '%s' is Ready",
-					gpuOperatorDeployment.Definition.Name)
-			}
-
-			By("Get the CSV deployed in NVIDIA GPU Operator namespace")
-			csvBuilderList, err := olm.ListClusterServiceVersionWithNamePattern(inittools.APIClient, nvidiagpu.Package, nvidiagpu.NvidiaGPUNamespace)
-
-			Expect(err).ToNot(HaveOccurred(), "Error getting list of CSVs in GPU operator "+
-				"namespace: '%v'", err)
-			Expect(csvBuilderList).To(HaveLen(1), "Exactly one GPU operator CSV is expected")
-
-			csvBuilder := csvBuilderList[0]
-
-			CurrentCSV = csvBuilder.Definition.Name
-			glog.V(gpuparams.GpuLogLevel).Infof("Deployed ClusterServiceVersion is: '%s", CurrentCSV)
-
-			CurrentCSVVersion = csvBuilder.Definition.Spec.Version.String()
+			CurrentCSV = installResult.CSVBuilder.Definition.Name
+			CurrentCSVVersion = installResult.CSVBuilder.Definition.Spec.Version.String()
 			csvVersionString := CurrentCSVVersion
-
 			if deployFromBundle {
-				csvVersionString = fmt.Sprintf("%s(bundle)", csvBuilder.Definition.Spec.Version.String())
+				csvVersionString = fmt.Sprintf("%s(bundle)", CurrentCSVVersion)
 			}
-
-			glog.V(gpuparams.GpuLogLevel).Infof("ClusterServiceVersion version to be written in the operator "+
-				"version file is: '%s'", csvVersionString)
-
 			if err := inittools.GeneralConfig.WriteReport(OperatorVersionFile, []byte(csvVersionString)); err != nil {
 				glog.Error("Error writing an operator version file: ", err)
 			}
 
-			By("Wait for deployed ClusterServiceVersion to be in Succeeded phase")
-			glog.V(gpuparams.GpuLogLevel).Infof("Waiting for ClusterServiceVersion '%s' to be in Succeeded phase",
-				CurrentCSV)
-			err = wait.CSVSucceeded(inittools.APIClient, CurrentCSV, nvidiagpu.NvidiaGPUNamespace,
-				nvidiagpu.CsvSucceededCheckInterval, nvidiagpu.CsvSucceededTimeout)
-			glog.V(gpuparams.GpuLogLevel).Info("error waiting for ClusterServiceVersion '%s' to be "+
-				"in Succeeded phase:  %v ", CurrentCSV, err)
-			Expect(err).ToNot(HaveOccurred(), "error waiting for ClusterServiceVersion to be "+
-				"in Succeeded phase: ", err)
-
-			By("Pull existing CSV in NVIDIA GPU Operator Namespace")
-			clusterCSV, err := olm.PullClusterServiceVersion(inittools.APIClient, CurrentCSV, nvidiagpu.NvidiaGPUNamespace)
-			Expect(err).ToNot(HaveOccurred(), "error pulling CSV from cluster:  %v", err)
-
-			glog.V(gpuparams.GpuLogLevel).Infof("clusterCSV from cluster lastUpdatedTime is : %v ",
-				clusterCSV.Definition.Status.LastUpdateTime)
-
-			glog.V(gpuparams.GpuLogLevel).Infof("clusterCSV from cluster Phase is : \"%v\"",
-				clusterCSV.Definition.Status.Phase)
-
-			succeeded := v1alpha1.ClusterServiceVersionPhase("Succeeded")
-			Expect(clusterCSV.Definition.Status.Phase).To(Equal(succeeded), "CSV Phase is not "+
-				"succeeded")
-
+			namespaceBuilder := installResult.NamespaceBuilder
+			operatorGroupBuilder := installResult.OperatorGroupBuilder
+			subscriptionBuilder := installResult.SubscriptionBuilder
+			clusterCSV := installResult.CSVBuilder
 			defer func() {
 				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) {
-					err := clusterCSV.Delete()
-					Expect(err).ToNot(HaveOccurred())
+				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && namespaceBuilder != nil {
+					Expect(namespaceBuilder.Delete()).To(Succeed())
+				}
+			}()
+			defer func() {
+				defer GinkgoRecover()
+				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && operatorGroupBuilder != nil {
+					Expect(operatorGroupBuilder.Delete()).To(Succeed())
+				}
+			}()
+			defer func() {
+				defer GinkgoRecover()
+				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && subscriptionBuilder != nil {
+					Expect(subscriptionBuilder.Delete()).To(Succeed())
+				}
+			}()
+			defer func() {
+				defer GinkgoRecover()
+				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && clusterCSV != nil {
+					Expect(clusterCSV.Delete()).To(Succeed())
 				}
 			}()
 
-			By("Get ALM examples block form CSV")
-			almExamples, err := clusterCSV.GetAlmExamples()
-			Expect(err).ToNot(HaveOccurred(), "Error from pulling almExamples from csv "+
-				"from cluster:  %v ", err)
-			glog.V(gpuparams.GpuLogLevel).Infof("almExamples block from clusterCSV  is : %v ", almExamples)
+			almExamples := installResult.AlmExamples
 
 			By("Deploy ClusterPolicy")
 
@@ -1116,299 +897,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					"failed to update driver branch versions file with failure markers")
 			}
 
-		})
-
-		// This It deploys the GPU Operator's native/CR-based DRA-enablement stack, introduced
-		// in GPU Operator 26.7.0: NVIDIADriver + GPUCluster, instead of ClusterPolicy. It is a
-		// self-contained alternative to the "Deploy NVIDIA GPU Operator with DTK" It above (the
-		// two are mutually exclusive ways of installing/configuring the same GPU Operator), and
-		// only runs when explicitly selected via the "native-dra" Ginkgo label, mirroring how
-		// "single-mig"/"mixed-mig" self-guard below.
-		It("Deploy NVIDIA GPU Operator with native DRA (NVIDIADriver/GPUCluster)", Label("native-dra"), func() {
-			if !mig.IsLabelInFilter("native-dra") {
-				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'native-dra' label not present in ginkgo label filter")
-				Skip("Test skipped: 'native-dra' label not present in ginkgo label filter")
-			}
-
-			By("Check if at least one worker node is GPU enabled")
-
-			gpuNodeFound, _ := check.NodeWithLabel(inittools.APIClient, nvidiagpu.NvidiaGPULabel,
-				inittools.GeneralConfig.WorkerLabelMap)
-
-			if !gpuNodeFound {
-				Skip("No GPU labeled worker nodes were found")
-			}
-
-			By("Resolve GPU Operator subscription channel")
-
-			nativeDRAChannel := SubscriptionChannel
-			if nativeDRAChannel == UndefinedValue {
-				pkgManifest, err := olm.PullPackageManifestByCatalog(inittools.APIClient, nvidiagpu.Package,
-					nvidiagpu.CatalogSourceNamespace, CatalogSource)
-				Expect(err).ToNot(HaveOccurred(), "error pulling GPU packagemanifest '%s' from catalog '%s': %v",
-					nvidiagpu.Package, CatalogSource, err)
-
-				nativeDRAChannel = pkgManifest.Object.Status.DefaultChannel
-			}
-
-			By("Deploy GPU Operator via OLM")
-
-			result, err := deploy.InstallOperatorFromCatalog(inittools.APIClient, gpuparams.GpuLogLevel, deploy.OLMInstallConfig{
-				Namespace:              nvidiagpu.NvidiaGPUNamespace,
-				NamespaceLabels:        commonNamespaceLabels,
-				OperatorGroupName:      nvidiagpu.OperatorGroupName,
-				SubscriptionName:       nvidiagpu.SubscriptionName,
-				PackageName:            nvidiagpu.Package,
-				CatalogSource:          CatalogSource,
-				CatalogSourceNamespace: nvidiagpu.CatalogSourceNamespace,
-				Channel:                nativeDRAChannel,
-				InstallPlanApproval:    InstallPlanApproval,
-				DeploymentName:         nvidiagpu.OperatorDeployment,
-			})
-			nativeDRAInstallResult = result
-			Expect(err).ToNot(HaveOccurred(), "error installing GPU Operator: %v", err)
-
-			By("Verify installed GPU Operator supports native DRA (GPUCluster CRD served)")
-
-			gpuClusterCRDServed, err := nvidiagpu.IsGPUClusterCRDServed(inittools.APIClient)
-			Expect(err).ToNot(HaveOccurred(), "error checking GPUCluster CRD availability: %v", err)
-
-			if !gpuClusterCRDServed {
-				Skip("Installed GPU Operator version does not serve the GPUCluster CRD " +
-					"(requires GPU Operator >= 26.7.0); skipping native DRA test")
-			}
-
-			By("Deploy minimal NVIDIADriver")
-
-			nvidiaDriverBuilder := nvidiagpu.NewNVIDIADriverBuilderFromObjectString(inittools.APIClient, result.AlmExamples)
-
-			// Label the object as owned by this testcase, so cleanup can later scope any
-			// list-based lookup (e.g. in a standalone cleanup run that doesn't have
-			// nativeDRANVIDIADriverName in memory) to resources this suite actually created,
-			// rather than matching a cluster's pre-existing native DRA installation.
-			if nvidiaDriverBuilder.Definition.Labels == nil {
-				nvidiaDriverBuilder.Definition.Labels = map[string]string{}
-			}
-			nvidiaDriverBuilder.Definition.Labels[nvidiagpu.NativeDRAOwnerLabelKey] = nvidiagpu.NativeDRAOwnerLabelValue
-
-			// The NVIDIADriver name comes from the CSV alm-examples and is therefore fixed:
-			// if one already exists, Create() is a no-op that returns success without
-			// creating (or labeling) anything. Check for pre-existence first so cleanup only
-			// ever removes a NVIDIADriver this It actually created, never a pre-existing
-			// native DRA installation.
-			nvidiaDriverPreExisted := nvidiaDriverBuilder.Exists()
-
-			createdNVIDIADriverBuilder, err := nvidiaDriverBuilder.Create()
-			Expect(err).ToNot(HaveOccurred(), "error creating NVIDIADriver from alm-examples: %v", err)
-
-			nvidiaDriverName := createdNVIDIADriverBuilder.Definition.Name
-
-			if !nvidiaDriverPreExisted {
-				nativeDRANVIDIADriverName = nvidiaDriverName
-			}
-
-			By("Wait for NVIDIADriver to be ready")
-
-			err = wait.NVIDIADriverReady(inittools.APIClient, nvidiaDriverName,
-				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
-			Expect(err).ToNot(HaveOccurred(), "error waiting for NVIDIADriver '%s' to be ready: %v",
-				nvidiaDriverName, err)
-
-			By("Deploy minimal GPUCluster")
-
-			gpuClusterBuilder := nvidiagpu.NewGPUClusterBuilderFromObjectString(inittools.APIClient, result.AlmExamples)
-
-			// Label the object as owned by this testcase, mirroring the NVIDIADriver labeling
-			// above, so a standalone cleanup run (which has no in-memory record of
-			// nativeDRAGPUClusterOwned) can still recognize a GPUCluster this suite created
-			// versus a pre-existing native DRA installation.
-			gpuClusterLabels := gpuClusterBuilder.Definition.GetLabels()
-			if gpuClusterLabels == nil {
-				gpuClusterLabels = map[string]string{}
-			}
-			gpuClusterLabels[nvidiagpu.NativeDRAOwnerLabelKey] = nvidiagpu.NativeDRAOwnerLabelValue
-			gpuClusterBuilder.Definition.SetLabels(gpuClusterLabels)
-
-			// GPUCluster is a singleton with a fixed, well-known name: if one already exists,
-			// Create() is a no-op that returns success without creating (or labeling)
-			// anything. Check for pre-existence first so cleanup only ever removes a
-			// GPUCluster this It actually created, never one that was already there before
-			// this suite ran.
-			gpuClusterPreExisted := gpuClusterBuilder.Exists()
-
-			_, err = gpuClusterBuilder.Create()
-			Expect(err).ToNot(HaveOccurred(), "error creating GPUCluster from alm-examples: %v", err)
-
-			if !gpuClusterPreExisted {
-				nativeDRAGPUClusterOwned = true
-			}
-
-			By("Wait for GPUCluster to be ready")
-
-			err = gpuClusterBuilder.WaitUntilReady(
-				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
-			Expect(err).ToNot(HaveOccurred(), "error waiting for GPUCluster to be ready: %v", err)
-
-			By("Verify GPU functionality via nvidia-smi on driver pods")
-
-			driverPods, err := inittools.APIClient.Pods(nvidiagpu.NvidiaGPUNamespace).List(context.TODO(), metav1.ListOptions{
-				LabelSelector: "app.kubernetes.io/component=nvidia-driver",
-			})
-			Expect(err).ToNot(HaveOccurred(), "error listing NVIDIA driver pods: %v", err)
-			Expect(driverPods.Items).ToNot(BeEmpty(), "No NVIDIA driver pods found in namespace %s",
-				nvidiagpu.NvidiaGPUNamespace)
-
-			for _, driverPod := range driverPods.Items {
-				glog.V(gpuparams.GpuLogLevel).Infof("Executing nvidia-smi on driver pod %s", driverPod.Name)
-
-				output, err := mig.ExecCmdInPod(inittools.APIClient, driverPod.Name, nvidiagpu.NvidiaGPUNamespace,
-					[]string{"nvidia-smi"}, nativeDRASmiExecTimeout)
-				Expect(err).ToNot(HaveOccurred(), "error executing nvidia-smi on pod %s: %v", driverPod.Name, err)
-				Expect(output).ToNot(BeEmpty(), "nvidia-smi output is empty from pod %s", driverPod.Name)
-
-				glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi output from pod %s:\n%s", driverPod.Name, output)
-			}
-		})
-
-		// This It builds on the "native DRA" It above: it enables the DRA driver's
-		// "DynamicMIG" feature gate on the same GPUCluster (Kubernetes Partitionable
-		// Devices / KEP-4815) and validates that a MIG device can actually be allocated
-		// and used through a ResourceClaim, instead of only checking driver health via
-		// nvidia-smi. It must run in the same suite invocation as "native-dra" (e.g.
-		// TEST_LABELS='native-dra,native-dra-mig'), since it reuses the GPUCluster that
-		// It creates; it does not install/configure GPUCluster or NVIDIADriver itself.
-		It("Allocate a dynamically-partitioned MIG device via native DRA", Label("native-dra-mig"), func() {
-			if !mig.IsLabelInFilter("native-dra-mig") {
-				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'native-dra-mig' label not present in ginkgo label filter")
-				Skip("Test skipped: 'native-dra-mig' label not present in ginkgo label filter")
-			}
-
-			By("Verify a ready GPUCluster exists (requires the 'native-dra' testcase to have run first)")
-
-			gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
-			if err != nil {
-				Skip(fmt.Sprintf("GPUCluster '%s' not found (%v); run with TEST_LABELS including both "+
-					"'native-dra' and 'native-dra-mig' so the native-dra testcase deploys it first",
-					nvidiagpu.GPUClusterName, err))
-			}
-
-			if gpuClusterBuilder.Object.Status.State != "ready" {
-				Skip(fmt.Sprintf("GPUCluster '%s' is not ready (state=%q); the native-dra testcase must "+
-					"complete successfully before this testcase can run", nvidiagpu.GPUClusterName, gpuClusterBuilder.Object.Status.State))
-			}
-
-			By("Verify cluster Kubernetes version supports Partitionable Devices (KEP-4815), required by DynamicMIG")
-
-			versionOK, serverVersion, err := check.KubernetesVersionAtLeast(inittools.APIClient,
-				nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor)
-			Expect(err).ToNot(HaveOccurred(), "error getting Kubernetes server version: %v", err)
-
-			if !versionOK {
-				Skip(fmt.Sprintf("Cluster Kubernetes version %s is older than the %d.%d required by the "+
-					"DynamicMIG feature gate (Partitionable Devices / KEP-4815); skipping", serverVersion,
-					nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor))
-			}
-
-			glog.V(gpuparams.GpuLogLevel).Infof(
-				"Cluster Kubernetes version %s satisfies the >= %d.%d requirement for DynamicMIG",
-				serverVersion, nativeDRAMIGRequiredK8sMajor, nativeDRAMIGRequiredK8sMinor)
-
-			By("Verify at least one MIG-capable GPU node is present")
-
-			err = wait.NodeLabelExists(inittools.APIClient, nvidiagpu.MIGCapableLabel, "true",
-				labels.Set(WorkerNodeSelector), nvidiagpu.LabelCheckInterval, nvidiagpu.LabelCheckTimeout)
-			if err != nil {
-				Skip(fmt.Sprintf("No MIG-capable GPU worker node found: %v", err))
-			}
-
-			By("Enable the DynamicMIG feature gate on GPUCluster")
-
-			_, err = gpuClusterBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, true).Update()
-			Expect(err).ToNot(HaveOccurred(), "error enabling '%s' feature gate on GPUCluster: %v",
-				nvidiagpu.DynamicMIGFeatureGate, err)
-
-			DeferCleanup(func() error {
-				By("Disable the DynamicMIG feature gate on GPUCluster")
-
-				pulledBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
-				if err != nil {
-					glog.V(gpuparams.GpuLogLevel).Infof(
-						"GPUCluster not found during DynamicMIG cleanup, skipping: %v", err)
-
-					return nil
-				}
-
-				_, err = pulledBuilder.WithFeatureGate(nvidiagpu.DynamicMIGFeatureGate, false).Update()
-
-				return err
-			})
-
-			By("Wait for GPUCluster to be ready again after the DRA driver restarts with DynamicMIG enabled")
-
-			err = gpuClusterBuilder.WaitUntilReady(
-				nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
-			Expect(err).ToNot(HaveOccurred(),
-				"error waiting for GPUCluster to be ready after enabling DynamicMIG: %v", err)
-
-			By("Verify the mig.nvidia.com DeviceClass is being served")
-
-			migDeviceClassServed, err := check.DeviceClassServed(inittools.APIClient, nvidiagpu.MIGDeviceClassName)
-			Expect(err).ToNot(HaveOccurred(), "error checking '%s' DeviceClass availability: %v",
-				nvidiagpu.MIGDeviceClassName, err)
-
-			if !migDeviceClassServed {
-				Skip(fmt.Sprintf("'%s' DeviceClass is not being served; the DRA driver's GPU capability may "+
-					"not be deployed on this GPU Operator version", nvidiagpu.MIGDeviceClassName))
-			}
-
-			By("Creating test namespace")
-
-			testNs := namespace.NewBuilder(inittools.APIClient, nativeDRAMIGNamespace)
-			testNs, err = testNs.Create()
-			Expect(err).ToNot(HaveOccurred(), "error creating test namespace '%s': %v", nativeDRAMIGNamespace, err)
-
-			DeferCleanup(func() error {
-				By("Cleaning up test namespace")
-
-				return testNs.DeleteAndWait(2 * time.Minute)
-			})
-
-			By("Creating ResourceClaimTemplate requesting any available MIG device")
-
-			err = createMIGResourceClaimTemplate(nativeDRAMIGNamespace, nativeDRAMIGClaimTemplateName)
-			Expect(err).ToNot(HaveOccurred(), "error creating MIG ResourceClaimTemplate: %v", err)
-
-			By("Creating VectorAdd pod with MIG resource claim")
-
-			rctNamePtr := nativeDRAMIGClaimTemplateName
-			resourceClaims := []corev1.PodResourceClaim{
-				{
-					Name:                      nativeDRAMIGClaimName,
-					ResourceClaimTemplateName: &rctNamePtr,
-				},
-			}
-
-			podResources := corev1.ResourceRequirements{
-				Claims: []corev1.ResourceClaim{
-					{Name: nativeDRAMIGClaimName},
-				},
-			}
-
-			vectorAdd := testworkloads.NewVectorAdd(nativeDRAMIGPodName).
-				WithResources(podResources).
-				WithResourceClaims(resourceClaims)
-
-			workloadBuilder := testworkloads.NewBuilder(inittools.APIClient, nativeDRAMIGNamespace, vectorAdd).Create()
-			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(), "error creating VectorAdd pod: %v", workloadBuilder.Error())
-
-			By("Waiting for VectorAdd pod to succeed on the dynamically-allocated MIG device")
-
-			workloadBuilder.WaitUntilSuccess(nativeDRAMIGWorkloadTimeout)
-			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(),
-				"VectorAdd pod did not succeed on the dynamically allocated MIG device: %v (note: on "+
-					"Ampere-generation GPUs, MIG mode must already be toggled on via a GPU reset before the "+
-					"DRA driver starts - DynamicMIG only manages partitions, not MIG mode itself)",
-				workloadBuilder.Error())
 		})
 
 		It("Validate GPU functionality after worker node reboot", Label("reboot"), func() {
@@ -1930,114 +1418,12 @@ func cleanupScaledGPUMachineSet() {
 	scaledGPUMachineSet = nil
 }
 
-// cleanupOLMResourcesAfterNativeDRA deletes owned GPUCluster/NVIDIADriver first
-// (hard prerequisite: on Expect failure the operator must remain to clear
-// finalizers, so OLM teardown is not registered). After that succeeds, CSV,
-// Subscription, OperatorGroup, and namespace cleanup run as independent deferred
-// steps in that order so a failure in one does not skip the later ones.
-// Registered from BeforeAll via DeferCleanup after cleanupClusterPolicy so
-// ClusterPolicy is removed first; burn-resource cleanup stays in AfterAll.
-// MachineSet is a separate BeforeAll DeferCleanup (LIFO: MachineSet, then policy).
-func cleanupOLMResourcesAfterNativeDRA() {
-	cleanupNativeDRAResources()
-	// Reverse defer registration preserves CSV → Subscription → OperatorGroup →
-	// namespace order while still running later steps if an earlier Expect fails.
-	defer cleanupGPUOperatorNamespace()
-	defer cleanupOperatorGroup()
-	defer cleanupSubscription()
-	defer cleanupCSV()
-}
-
-// cleanupNativeDRAResources deletes the GPUCluster/NVIDIADriver created by the "native DRA"
-// It, if present; it is a no-op if that It never ran or never got that far. The CSV,
-// Subscription, OperatorGroup and Namespace created by that It are torn down by
-// cleanupOLMResourcesAfterNativeDRA only after this returns successfully, since those
-// operate on the same names regardless of which CR flavor (ClusterPolicy vs
-// NVIDIADriver+GPUCluster) was deployed into them.
-func cleanupNativeDRAResources() {
-	// GPUCluster and NVIDIADriver both carry finalizers that only the GPU Operator's own
-	// controller (running inside nvidia-gpu-operator, which cleanupCSV/cleanupSubscription/
-	// cleanupGPUOperatorNamespace tear down right after this function returns) can clear. We
-	// must wait for both to actually be gone here, otherwise that controller can be killed
-	// before it clears the finalizer, permanently orphaning the object and leaving the
-	// namespace stuck Terminating.
-	const nativeDRADeleteTimeout = 3 * time.Minute
-
-	By("Deleting GPUCluster")
-
-	// GPUCluster is a singleton with a fixed name, so it can always be located directly - the
-	// question is never "where is it" but "do we own it". Same-process cleanup already knows
-	// definitively via nativeDRAGPUClusterOwned (set only when this run's own "native DRA" It
-	// created it). A standalone cleanup run (e.g. re-running this testcase with
-	// NVIDIAGPU_CLEANUP=true in a separate ginkgo invocation) has no such in-memory record -
-	// nativeDRAGPUClusterOwned is always false there - so it falls back to the ownership label
-	// applied at creation time. Either way, a GPUCluster found by name alone that carries
-	// neither signal is left alone: it may be a pre-existing native DRA installation this
-	// suite never created, and deleting it here would also strand its finalizer once
-	// cleanupCSV/cleanupGPUOperatorNamespace remove the GPU Operator controller that's needed
-	// to clear it.
-	if gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName); err != nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster not found or already deleted")
-	} else {
-		gpuClusterOwned := nativeDRAGPUClusterOwned ||
-			gpuClusterBuilder.Object.GetLabels()[nvidiagpu.NativeDRAOwnerLabelKey] == nvidiagpu.NativeDRAOwnerLabelValue
-
-		if !gpuClusterOwned {
-			glog.V(gpuparams.GpuLogLevel).Infof(
-				"GPUCluster was not created by this test run, skipping deletion")
-		} else {
-			err := gpuClusterBuilder.DeleteAndWait(nativeDRADeleteTimeout)
-			Expect(err).ToNot(HaveOccurred(), "Error deleting GPUCluster: %v", err)
-			glog.V(gpuparams.GpuLogLevel).Infof("GPUCluster deleted successfully")
-		}
-	}
-
-	By("Deleting NVIDIADriver")
-
-	if nativeDRANVIDIADriverName != "" {
-		// Same-process cleanup: this run's own "native DRA" It recorded exactly which
-		// NVIDIADriver it created, so delete only that one - no listing needed.
-		if nvidiaDriverBuilder, err := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nativeDRANVIDIADriverName); err == nil {
-			err := nvidiaDriverBuilder.DeleteAndWait(nativeDRADeleteTimeout)
-			Expect(err).ToNot(HaveOccurred(), "Error deleting NVIDIADriver %s: %v", nativeDRANVIDIADriverName, err)
-			glog.V(gpuparams.GpuLogLevel).Infof("NVIDIADriver %s deleted successfully", nativeDRANVIDIADriverName)
-		} else {
-			glog.V(gpuparams.GpuLogLevel).Infof("NVIDIADriver %s not found or already deleted", nativeDRANVIDIADriverName)
-		}
-
-		return
-	}
-
-	// Standalone cleanup run in a separate process (e.g. re-running this testcase with
-	// NVIDIAGPU_CLEANUP=true in a separate ginkgo invocation):
-	// nativeDRANVIDIADriverName is empty here since it never survives across process
-	// boundaries. Discover instances by the ownership label this suite applies to every
-	// NVIDIADriver it creates instead - never with an unfiltered, cluster-wide list, which
-	// would also match (and delete) a cluster's pre-existing native DRA installation that this
-	// suite never created (this cleanup runs after every GPU suite execution, including
-	// non-native-DRA ones).
-	nvidiaDrivers, err := nvidiagpu.ListNVIDIADriversByLabel(inittools.APIClient,
-		map[string]string{nvidiagpu.NativeDRAOwnerLabelKey: nvidiagpu.NativeDRAOwnerLabelValue})
-	Expect(err).ToNot(HaveOccurred(), "Error listing NVIDIADriver objects owned by this testcase: %v", err)
-
-	if len(nvidiaDrivers) == 0 {
-		glog.V(gpuparams.GpuLogLevel).Infof("NVIDIADriver not found or already deleted")
-
-		return
-	}
-
-	for _, nvidiaDriver := range nvidiaDrivers {
-		nvidiaDriverBuilder, err := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
-		if err != nil {
-			glog.V(gpuparams.GpuLogLevel).Infof("NVIDIADriver %s not found or already deleted", nvidiaDriver.Name)
-
-			continue
-		}
-
-		err = nvidiaDriverBuilder.DeleteAndWait(nativeDRADeleteTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Error deleting NVIDIADriver %s: %v", nvidiaDriver.Name, err)
-		glog.V(gpuparams.GpuLogLevel).Infof("NVIDIADriver %s deleted successfully", nvidiaDriver.Name)
-	}
+// cleanupOLMResources deletes the GPU Operator OLM resources after the Ordered suite.
+func cleanupOLMResources() {
+	cleanupCSV()
+	cleanupSubscription()
+	cleanupOperatorGroup()
+	cleanupGPUOperatorNamespace()
 }
 
 // cleanupClusterPolicy deletes the ClusterPolicy resource
