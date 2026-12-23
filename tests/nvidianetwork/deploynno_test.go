@@ -1040,16 +1040,16 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			var updatedOfedDriverEnvVars []corev1.EnvVar
 
 			newEnvVars := map[string]string{
-				"UNLOAD_STORAGE_MODULES":            trueStr,
-				"RESTORE_DRIVER_ON_POD_TERMINATION": trueStr,
-				"CREATE_IFNAMES_UDEV":               trueStr,
-				"ENTRYPOINT_DEBUG":                  trueStr,
+				gatheredEnvUnloadStorage:     trueStr,
+				gatheredEnvRestoreDriver:     trueStr,
+				gatheredEnvCreateIfnamesUdev: trueStr,
+				gatheredEnvEntrypointDebug:   trueStr,
 			}
 
 			if strings.HasPrefix(nicClusterPolicyBuilder.Definition.Spec.OFEDDriver.Version, "doca3.4.1-") {
 				// Debug output contaminates the captured RHEL version in DOCA 3.4.1's Bash DTK setup.
 				// https://github.com/Mellanox/doca-driver-build/blob/7fa75defaf4487f80a0252a781b201093298cdaf/entrypoint.sh#L370-L402
-				newEnvVars["ENTRYPOINT_DEBUG"] = "false"
+				newEnvVars[gatheredEnvEntrypointDebug] = gatheredFalse
 				glog.V(networkparams.LogLevel).Info("Disabling ENTRYPOINT_DEBUG for DOCA 3.4.1 DTK builds")
 			}
 
@@ -1215,6 +1215,14 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			Expect(err).ToNot(HaveOccurred(), "error pulling NicClusterPolicy %s from cluster: "+
 				" %v ", nnoNicClusterPolicyName, err)
 
+			// Save the last live read before the cleanup defer can delete the policy.
+			policyForGather := pulledNicClusterPolicy.Definition
+			defer func() {
+				if err := gatherNNOPolicy(policyForGather); err != nil {
+					glog.Warningf("NNO policy gather failed: %v", err)
+				}
+			}()
+
 			cpJSON, err := json.MarshalIndent(pulledNicClusterPolicy, "", " ")
 
 			if err == nil {
@@ -1243,6 +1251,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				nnoNicClusterPolicyName)
 			Expect(err).ToNot(HaveOccurred(), "error pulling NicClusterPolicy %s from cluster: "+
 				" %v ", nnoNicClusterPolicyName, err)
+			policyForGather = pulledReadyNicClusterPolicy.Definition
 			readyOFED := pulledReadyNicClusterPolicy.Definition.Spec.OFEDDriver
 			nnoStepOFEDVersion = readyOFED.Version
 			nnoStepOFEDRepo = readyOFED.Repository
