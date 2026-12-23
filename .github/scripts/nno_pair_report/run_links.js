@@ -27,7 +27,7 @@ function showPublishedRunIndex() {
   });
 }
 
-function addPublishedRunLink(parent, buildId, {label = "View configuration", separator = " · "} = {}) {
+function addPublishedRunLink(parent, buildId) {
   const id = String(buildId ?? "");
   if (!/^[0-9]+$/.test(id)) return;
   const container = document.createElement("span");
@@ -36,8 +36,8 @@ function addPublishedRunLink(parent, buildId, {label = "View configuration", sep
     const run = runs?.[id];
     if (run?.operator !== "nno") return;
     const link = document.createElement("a");
-    link.href = `runs/nno/${encodeURIComponent(id)}/`;
-    link.textContent = label;
-    container.append(separator, link);
+    link.href = `runs/nno/${id}/`;
+    link.textContent = "View configuration";
+    container.append(" · ", link);
   });
 }
