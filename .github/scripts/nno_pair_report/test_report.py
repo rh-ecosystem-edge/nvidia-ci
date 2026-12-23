@@ -837,6 +837,87 @@ if (displayRun([runs[0], {pair:{status:'failed'}, id:'older failure'}]).id !== '
 """
                 subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise run links")
+    def test_published_run_links_follow_index_and_fail_open(self):
+        helper = Path(render.__file__).with_name("run_links.js").read_text()
+        script = helper + """
+const element = () => ({children: [], append(...items) { this.children.push(...items); }});
+let response;
+let errors = [];
+const originalError = console.error.bind(console);
+console.error = (...args) => { errors.push(args.join(" ")); originalError(...args); };
+globalThis.fetch = () => Promise.resolve(response);
+const indexLink = {hidden: true};
+globalThis.document = {
+  querySelector: selector => selector === "[data-operator-runs-index]" ? indexLink : null,
+  createElement: () => element(),
+};
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function test() {
+  const assertLink = (parent, href) => {
+    const link = parent.children[0]?.children[1];
+    if (link?.href !== href) throw new Error(`expected link ${href}, got ${link?.href}`);
+  };
+
+  publishedRuns = null;
+  response = {status: 200, ok: true, json: async () => ({123: {operator: "nno"}})};
+  const published = element();
+  addPublishedRunLink(published, "123");
+  showPublishedRunIndex();
+  await flush();
+  assertLink(published, "runs/nno/123/");
+  if (indexLink.hidden) throw new Error("expected the all-runs link to be visible");
+
+  publishedRuns = null;
+  response = {status: 200, ok: true, json: async () => ({123: {operator: "gpu"}})};
+  const otherOperator = element();
+  addPublishedRunLink(otherOperator, "123");
+  await flush();
+  if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
+
+  publishedRuns = null;
+  response = {status: 200, ok: true, json: async () => ({})};
+  const missing = element();
+  addPublishedRunLink(missing, "999");
+  await flush();
+  if (missing.children[0]?.children.length) throw new Error("expected no missing-run link");
+
+  publishedRuns = null;
+  response = {status: 404, ok: false};
+  const notFound = element();
+  addPublishedRunLink(notFound, "123");
+  showPublishedRunIndex();
+  await flush();
+  if (notFound.children[0]?.children.length) throw new Error("expected no link for a missing index");
+  if (!indexLink.hidden) throw new Error("expected the all-runs link to stay hidden");
+
+  errors = [];
+  publishedRuns = null;
+  response = {status: 500, ok: false};
+  const serverError = element();
+  addPublishedRunLink(serverError, "123");
+  await flush();
+  if (serverError.children[0]?.children.length) throw new Error("expected no link for a server error");
+  if (!errors.length) throw new Error("expected a server error to be logged");
+
+  errors = [];
+  publishedRuns = null;
+  response = {status: 200, ok: true, json: async () => { throw new Error("invalid JSON"); }};
+  const invalidJson = element();
+  addPublishedRunLink(invalidJson, "123");
+  await flush();
+  if (invalidJson.children[0]?.children.length) throw new Error("expected no link for invalid JSON");
+  if (!errors.length) throw new Error("expected invalid JSON to be logged");
+}
+
+test().catch(error => {
+  originalError(error);
+  process.exit(1);
+});
+"""
+        subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
     def test_output_files_and_safe_embedding(self):
         malicious = copy.deepcopy(self.history)
         malicious["builds"][0]["run"]["environment"] = "</script><script>alert(1)</script>"
@@ -872,6 +953,23 @@ if (displayRun([runs[0], {pair:{status:'failed'}, id:'older failure'}]).id !== '
                 return json.loads(match.group(1))
             self.assertEqual(embedded_data(matrix_html), embedded_data(explorer_html))
             self.assertEqual(embedded_data(signed_matrix_html), embedded_data(signed_explorer_html))
+
+    def test_all_report_modes_include_index_driven_run_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = render.write_reports(self.history, Path(directory), "Local fixture")
+            for path in paths:
+                if path.suffix != ".html":
+                    continue
+                with self.subTest(page=path.name):
+                    page = path.read_text()
+                    self.assertIn('href="runs/" data-operator-runs-index hidden', page)
+                    self.assertIn("fetch(\"runs/index.json\"", page)
+                    self.assertIn("showPublishedRunIndex();", page)
+                    self.assertIn("addPublishedRunLink(", page)
+                    self.assertNotIn("package_", page)
+                    self.assertNotIn("has_yaml", page)
+                    self.assertNotIn("must_gathers", page)
+                    self.assertNotIn("Live NicClusterPolicy", page)
 
 
 class WorkflowOutputTests(unittest.TestCase):

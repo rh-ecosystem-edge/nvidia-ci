@@ -70,7 +70,7 @@ jobs:
               args+=(--periodic-job "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-${variant}-nno-e2e")
             done
             args+=(--periodic-job "$SIGNED_PERIODIC_JOB")
-            args+=(--indexed-presubmit-job "$SIGNED_PR_JOB" --lookback-hours 168)
+            args+=(--indexed-presubmit-job "$SIGNED_PR_JOB" --lookback-hours 24)
           fi
           if [[ -f nno-pages-baseline/nno_doca2_history.json ]]; then
             args+=(--baseline nno-pages-baseline/nno_doca2_history.json)

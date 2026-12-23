@@ -341,10 +341,11 @@ class SignedResultsTests(unittest.TestCase):
             local = collect.load_local(Path(directory))
         with patch.object(collect, "list_presubmit_builds", return_value=[self.root]), \
              patch.object(collect, "list_gcs_report_artifacts", return_value=list(self.records)), \
-             patch.object(collect, "_fetch_gcs_json", side_effect=self.records.__getitem__):
+             patch.object(collect, "_fetch_gcs_json", side_effect=self.records.__getitem__) as fetch:
             remote = collect.load_gcs([], [], indexed_presubmit_jobs=[signed.MANUAL_JOB])
         self.assertEqual(local, remote)
         self.assertEqual(local[0]["pairs"][0]["status"], "passed")
+        self.assertEqual(fetch.call_count, len(self.records))
 
     def test_missing_completion_is_revisited_after_upload(self):
         finished = self.root + "/finished.json"
@@ -377,6 +378,39 @@ class SignedResultsTests(unittest.TestCase):
 
 
 class SignedDiscoveryTests(unittest.TestCase):
+    def test_daily_refresh_keeps_missing_and_unfinished_builds(self):
+        now = datetime(2026, 10, 20, tzinfo=UTC)
+        roots, records, baseline = [], {}, []
+        for build, age, finished in (("1", 30, True), ("2", 30, True),
+                                     ("3", 30, False), ("4", 12, True)):
+            root, current = artifacts(build=build)
+            current[root + "/started.json"]["timestamp"] = (now - timedelta(hours=age)).isoformat()
+            if not finished:
+                del current[root + "/finished.json"]
+            roots.append(root)
+            records.update(current)
+            if build != "2":
+                baseline.append(normalize(root, current))
+
+        def fetch(path):
+            if path in records:
+                return records[path]
+            response = collect.requests.Response()
+            response.status_code = 404
+            raise collect.requests.HTTPError(response=response)
+
+        with patch.object(collect, "datetime", wraps=datetime) as clock, \
+             patch.object(collect, "list_presubmit_builds", return_value=roots), \
+             patch.object(collect, "list_gcs_report_artifacts", side_effect=lambda prefix, **kwargs: [
+                 path for path in records if path.startswith(prefix)
+             ]), \
+             patch.object(collect, "_fetch_gcs_json", side_effect=fetch):
+            clock.now.return_value = now
+            builds = collect.load_gcs([], [], indexed_presubmit_jobs=[signed.MANUAL_JOB],
+                                      baseline=collect.merge_builds({}, baseline), lookback_hours=24)
+
+        self.assertEqual({build["run"]["build_id"] for build in builds}, {"2", "3", "4"})
+
     def test_seven_day_refresh_keeps_old_history_and_backfills_missing_builds(self):
         now = datetime(2026, 10, 20, tzinfo=UTC)
         roots, records, baseline = [], {}, []
@@ -494,7 +528,12 @@ class SignedDiscoveryTests(unittest.TestCase):
 
     def test_signed_metadata_listing_is_filtered_by_source_and_name(self):
         root, records = artifacts()
-        paths = list(records) + [root + "/artifacts/unrelated.json", "logs/periodic-other/123/started.json"]
+        paths = list(records) + [
+            root + "/artifacts/unrelated.json",
+            "logs/periodic-other/123/started.json",
+            root + "/artifacts/nno-signed/nno-install-signed-driver/started.json",
+            root + "/artifacts/nno-signed/unrelated-step/finished.json",
+        ]
         with patch.object(collect.gcs_utils, "gcsweb_enabled", return_value=False), \
              patch.object(collect, "_gcs_json", return_value={"items": [{"name": path} for path in paths]}):
             self.assertEqual(collect.list_gcs_report_artifacts(root + "/", include_metadata=True), sorted(records))
