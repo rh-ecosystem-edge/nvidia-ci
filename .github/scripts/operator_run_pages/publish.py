@@ -37,7 +37,7 @@ def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
     if not isinstance(existing_runs, dict):
         raise ValueError("published run index must be an object")
 
-    new_runs = {}
+    valid_runs = {}
     failed = False
     for build_id, run in candidate_runs.items():
         if build_id in existing_runs:
@@ -50,26 +50,40 @@ def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
             for filename in run["files"]:
                 if not (source / filename).is_file():
                     raise ValueError(f"configuration file is missing: {filename}")
-            new_runs[build_id] = run
+            valid_runs[build_id] = run
         except (ValueError, OSError) as error:
             failed = True
             print(f"::error::Could not publish run {build_id} ({error})")
 
-    if not new_runs:
+    if not valid_runs:
         return 0, failed
 
-    merged_runs = {**existing_runs, **new_runs}
-    for build_id, run in new_runs.items():
+    copied_runs = {}
+    for build_id, run in valid_runs.items():
         source = candidate / "runs" / run["operator"] / build_id
-        shutil.copytree(source, pages / "runs" / run["operator"] / build_id, dirs_exist_ok=True)
-        shutil.copytree(source, deploy / "runs" / run["operator"] / build_id, dirs_exist_ok=True)
+        pages_destination = pages / "runs" / run["operator"] / build_id
+        deploy_destination = deploy / "runs" / run["operator"] / build_id
+        try:
+            shutil.copytree(source, pages_destination, dirs_exist_ok=True)
+            shutil.copytree(source, deploy_destination, dirs_exist_ok=True)
+            copied_runs[build_id] = run
+        except OSError as error:
+            failed = True
+            print(f"::error::Could not copy run {build_id} ({error})")
+            shutil.rmtree(pages_destination, ignore_errors=True)
+            shutil.rmtree(deploy_destination, ignore_errors=True)
+
+    if not copied_runs:
+        return 0, failed
+
+    merged_runs = {**existing_runs, **copied_runs}
 
     for destination in (pages, deploy):
         run_pages.write_json(destination / "runs/index.json", merged_runs)
         (destination / "runs/index.html").write_text(
             run_pages.render_index_page(merged_runs), encoding="utf-8"
         )
-    return len(new_runs), failed
+    return len(copied_runs), failed
 
 
 def main() -> int:

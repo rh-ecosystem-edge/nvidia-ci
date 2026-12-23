@@ -1,8 +1,11 @@
 import json
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
+import yaml
 
 from operator_run_pages import must_gather, prepare, prow_index, publish, run_pages
 
@@ -206,6 +209,41 @@ def test_publish_rejects_unapproved_paths_and_continues_good_runs(tmp_path):
     assert (count, failed) == (1, True)
     assert set(run_pages.load_json(pages / "runs/index.json")) == {"42"}
     assert (deploy / "runs/nno/42/index.html").is_file()
+
+
+def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
+    candidate = tmp_path / "candidate"
+    pages = tmp_path / "pages"
+    deploy = tmp_path / "deploy"
+    bad_run = make_run(build_id="41")
+    good_run = make_run("42")
+    write_candidate(candidate, {"41": bad_run, "42": good_run})
+    pages.mkdir()
+    real_copytree = shutil.copytree
+
+    def copytree(source, destination, **kwargs):
+        if destination.name == "41":
+            raise OSError("copy failed")
+        return real_copytree(source, destination, **kwargs)
+
+    monkeypatch.setattr(publish.shutil, "copytree", copytree)
+
+    count, failed = publish.publish(candidate, pages, deploy)
+
+    assert (count, failed) == (1, True)
+    assert set(run_pages.load_json(pages / "runs/index.json")) == {"42"}
+    assert set(run_pages.load_json(deploy / "runs/index.json")) == {"42"}
+    assert not (pages / "runs/nno/41").exists()
+    assert not (deploy / "runs/nno/41").exists()
+    assert (deploy / "runs/nno/42/index.html").is_file()
+
+
+def test_workflow_reports_publication_failures():
+    workflow_path = Path(__file__).parents[3] / ".github/workflows/publish_operator_runs.yaml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    assert workflow["jobs"]["publish"]["outputs"]["failed"] == "${{ steps.publish.outputs.failed }}"
+    report_condition = workflow["jobs"]["report"]["steps"][0]["if"]
+    assert "needs.publish.outputs.failed == 'true'" in report_condition
 
 
 def test_run_page_escapes_untrusted_content():

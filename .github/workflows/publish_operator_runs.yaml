@@ -84,6 +84,8 @@ jobs:
       queue: max
     permissions:
       contents: write
+    outputs:
+      failed: ${{ steps.publish.outputs.failed }}
     steps:
       - name: Check out publisher code
         uses: actions/checkout@v6
@@ -142,6 +144,7 @@ jobs:
         if: >-
           needs.prepare.result != 'success' ||
           needs.prepare.outputs.failed == 'true' ||
+          needs.publish.outputs.failed == 'true' ||
           needs.publish.result == 'failure'
         run: |
           echo 'One or more operator runs could not be prepared or published.' >&2
