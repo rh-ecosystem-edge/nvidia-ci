@@ -13,6 +13,11 @@ jobs:
   generate-summary:
     if: github.repository == 'rh-ecosystem-edge/nvidia-ci'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
+    env:
+      WEEKLY_SUMMARY_DEPLOY_DIR: weekly-summary-deploy
     steps:
       - name: Checkout repository with full history
         uses: actions/checkout@v6
@@ -29,24 +34,18 @@ jobs:
         env:
           VERSION_FILE_PATH: ".github/scripts/gpu_operator_versions/versions.json"
 
-      - name: Checkout gh-pages branch
-        uses: actions/checkout@v6
-        with:
-          ref: gh-pages
-          path: gh-pages-work
-
-      - name: Create weekly-summaries directory and save summary
+      - name: Stage weekly summary
         run: |
-          mkdir -p gh-pages-work/weekly-summaries
+          mkdir -p "${WEEKLY_SUMMARY_DEPLOY_DIR}/weekly-summaries"
           DATE=$(date +%Y-%m-%d)
-          cp weekly-summary.md "gh-pages-work/weekly-summaries/${DATE}-weekly-summary.md"
-          cp weekly-summary.md "gh-pages-work/weekly-summaries/latest.md"
+          cp weekly-summary.md "${WEEKLY_SUMMARY_DEPLOY_DIR}/weekly-summaries/${DATE}-weekly-summary.md"
+          cp weekly-summary.md "${WEEKLY_SUMMARY_DEPLOY_DIR}/weekly-summaries/latest.md"
 
       - name: Deploy to GitHub Pages
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: gh-pages
-          folder: gh-pages-work
+          folder: ${{ env.WEEKLY_SUMMARY_DEPLOY_DIR }}
           clean: false
           force: false
 

@@ -29,8 +29,12 @@ jobs:
   generate-dpf-dashboard:
     if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh_pages_branch || 'gh-pages' }}
+      queue: max
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
+      DASHBOARD_DEPLOY_DIR: '.github/scripts/test_matrix_dashboard/deploy'
     steps:
       - name: Set dynamic env vars
         run: |
@@ -69,11 +73,17 @@ jobs:
             --input-data "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.json" \
             --output-html "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.html"
 
+      - name: Stage DPF dashboard files
+        run: |
+          mkdir -p "$DASHBOARD_DEPLOY_DIR"
+          cp "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.json" "$DASHBOARD_DEPLOY_DIR/"
+          cp "${{ env.DASHBOARD_OUTPUT_DIR }}/dpf_matrix.html" "$DASHBOARD_DEPLOY_DIR/"
+
       - name: Deploy to GitHub Pages
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: ${{ env.GH_PAGES_BRANCH }}
-          folder: ${{ env.DASHBOARD_OUTPUT_DIR }}
+          folder: ${{ env.DASHBOARD_DEPLOY_DIR }}
           clean: false
           force: false
 
