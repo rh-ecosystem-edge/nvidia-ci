@@ -16,6 +16,10 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: nno-pair-report-${{ github.ref }}
+  queue: max
+
 permissions:
   contents: read
 
