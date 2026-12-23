@@ -61,7 +61,7 @@ jobs:
           else
             args+=(--lookback-days "$LOOKBACK_DAYS")
           fi
-          PYTHONPATH=.github/scripts python3 -m prepare_operator_runs "${args[@]}"
+          PYTHONPATH=.github/scripts python3 -m operator_run_pages.prepare "${args[@]}"
 
       - name: Upload run pages for review
         uses: actions/upload-artifact@v6
@@ -113,7 +113,7 @@ jobs:
         id: publish
         run: |
           set -euo pipefail
-          PYTHONPATH=.github/scripts python3 -m publish_operator_run \
+          PYTHONPATH=.github/scripts python3 -m operator_run_pages.publish \
             --candidate "$RUNNER_TEMP/operator-run-candidate" \
             --pages operator-run-pages \
             --deploy operator-runs-deploy \

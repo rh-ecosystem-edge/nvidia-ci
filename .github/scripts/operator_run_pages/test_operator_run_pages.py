@@ -4,9 +4,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-import prepare_operator_runs
-import publish_operator_run
-from common import must_gather, prow_index, run_pages
+from operator_run_pages import must_gather, prepare, prow_index, publish, run_pages
 
 
 BUILD = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/42"
@@ -98,8 +96,8 @@ def test_list_configuration_files_filters_to_approved_paths(monkeypatch):
             ]
         }
 
-    monkeypatch.setattr(prepare_operator_runs.prow_index, "pages", fake_pages)
-    assert prepare_operator_runs.list_configuration_files(BUILD) == [cluster, nfd]
+    monkeypatch.setattr(prepare.prow_index, "pages", fake_pages)
+    assert prepare.list_configuration_files(BUILD) == [cluster, nfd]
 
 
 def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, monkeypatch):
@@ -117,14 +115,14 @@ def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, mo
             return nfd
         raise not_found()
 
-    monkeypatch.setattr(prepare_operator_runs.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare_operator_runs,
+        prepare,
         "list_configuration_files",
         lambda _build: [cluster_path, nfd_path],
     )
     output = tmp_path / "candidate"
-    run = prepare_operator_runs.prepare_build(BUILD, output)
+    run = prepare.prepare_build(BUILD, output)
 
     assert run == {
         "build_id": "42",
@@ -149,9 +147,9 @@ def test_prepare_build_skips_run_without_yaml(tmp_path, monkeypatch):
             return '{"result":"SUCCESS"}'
         raise not_found()
 
-    monkeypatch.setattr(prepare_operator_runs.gcs_utils, "fetch_gcs_file_content", fetch)
-    monkeypatch.setattr(prepare_operator_runs, "list_configuration_files", lambda _build: [])
-    assert prepare_operator_runs.prepare_build(BUILD, tmp_path) is None
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(prepare, "list_configuration_files", lambda _build: [])
+    assert prepare.prepare_build(BUILD, tmp_path) is None
     assert not (tmp_path / "runs/nno/42").exists()
 
 
@@ -166,8 +164,8 @@ def test_prepare_continues_after_one_bad_build(tmp_path, monkeypatch):
         (run_dir / "index.html").write_text("page", encoding="utf-8")
         return good_run | {"build_id": "43"}
 
-    monkeypatch.setattr(prepare_operator_runs, "prepare_build", fake_prepare)
-    runs, failed = prepare_operator_runs.prepare([BUILD, OTHER_BUILD], tmp_path)
+    monkeypatch.setattr(prepare, "prepare_build", fake_prepare)
+    runs, failed = prepare.prepare([BUILD, OTHER_BUILD], tmp_path)
     assert failed is True
     assert runs == {"43": good_run | {"build_id": "43"}}
     assert json.loads((tmp_path / "runs/index.json").read_text()) == runs
@@ -183,7 +181,7 @@ def test_publish_preserves_existing_index_and_skips_a_second_run(tmp_path):
     pages.mkdir()
     run_pages.write_json(pages / "runs/index.json", {"41": existing_run})
 
-    count, failed = publish_operator_run.publish(candidate, pages, deploy)
+    count, failed = publish.publish(candidate, pages, deploy)
     assert (count, failed) == (1, False)
     merged = run_pages.load_json(pages / "runs/index.json")
     assert set(merged) == {"41", "42"}
@@ -191,7 +189,7 @@ def test_publish_preserves_existing_index_and_skips_a_second_run(tmp_path):
     assert (deploy / "runs/index.json").read_text() == (pages / "runs/index.json").read_text()
 
     second_deploy = tmp_path / "second-deploy"
-    assert publish_operator_run.publish(candidate, pages, second_deploy) == (0, False)
+    assert publish.publish(candidate, pages, second_deploy) == (0, False)
     assert not second_deploy.exists()
 
 
@@ -204,7 +202,7 @@ def test_publish_rejects_unapproved_paths_and_continues_good_runs(tmp_path):
     write_candidate(candidate, {"41": bad_run, "42": good_run})
     pages.mkdir()
 
-    count, failed = publish_operator_run.publish(candidate, pages, deploy)
+    count, failed = publish.publish(candidate, pages, deploy)
     assert (count, failed) == (1, True)
     assert set(run_pages.load_json(pages / "runs/index.json")) == {"42"}
     assert (deploy / "runs/nno/42/index.html").is_file()

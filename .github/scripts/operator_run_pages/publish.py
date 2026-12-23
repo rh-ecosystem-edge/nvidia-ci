@@ -4,7 +4,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-from common import must_gather, run_pages
+from operator_run_pages import must_gather, run_pages
 
 
 def validate_run(build_id: str, run: dict) -> None:

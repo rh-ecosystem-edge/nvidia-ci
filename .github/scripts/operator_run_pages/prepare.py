@@ -7,7 +7,8 @@ from pathlib import Path, PurePosixPath
 
 import requests
 
-from common import gcs_utils, must_gather, prow_index, run_pages
+from common import gcs_utils
+from operator_run_pages import must_gather, prow_index, run_pages
 
 
 SNOWFLAKE_EPOCH_MS = 1288834974657

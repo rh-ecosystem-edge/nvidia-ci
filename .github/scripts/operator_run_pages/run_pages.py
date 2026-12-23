@@ -4,7 +4,7 @@ import json
 from html import escape
 from pathlib import Path
 
-from common.must_gather import YAML_LABELS
+from operator_run_pages.must_gather import YAML_LABELS
 
 
 PAGE_STYLES = """<style>
