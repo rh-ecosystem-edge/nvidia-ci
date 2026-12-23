@@ -597,6 +597,17 @@ def _is_not_found(error: requests.HTTPError) -> bool:
     )
 
 
+def _fetch_optional_json(path: str, records: dict[str, Any]) -> dict[str, Any] | None:
+    if path in records:
+        return records[path]
+    try:
+        return _fetch_gcs_json(path)
+    except requests.HTTPError as error:
+        if not _is_not_found(error):
+            raise
+        return None
+
+
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
     """List sidecars and, for signed jobs, requests and Prow outcomes."""
     names = "{nno-step-result*.json,nno-doca2-signed-request.json,nno-discovery-result.json,nno-signed-driver-images.json,started.json,finished.json}"
@@ -757,30 +768,14 @@ def load_gcs(
             continue
 
         started_path = f"{build_path}/started.json"
-        if started_path in step_records:
-            started = step_records[started_path]
-        else:
-            try:
-                started = _fetch_gcs_json(started_path)
-            except requests.HTTPError as error:
-                if not _is_not_found(error):
-                    raise
-                started = None
+        started = _fetch_optional_json(started_path, step_records)
         if started is not None:
             timestamp = _started_timestamp(started.get("timestamp"))
             if timestamp:
                 build["run"]["started_at"] = timestamp
 
         finished_path = f"{build_path}/finished.json"
-        if finished_path in step_records:
-            finished = step_records[finished_path]
-        else:
-            try:
-                finished = _fetch_gcs_json(finished_path)
-            except requests.HTTPError as error:
-                if not _is_not_found(error):
-                    raise
-                finished = None
+        finished = _fetch_optional_json(finished_path, step_records)
         if finished is not None:
             result = str(finished.get("result", "")).lower()
             if result in {"success", "failure", "aborted"}:

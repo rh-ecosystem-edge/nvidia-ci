@@ -531,8 +531,7 @@ class SignedDiscoveryTests(unittest.TestCase):
         paths = list(records) + [
             root + "/artifacts/unrelated.json",
             "logs/periodic-other/123/started.json",
-            root + "/artifacts/nno-install-signed-driver/started.json",
-            root + "/artifacts/unrelated-step/finished.json",
+            root + "/artifacts/nno-signed/nno-install-signed-driver/started.json",
             root + "/artifacts/nno-signed/unrelated-step/finished.json",
         ]
         with patch.object(collect.gcs_utils, "gcsweb_enabled", return_value=False), \
