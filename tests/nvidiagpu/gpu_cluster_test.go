@@ -91,11 +91,7 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 			inittools.GeneralConfig.WorkerLabelMap, gpuparams.GpuLogLevel)
 	})
 
-	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("gpu-cluster"), func() {
-		if !gpuClusterConfig.UseGPUCluster {
-			Skip("NVIDIAGPU_USE_GPU_CLUSTER is false; using the ClusterPolicy flow")
-		}
-
+	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("nvidia-ci:gpu", "gpu-cluster"), func() {
 		By("Check if at least one worker node is GPU enabled")
 		gpuNodeFound, err := check.NodeWithLabel(inittools.APIClient, nvidiagpu.NvidiaGPULabel,
 			inittools.GeneralConfig.WorkerLabelMap)
@@ -205,10 +201,6 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 	})
 
 	It("Allocate a dynamically-partitioned MIG device with GPUCluster", Label("gpu-cluster-mig"), func() {
-		if !gpuClusterConfig.UseGPUCluster {
-			Skip("NVIDIAGPU_USE_GPU_CLUSTER is false; using the ClusterPolicy flow")
-		}
-
 		By("Require ready NVIDIADriver and GPUCluster resources")
 		nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
 		Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)

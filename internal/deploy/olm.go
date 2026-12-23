@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
+	apiwait "k8s.io/apimachinery/pkg/util/wait"
 )
 
 const (
@@ -167,24 +169,22 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
 
 	var csvBuilder *olm.ClusterServiceVersionBuilder
-	deadline := time.Now().Add(installedCSVTimeout)
-	for {
-		csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, cfg.PackageName, cfg.Namespace)
+	if cfg.DeployFromBundle {
+		csvBuilder, err = waitForBundleCSV(apiClient, cfg.BundleImage, cfg.PackageName, cfg.Namespace,
+			installedCSVCheckInterval, installedCSVTimeout)
 		if err != nil {
-			return result, fmt.Errorf("failed to list CSVs in namespace %q: %w", cfg.Namespace, err)
+			return result, err
 		}
-		if len(csvBuilders) == 1 {
-			csvBuilder = csvBuilders[0]
-			break
+	} else {
+		csvName, err := waitForCatalogCSV(apiClient, cfg.SubscriptionName, cfg.Namespace,
+			installedCSVCheckInterval, installedCSVTimeout)
+		if err != nil {
+			return result, err
 		}
-		if len(csvBuilders) > 1 {
-			return result, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d",
-				cfg.PackageName, cfg.Namespace, len(csvBuilders))
+		csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+		if err != nil {
+			return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
 		}
-		if time.Now().After(deadline) {
-			return result, fmt.Errorf("timed out waiting for a %q CSV in namespace %q", cfg.PackageName, cfg.Namespace)
-		}
-		time.Sleep(installedCSVCheckInterval)
 	}
 
 	glog.V(logLevel).Infof("Waiting up to %s for CSV %q to reach the Succeeded phase",
@@ -203,11 +203,122 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 
 	almExamples, err := csvBuilder.GetAlmExamples()
 	if err != nil {
-		return result, fmt.Errorf("failed to get alm-examples from CSV %q: %w", csvBuilder.Definition.Name, err)
+		return result, fmt.Errorf("failed to get alm-examples from CSV %q: %w", csvName, err)
 	}
 	result.AlmExamples = almExamples
 
 	return result, nil
+}
+
+// waitForCatalogCSV polls the Subscription until OLM reports the CSV it installed.
+// The Subscription is the authoritative source for catalog installs, and its status and
+// conditions are included in timeout diagnostics.
+func waitForCatalogCSV(apiClient *clients.Settings, subscriptionName, subscriptionNamespace string,
+	pollInterval, timeout time.Duration) (string, error) {
+	var (
+		installedCSV        string
+		lastSubscription    *operatorsv1alpha1.Subscription
+		lastSubscriptionErr error
+	)
+
+	err := apiwait.PollUntilContextTimeout(
+		context.TODO(), pollInterval, timeout, true, func(context.Context) (bool, error) {
+			subscriptionBuilder, err := olm.PullSubscription(apiClient, subscriptionName, subscriptionNamespace)
+			if err != nil {
+				lastSubscriptionErr = err
+				return false, nil
+			}
+
+			lastSubscriptionErr = nil
+			lastSubscription = subscriptionBuilder.Object
+
+			if subscriptionBuilder.Object.Status.InstalledCSV == "" {
+				return false, nil
+			}
+
+			installedCSV = subscriptionBuilder.Object.Status.InstalledCSV
+			return true, nil
+		})
+	if err != nil {
+		lastErr := "none"
+		if lastSubscriptionErr != nil {
+			lastErr = lastSubscriptionErr.Error()
+		}
+
+		return "", fmt.Errorf("timed out waiting for Subscription %q in namespace %q to report InstalledCSV: %w; "+
+			"last Subscription pull error: %s; Subscription status: %s",
+			subscriptionName, subscriptionNamespace, err, lastErr, subscriptionDiagnostics(lastSubscription))
+	}
+
+	return installedCSV, nil
+}
+
+// waitForBundleCSV polls for the CSV created by operator-sdk run bundle. Bundle installs do
+// not provide a Subscription owned by this suite, so direct CSV discovery is the available
+// integration signal.
+func waitForBundleCSV(apiClient *clients.Settings, bundleImage, packageName, namespace string,
+	pollInterval, timeout time.Duration) (*olm.ClusterServiceVersionBuilder, error) {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+
+	for {
+		csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+			switch len(csvBuilders) {
+			case 1:
+				return csvBuilders[0], nil
+			case 0:
+			default:
+				return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d",
+					packageName, namespace, len(csvBuilders))
+			}
+		}
+
+		if time.Now().After(deadline) {
+			lastErrText := "none"
+			if lastErr != nil {
+				lastErrText = lastErr.Error()
+			}
+
+			return nil, fmt.Errorf("timed out waiting for a %q CSV in namespace %q after installing bundle %q: "+
+				"last CSV list error: %s", packageName, namespace, bundleImage, lastErrText)
+		}
+
+		time.Sleep(pollInterval)
+	}
+}
+
+func subscriptionDiagnostics(subscription *operatorsv1alpha1.Subscription) string {
+	if subscription == nil {
+		return "unavailable"
+	}
+
+	status := subscription.Status
+	diagnostics := fmt.Sprintf(
+		"currentCSV=%q, installedCSV=%q, state=%q, reason=%q, installPlanGeneration=%d",
+		status.CurrentCSV, status.InstalledCSV, status.State, status.Reason, status.InstallPlanGeneration,
+	)
+
+	if status.InstallPlanRef != nil {
+		diagnostics += fmt.Sprintf(", installPlanRef=%s/%s", status.InstallPlanRef.Namespace,
+			status.InstallPlanRef.Name)
+	}
+
+	if len(status.Conditions) == 0 {
+		diagnostics += ", conditions=none"
+	} else {
+		for i, condition := range status.Conditions {
+			diagnostics += fmt.Sprintf(
+				", condition[%d]=%s/%s reason=%q message=%q",
+				i, condition.Type, condition.Status, condition.Reason, condition.Message,
+			)
+		}
+	}
+
+	return diagnostics
 }
 
 func durationOrDefault(d, def time.Duration) time.Duration {

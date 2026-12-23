@@ -346,8 +346,9 @@ testcase in `tests/nvidiagpu` deploys the GPU Operator and validates this stack.
 
 It is a self-contained alternative to the base `"Deploy NVIDIA GPU Operator with DTK"`
 testcase above — the two are mutually exclusive ways of installing/configuring the same GPU
-Operator (`ClusterPolicy` is never created by `gpu-cluster`, and vice versa) — so run it with
-only the `gpu-cluster` label selected, not together with the `gpu` label.
+Operator (`ClusterPolicy` is never created by `gpu-cluster`, and vice versa) — run it with the
+existing `nvidia-ci:gpu` label. The extra `gpu-cluster` label is available for a targeted
+setup-only manual run.
 
 #### What it does
 
@@ -368,7 +369,7 @@ $ export KUBECONFIG=/path/to/kubeconfig
 $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='gpu-cluster'
+$ export TEST_LABELS='nvidia-ci:gpu'
 $ export NVIDIAGPU_USE_GPU_CLUSTER=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
@@ -423,7 +424,7 @@ $ export KUBECONFIG=/path/to/kubeconfig
 $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='gpu-cluster,gpu-cluster-mig'
+$ export TEST_LABELS='nvidia-ci:gpu,gpu-cluster-mig'
 $ export NVIDIAGPU_USE_GPU_CLUSTER=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100

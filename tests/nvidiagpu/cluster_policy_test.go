@@ -124,6 +124,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		BeforeAll(func() {
 			glog.V(0).Infof("Start of the test case, BeforeAll")
+			if nvidiaGPUConfig.UseGPUCluster {
+				Skip("NVIDIAGPU_USE_GPU_CLUSTER is true; using the GPUCluster flow")
+			}
 			if nvidiaGPUConfig.InstanceType == "" {
 				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE" +
 					" is not set, skipping scaling cluster")
@@ -312,10 +315,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		It("Deploy NVIDIA GPU Operator with DTK", Label("nvidia-ci:gpu"), func() {
-			if nvidiaGPUConfig.UseGPUCluster {
-				Skip("NVIDIAGPU_USE_GPU_CLUSTER is true; using the GPUCluster flow")
-			}
-
 			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(), inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
 
 			By("Check if at least one worker node is GPU enabled")
