@@ -1,0 +1,148 @@
+name: Publish NNO operator run pages
+
+on:
+  schedule:
+    - cron: '17 6,18 * * *'
+  workflow_dispatch:
+    inputs:
+      prow_build:
+        description: 'One NNO periodic Prow build URL or bucket path'
+        required: false
+        default: ''
+        type: string
+      lookback_days:
+        description: 'Days to search when no build is provided'
+        required: false
+        default: 7
+        type: number
+      publish:
+        description: 'Publish new pages to GitHub Pages'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'rh-ecosystem-edge/nvidia-ci' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      count: ${{ steps.prepare.outputs.count }}
+      ready: ${{ steps.prepare.outputs.ready }}
+      failed: ${{ steps.prepare.outputs.failed }}
+    steps:
+      - name: Check out publisher code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install artifact dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
+
+      - name: Prepare run pages
+        id: prepare
+        env:
+          PROW_BUILD: ${{ inputs.prow_build }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || 7 }}
+        run: |
+          set -euo pipefail
+          args=(--output "$RUNNER_TEMP/operator-run-pages" --github-output "$GITHUB_OUTPUT")
+          if [[ -n "$PROW_BUILD" ]]; then
+            args+=(--build "$PROW_BUILD")
+          else
+            args+=(--lookback-days "$LOOKBACK_DAYS")
+          fi
+          PYTHONPATH=.github/scripts python3 -m prepare_operator_runs "${args[@]}"
+
+      - name: Upload run pages for review
+        uses: actions/upload-artifact@v6
+        with:
+          name: operator-run-pages
+          path: ${{ runner.temp }}/operator-run-pages/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.ready == 'true' &&
+      (github.event_name == 'schedule' || inputs.publish == true) &&
+      github.repository == 'rh-ecosystem-edge/nvidia-ci' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - name: Check out publisher code
+        uses: actions/checkout@v6
+
+      - name: Check out GitHub Pages
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: operator-run-pages
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install publication dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
+
+      - name: Download prepared run pages
+        uses: actions/download-artifact@v7
+        with:
+          name: operator-run-pages
+          path: ${{ runner.temp }}/operator-run-candidate
+
+      - name: Merge run pages with the latest Pages index
+        id: publish
+        run: |
+          set -euo pipefail
+          PYTHONPATH=.github/scripts python3 -m publish_operator_run \
+            --candidate "$RUNNER_TEMP/operator-run-candidate" \
+            --pages operator-run-pages \
+            --deploy operator-runs-deploy \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Publish run pages
+        if: steps.publish.outputs.ready == 'true'
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: gh-pages
+          folder: operator-runs-deploy
+          clean: false
+          force: false
+
+      - name: Link to published runs
+        if: steps.publish.outputs.ready == 'true'
+        run: |
+          echo '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)' >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: [prepare, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report preparation or publication failure
+        if: >-
+          needs.prepare.result != 'success' ||
+          needs.prepare.outputs.failed == 'true' ||
+          needs.publish.result == 'failure'
+        run: |
+          echo 'One or more operator runs could not be prepared or published.' >&2
+          exit 1
