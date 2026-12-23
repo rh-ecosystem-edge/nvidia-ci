@@ -16,6 +16,10 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: nno-pair-report-${{ github.ref }}
+  queue: max
+
 permissions:
   contents: read
 
@@ -131,6 +135,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       needs.report.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-gh-pages
+      queue: max
     permissions:
       contents: write
     steps:

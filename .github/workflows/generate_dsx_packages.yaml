@@ -19,6 +19,9 @@ jobs:
   update-packages:
     if: github.event_name != 'schedule' || github.repository == 'rh-ecosystem-edge/nvidia-ci'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh_pages_branch || 'gh-pages' }}
+      queue: max
     env:
       OUTPUT_DIR: output
     steps:
