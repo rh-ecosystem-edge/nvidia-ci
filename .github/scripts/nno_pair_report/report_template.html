@@ -131,7 +131,7 @@
   <main class="shell">
     <div class="topbar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>NNO CI <span class="muted">/ DOCA2</span></span></div>
-      <div class="topbar-links"><a href="index.html">&#8592; Back</a><a href="__MATRIX_FILE__">View matrix →</a><a href="__OTHER_FILE__">View __OTHER_LABEL__ explorer →</a></div>
+      <div class="topbar-links"><a href="index.html">&#8592; Back</a><a href="runs/" data-operator-runs-index hidden>All runs</a><a href="__MATRIX_FILE__">View matrix →</a><a href="__OTHER_FILE__">View __OTHER_LABEL__ explorer →</a></div>
     </div>
     <article class="report">
       <header class="hero">
@@ -162,7 +162,8 @@
   </main>
   <script>
     const report = __REPORT_DATA__;
-__DRIVER_VERSION_HELPERS__
+__REPORT_HELPERS__
+    showPublishedRunIndex();
     const mode = report.mode;
     let selectedKey = null;
     const $ = id => document.getElementById(id);
@@ -270,6 +271,7 @@ __DRIVER_VERSION_HELPERS__
       const source=$("detail-source"); source.replaceChildren();
       addText(source,"span","Result from ");
       addLink(source,`${run.source||run.kind} build ${run.build_id}`,run.prow_url);
+      addPublishedRunLink(source,run.build_id);
       addText(source,"span",` · ${run.job_name}`);
       addText(source,"span",` · ${resultTime(chosen)} · ${runs.length} execution${runs.length===1?"":"s"}`);
       const recency=$("detail-recency"); recency.replaceChildren();
@@ -314,6 +316,7 @@ __DRIVER_VERSION_HELPERS__
       for(const item of runs) {
         const li=addText(history,"li",""); const context=addText(li,"span","");
         addLink(context,`${item.build.run.kind} build ${item.build.run.build_id}`,item.build.run.prow_url);
+        addPublishedRunLink(context,item.build.run.build_id);
         addText(context,"small",`${item.pair.completed_at||item.build.run.started_at} · attempt ${item.pair.id}`);
         addText(li,"span",statusText(item.pair.status),item.pair.status==="passed"?"good-text":item.pair.status==="failed"?"bad-text":"muted");
       }
@@ -462,6 +465,7 @@ __DRIVER_VERSION_HELPERS__
       const list=$("unreported-list"); list.replaceChildren();
       for(const build of unreported) {
         const p=addText(list,"p",""); addLink(p,`${build.run.kind} build ${build.run.build_id}`,build.run.prow_url);
+        addPublishedRunLink(p,build.run.build_id);
         addText(p,"span",` · ${build.run.source||build.run.kind} · ${build.run.job_name} · ${build.run.status} · ${build.run.discovery?.outcome||"incomplete"} · ${build.run.discovery?.reason||build.run.discovery?.error||build.run.note||build.pairs.map(pair=>pair.note).filter(Boolean).join("; ")||"Validation did not complete"} · ${build.pairs.length} configured pair${build.pairs.length===1?"":"s"}`);
       }
     }
