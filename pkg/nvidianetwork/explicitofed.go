@@ -39,12 +39,17 @@ func ParseExplicitPrecompiledOFEDPullSpec(
 	return selected, nil
 }
 
+// RequiresManifestDigest reports whether the compact tag needs digest-based deployment.
+func (o *OFEDImage) RequiresManifestDigest() bool {
+	return compactOFEDRegexp.MatchString(o.Version)
+}
+
 // ExplicitPolicyTarget returns the policy version and expected driver pod image.
 func (o *OFEDImage) ExplicitPolicyTarget(manifestDigest string) (version, pullSpec string, err error) {
 	if manifestDigest != "" {
 		return manifestDigest, o.Repository + "/" + o.Image + "@" + manifestDigest, nil
 	}
-	if compactOFEDRegexp.MatchString(o.Version) {
+	if o.RequiresManifestDigest() {
 		return "", "", fmt.Errorf("compact OFED version %q requires a resolved manifest digest", o.Version)
 	}
 	return o.Version, o.PullSpec(), nil
