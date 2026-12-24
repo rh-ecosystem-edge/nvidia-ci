@@ -9,6 +9,7 @@ import (
 	"time"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	nvidiadrav1beta1 "github.com/NVIDIA/k8s-dra-driver-gpu/api/nvidia.com/resource/v1beta1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
@@ -50,6 +51,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	k8swait "k8s.io/apimachinery/pkg/util/wait"
 )
 
 var (
@@ -154,13 +156,29 @@ const (
 	nativeDRAMIGWorkloadTimeout = 2 * time.Minute
 )
 
-// createMIGResourceClaimTemplate creates a ResourceClaimTemplate in the given namespace
-// requesting a single device from the mig.nvidia.com DeviceClass, with no CEL selector
-// (i.e. "any available MIG device"). Per the DRA driver's own documentation, this exact
-// request shape is satisfied identically by a statically pre-sliced MIG partition or by
-// one the driver creates on demand when the DynamicMIG feature gate is enabled, so no
-// profile needs to be hardcoded here.
-func createMIGResourceClaimTemplate(namespace, name string) error {
+const (
+	// nativeDRACD* names the resources the "native-dra-compute-domain" It creates. The
+	// channel ResourceClaimTemplate is NOT created by the test: its name is only referenced
+	// in ComputeDomain.spec.channel.resourceClaimTemplate.name, and the DRA driver's
+	// compute-domain controller is the one that renders it (requesting the
+	// compute-domain-default-channel.nvidia.com DeviceClass).
+	nativeDRACDNamespace              = "native-dra-cd-test"
+	nativeDRACDComputeDomainName      = "native-dra-cd-domain"
+	nativeDRACDChannelTemplateName    = "native-dra-cd-channel-tpl"
+	nativeDRACDGPUClaimTemplateName   = "native-dra-cd-gpu-tpl"
+	nativeDRACDGPUClaimName           = "native-dra-cd-gpu-claim"
+	nativeDRACDChannelClaimName       = "native-dra-cd-channel-claim"
+	nativeDRACDPodName                = "native-dra-cd-pod"
+	nativeDRACDChannelTemplateTimeout = 2 * time.Minute
+	nativeDRACDDaemonPodTimeout       = 2 * time.Minute
+
+	nativeDRACDWorkloadTimeout = 5 * time.Minute
+)
+
+// createDeviceResourceClaimTemplate creates a ResourceClaimTemplate in the given
+// namespace requesting a single device from the given DeviceClass, with no CEL
+// selector (i.e. "any available device of that class").
+func createDeviceResourceClaimTemplate(namespace, name, requestName, deviceClassName string) error {
 	rct := &resourcev1.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -171,9 +189,9 @@ func createMIGResourceClaimTemplate(namespace, name string) error {
 				Devices: resourcev1.DeviceClaim{
 					Requests: []resourcev1.DeviceRequest{
 						{
-							Name: "mig",
+							Name: requestName,
 							Exactly: &resourcev1.ExactDeviceRequest{
-								DeviceClassName: nvidiagpu.MIGDeviceClassName,
+								DeviceClassName: deviceClassName,
 							},
 						},
 					},
@@ -187,6 +205,16 @@ func createMIGResourceClaimTemplate(namespace, name string) error {
 		Create(context.TODO(), rct, metav1.CreateOptions{})
 
 	return err
+}
+
+// createMIGResourceClaimTemplate creates a ResourceClaimTemplate in the given namespace
+// requesting a single device from the mig.nvidia.com DeviceClass, with no CEL selector
+// (i.e. "any available MIG device"). Per the DRA driver's own documentation, this exact
+// request shape is satisfied identically by a statically pre-sliced MIG partition or by
+// one the driver creates on demand when the DynamicMIG feature gate is enabled, so no
+// profile needs to be hardcoded here.
+func createMIGResourceClaimTemplate(namespace, name string) error {
+	return createDeviceResourceClaimTemplate(namespace, name, "mig", nvidiagpu.MIGDeviceClassName)
 }
 
 var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
@@ -1409,6 +1437,208 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					"Ampere-generation GPUs, MIG mode must already be toggled on via a GPU reset before the "+
 					"DRA driver starts - DynamicMIG only manages partitions, not MIG mode itself)",
 				workloadBuilder.Error())
+		})
+
+		// This It builds on the "native DRA" It above: it validates the compute-domain
+		// capability of the GPU Operator-managed DRA driver
+		// (GPUCluster.spec.draDriver.computeDomains, enabled by default), instead of the
+		// standalone Helm-based suite in tests/dra/computedomain which predates the
+		// operator-managed DRA stack. It creates a ComputeDomain, waits for the DRA
+		// driver's compute-domain controller to render the channel ResourceClaimTemplate
+		// named by ComputeDomain.spec.channel.resourceClaimTemplate, then runs a VectorAdd
+		// pod that requests its GPU via a DRA claim (there is no device plugin under
+		// GPUCluster, so a nvidia.com/gpu limit would never be satisfied) and joins the
+		// compute domain through the channel claim. While the pod is alive (releasing the
+		// channel claim tears the daemon back down), it verifies the per-ComputeDomain
+		// daemon pod was deployed by the operator and that VectorAdd reported success. It
+		// must run in the same suite invocation as "native-dra" (e.g.
+		// TEST_LABELS='native-dra,native-dra-compute-domain') since it reuses the
+		// GPUCluster that It creates; it does not install/configure GPUCluster or
+		// NVIDIADriver itself.
+		It("Validate a ComputeDomain workload under GPU Operator-managed DRA", Label("native-dra-compute-domain"), func() {
+			if !mig.IsLabelInFilter("native-dra-compute-domain") {
+				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test: 'native-dra-compute-domain' label not present in ginkgo label filter")
+				Skip("Test skipped: 'native-dra-compute-domain' label not present in ginkgo label filter")
+			}
+
+			By("Verify a ready GPUCluster exists (requires the 'native-dra' testcase to have run first)")
+
+			gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
+			if err != nil {
+				Skip(fmt.Sprintf("GPUCluster '%s' not found (%v); run with TEST_LABELS including both "+
+					"'native-dra' and 'native-dra-compute-domain' so the native-dra testcase deploys it first",
+					nvidiagpu.GPUClusterName, err))
+			}
+
+			if gpuClusterBuilder.Object.Status.State != "ready" {
+				Skip(fmt.Sprintf("GPUCluster '%s' is not ready (state=%q); the native-dra testcase must "+
+					"complete successfully before this testcase can run",
+					nvidiagpu.GPUClusterName, gpuClusterBuilder.Object.Status.State))
+			}
+
+			By("Verify the compute domain DeviceClasses are being served")
+
+			for _, deviceClassName := range []string{
+				nvidiagpu.ComputeDomainDaemonDeviceClassName,
+				nvidiagpu.ComputeDomainChannelDeviceClassName,
+			} {
+				served, err := check.DeviceClassServed(inittools.APIClient, deviceClassName)
+				Expect(err).ToNot(HaveOccurred(), "error checking '%s' DeviceClass availability: %v",
+					deviceClassName, err)
+
+				if !served {
+					Skip(fmt.Sprintf("'%s' DeviceClass is not being served; the DRA driver's computeDomains "+
+						"capability may not be deployed on this GPU Operator version (check "+
+						"GPUCluster.spec.draDriver.computeDomains.enabled)", deviceClassName))
+				}
+			}
+
+			By("Creating test namespace")
+
+			testNs := namespace.NewBuilder(inittools.APIClient, nativeDRACDNamespace)
+			testNs, err = testNs.Create()
+			Expect(err).ToNot(HaveOccurred(), "error creating test namespace '%s': %v", nativeDRACDNamespace, err)
+
+			DeferCleanup(func() error {
+				By("Cleaning up test namespace")
+
+				return testNs.DeleteAndWait(2 * time.Minute)
+			})
+
+			By("Creating ResourceClaimTemplate for the GPU claim")
+
+			err = createDeviceResourceClaimTemplate(nativeDRACDNamespace, nativeDRACDGPUClaimTemplateName,
+				"gpu", nvidiagpu.GPUDeviceClassName)
+			Expect(err).ToNot(HaveOccurred(), "error creating GPU ResourceClaimTemplate: %v", err)
+
+			By("Creating ComputeDomain resource")
+
+			computeDomain := &nvidiadrav1beta1.ComputeDomain{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nativeDRACDComputeDomainName,
+					Namespace: nativeDRACDNamespace,
+				},
+				Spec: nvidiadrav1beta1.ComputeDomainSpec{
+					NumNodes: 0,
+					Channel: &nvidiadrav1beta1.ComputeDomainChannelSpec{
+						ResourceClaimTemplate: nvidiadrav1beta1.ComputeDomainResourceClaimTemplate{
+							Name: nativeDRACDChannelTemplateName,
+						},
+					},
+				},
+			}
+
+			err = inittools.APIClient.Create(context.TODO(), computeDomain)
+			Expect(err).ToNot(HaveOccurred(), "error creating ComputeDomain: %v", err)
+			computeDomainUID := string(computeDomain.UID)
+
+			DeferCleanup(func() error {
+				By("Deleting ComputeDomain")
+
+				return inittools.APIClient.Delete(context.TODO(), computeDomain)
+			})
+
+			glog.V(gpuparams.GpuLogLevel).Infof("Created ComputeDomain: %s/%s with UID: %s",
+				nativeDRACDNamespace, nativeDRACDComputeDomainName, computeDomainUID)
+
+			By("Waiting for the compute-domain controller to render the channel ResourceClaimTemplate")
+
+			err = k8swait.PollUntilContextTimeout(context.TODO(), 5*time.Second, nativeDRACDChannelTemplateTimeout, true,
+				func(ctx context.Context) (bool, error) {
+					_, err := inittools.APIClient.K8sClient.ResourceV1().
+						ResourceClaimTemplates(nativeDRACDNamespace).
+						Get(ctx, nativeDRACDChannelTemplateName, metav1.GetOptions{})
+					if err != nil {
+						// Not created (yet) by the compute-domain controller; keep polling.
+						return false, nil //nolint:nilerr
+					}
+
+					return true, nil
+				})
+			Expect(err).ToNot(HaveOccurred(),
+				"channel ResourceClaimTemplate '%s' was not rendered by the compute-domain controller "+
+					"within %v: %v", nativeDRACDChannelTemplateName, nativeDRACDChannelTemplateTimeout, err)
+
+			By("Creating VectorAdd pod with GPU and compute domain channel claims")
+
+			gpuClaimTemplateName := nativeDRACDGPUClaimTemplateName
+			channelClaimTemplateName := nativeDRACDChannelTemplateName
+			resourceClaims := []corev1.PodResourceClaim{
+				{
+					Name:                      nativeDRACDGPUClaimName,
+					ResourceClaimTemplateName: &gpuClaimTemplateName,
+				},
+				{
+					Name:                      nativeDRACDChannelClaimName,
+					ResourceClaimTemplateName: &channelClaimTemplateName,
+				},
+			}
+
+			podResources := corev1.ResourceRequirements{
+				Claims: []corev1.ResourceClaim{
+					{Name: nativeDRACDGPUClaimName},
+					{Name: nativeDRACDChannelClaimName},
+				},
+			}
+
+			vectorAdd := testworkloads.NewVectorAdd(nativeDRACDPodName).
+				WithResources(podResources).
+				WithResourceClaims(resourceClaims).
+				// Keep the pod alive after vectorAdd finishes: releasing the channel
+				// claim (pod exit) makes the compute-domain controller remove the node's
+				// ComputeDomain label, which tears the daemon DaemonSet pod back down.
+				// The daemon check below therefore runs while the pod is still alive.
+				WithCommand([]string{"/bin/sh", "-c", "/cuda-samples/vectorAdd && sleep 30"})
+
+			workloadBuilder := testworkloads.NewBuilder(inittools.APIClient, nativeDRACDNamespace, vectorAdd).Create()
+			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(), "error creating VectorAdd pod: %v",
+				workloadBuilder.Error())
+
+			By("Waiting for VectorAdd pod to run in the compute domain")
+
+			// The channel claim holds the pod in ContainerCreating until the local
+			// IMEX daemon for the ComputeDomain has started, so allow extra time on
+			// top of the plain GPU-allocation path.
+			workloadBuilder.WaitUntilRunning(nativeDRACDWorkloadTimeout)
+			Expect(workloadBuilder.Error()).ToNot(HaveOccurred(),
+				"VectorAdd pod did not run inside the compute domain: %v", workloadBuilder.Error())
+
+			By("Verifying the compute domain daemon pod exists in the GPUCluster operand namespace")
+
+			operandNamespace := gpuClusterBuilder.Object.Status.Namespace
+			labelSelector := fmt.Sprintf("%s=%s", nvidiagpu.ComputeDomainLabelKey, computeDomainUID)
+
+			// The daemon DaemonSet only schedules after the compute-domain controller
+			// labels the node with the ComputeDomain UID, which happens when the
+			// channel claim is allocated to that node - this can lag the workload pod
+			// itself, so poll instead of asserting immediately.
+			daemonPods := []*pod.Builder{}
+
+			err = k8swait.PollUntilContextTimeout(context.TODO(), 5*time.Second, nativeDRACDDaemonPodTimeout, true,
+				func(ctx context.Context) (bool, error) {
+					found, listErr := pod.List(inittools.APIClient, operandNamespace, metav1.ListOptions{
+						LabelSelector: labelSelector,
+					})
+					if listErr != nil {
+						// Transient listing error; keep polling.
+						return false, nil //nolint:nilerr
+					}
+
+					daemonPods = found
+
+					return len(found) > 0, nil
+				})
+			Expect(err).ToNot(HaveOccurred(),
+				"no pod with label selector '%s' found in namespace %s within %v: %v",
+				labelSelector, operandNamespace, nativeDRACDDaemonPodTimeout, err)
+			Expect(daemonPods).NotTo(BeEmpty(),
+				"expected at least one pod with label selector '%s' in namespace %s",
+				labelSelector, operandNamespace)
+
+			By("Validating VectorAdd success in the compute domain")
+
+			Expect(vectorAdd.CheckSuccess(workloadBuilder)).To(Succeed(),
+				"VectorAdd did not report success inside the compute domain")
 		})
 
 		It("Validate GPU functionality after worker node reboot", Label("reboot"), func() {
