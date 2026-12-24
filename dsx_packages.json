@@ -3,7 +3,7 @@
     {
       "name": "cloud-infra-chart",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/cloud-infra-chart",
-      "updated_at": "2026-12-21T14:15:34Z",
+      "updated_at": "2026-12-23T06:31:21Z",
       "component_group": "",
       "type": "chart"
     },
@@ -52,7 +52,7 @@
     {
       "name": "infra-controller-ntp",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/infra-controller-ntp",
-      "updated_at": "2026-12-15T16:26:51Z",
+      "updated_at": "2026-12-23T06:34:12Z",
       "component_group": "infra-controller",
       "type": "container"
     },
@@ -122,17 +122,17 @@
     {
       "name": "site-infra-chart",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/site-infra-chart",
-      "updated_at": "2026-12-21T14:15:39Z",
+      "updated_at": "2026-12-23T06:31:23Z",
       "component_group": "",
       "type": "chart"
     },
     {
       "name": "unbound",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/unbound",
-      "updated_at": "2026-12-15T16:25:45Z",
+      "updated_at": "2026-12-23T06:34:19Z",
       "component_group": "infra-controller",
       "type": "container"
     }
   ],
-  "updated": "2026-12-23T06:08:50Z"
+  "updated": "2026-12-24T06:08:49Z"
 }
