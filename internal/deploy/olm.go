@@ -15,8 +15,6 @@ import (
 	apiwait "k8s.io/apimachinery/pkg/util/wait"
 )
 
-// Default timeouts/poll intervals used by InstallOperatorFromCatalog when the corresponding
-// OLMInstallConfig field is left at its zero value.
 const (
 	defaultDeploymentCreationCheckInterval = 30 * time.Second
 	defaultDeploymentCreationTimeout       = 4 * time.Minute
@@ -25,39 +23,33 @@ const (
 	defaultInstalledCSVTimeout             = 5 * time.Minute
 	defaultCSVSucceededCheckInterval       = 60 * time.Second
 	defaultCSVSucceededTimeout             = 15 * time.Minute
+	defaultBundleDeploymentTimeout         = 5 * time.Minute
 )
 
-// OLMInstallConfig describes the parameters needed to install an operator via OLM
-// (Namespace + OperatorGroup + Subscription) from a catalog source, and to wait for its
-// Deployment and ClusterServiceVersion to become ready. It covers only the common
-// catalog-source install path: it does not support bundle-based deployment or creating a
-// custom CatalogSource from a fallback index image.
+// OLMInstallConfig describes the parameters needed to install an operator from
+// either a catalog source or a bundle image, and to wait for its Deployment
+// and ClusterServiceVersion to become ready.
 type OLMInstallConfig struct {
-	// Namespace is the namespace in which the operator, OperatorGroup and Subscription are
-	// created. Created (and labeled with NamespaceLabels) if it does not already exist.
 	Namespace string
-	// NamespaceLabels are labels applied to Namespace when it is created by this call.
-	NamespaceLabels map[string]string
-	// OperatorGroupName is the name of the OperatorGroup to create in Namespace.
-	OperatorGroupName string
-	// SubscriptionName is the name of the Subscription to create in Namespace.
-	SubscriptionName string
-	// PackageName is the operator package name (e.g. "gpu-operator-certified").
-	PackageName string
-	// CatalogSource and CatalogSourceNamespace identify where the package is published.
+	// NamespaceLabels are labels applied to Namespace when it is created.
+	NamespaceLabels        map[string]string
+	OperatorGroupName      string
+	SubscriptionName       string
+	PackageName            string
 	CatalogSource          string
 	CatalogSourceNamespace string
-	// Channel is the subscription channel to subscribe to. It must be resolved by the
-	// caller (e.g. via olm.PullPackageManifestByCatalog) before calling this function; it
-	// cannot be left empty.
-	Channel string
-	// InstallPlanApproval controls how the Subscription's InstallPlan is approved.
+	// Channel is the subscription channel. It is required for catalog installs.
+	Channel             string
 	InstallPlanApproval operatorsv1alpha1.Approval
-	// DeploymentName is the name of the operator Deployment to wait for.
-	DeploymentName string
+	DeploymentName      string
 
-	// The following fields override the corresponding default timeout/poll interval when set
-	// to a positive value.
+	// DeployFromBundle selects the bundle-image installation path.
+	DeployFromBundle bool
+	// BundleImage is the exact operator bundle image to install.
+	BundleImage string
+	// BundleDeploymentTimeout overrides the default operator-sdk timeout.
+	BundleDeploymentTimeout time.Duration
+
 	DeploymentCreationCheckInterval time.Duration
 	DeploymentCreationTimeout       time.Duration
 	DeploymentReadyTimeout          time.Duration
@@ -67,33 +59,31 @@ type OLMInstallConfig struct {
 	CSVSucceededTimeout             time.Duration
 }
 
-// OLMInstallResult captures the objects created/observed by InstallOperatorFromCatalog, so
-// that callers can both inspect them (e.g. to build alm-examples-derived CRs) and tear them
-// down again.
+// OLMInstallResult captures the objects created or observed by InstallOperator.
 type OLMInstallResult struct {
 	NamespaceBuilder     *namespace.Builder
 	OperatorGroupBuilder *olm.OperatorGroupBuilder
 	SubscriptionBuilder  *olm.SubscriptionBuilder
 	CSVBuilder           *olm.ClusterServiceVersionBuilder
-	// AlmExamples is the raw 'alm-examples' annotation content of the installed CSV.
+	// AlmExamples is the raw alm-examples annotation from the installed CSV.
 	AlmExamples string
 }
 
-// InstallOperatorFromCatalog installs an operator via OLM from a catalog source: it ensures
-// the target namespace exists, creates an OperatorGroup and a Subscription, waits for the
-// operator Deployment to be created and ready, waits for the resulting CSV to succeed, and
-// returns the CSV's alm-examples along with the builders for every object it created so the
-// caller can perform its own teardown.
-func InstallOperatorFromCatalog(apiClient *clients.Settings, logLevel glog.Level,
+// InstallOperator installs an operator from a catalog source or a bundle image.
+// It returns the installed CSV and its alm-examples so callers can create the
+// operator's custom resources.
+func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	cfg OLMInstallConfig) (*OLMInstallResult, error) {
-	if cfg.Channel == "" {
+	if cfg.DeployFromBundle && cfg.BundleImage == "" {
+		return nil, fmt.Errorf("OLMInstallConfig.BundleImage must not be empty")
+	}
+	if !cfg.DeployFromBundle && cfg.Channel == "" {
 		return nil, fmt.Errorf("OLMInstallConfig.Channel must not be empty")
 	}
 
 	result := &OLMInstallResult{}
 
 	glog.V(logLevel).Infof("Ensuring namespace %q exists", cfg.Namespace)
-
 	nsBuilder := namespace.NewBuilder(apiClient, cfg.Namespace)
 	if nsBuilder.Exists() {
 		glog.V(logLevel).Infof("Namespace %q already exists", cfg.Namespace)
@@ -102,9 +92,7 @@ func InstallOperatorFromCatalog(apiClient *clients.Settings, logLevel glog.Level
 		if err != nil {
 			return result, fmt.Errorf("failed to create namespace %q: %w", cfg.Namespace, err)
 		}
-
 		nsBuilder = createdNsBuilder
-
 		if len(cfg.NamespaceLabels) > 0 {
 			nsBuilder, err = nsBuilder.WithMultipleLabels(cfg.NamespaceLabels).Update()
 			if err != nil {
@@ -112,55 +100,53 @@ func InstallOperatorFromCatalog(apiClient *clients.Settings, logLevel glog.Level
 			}
 		}
 	}
-
 	result.NamespaceBuilder = nsBuilder
 
-	glog.V(logLevel).Infof("Ensuring OperatorGroup %q exists in namespace %q", cfg.OperatorGroupName, cfg.Namespace)
-
-	ogBuilder := olm.NewOperatorGroupBuilder(apiClient, cfg.OperatorGroupName, cfg.Namespace)
-	if ogBuilder.Exists() {
-		glog.V(logLevel).Infof("OperatorGroup %q already exists", cfg.OperatorGroupName)
-	} else {
-		createdOgBuilder, err := ogBuilder.Create()
-		if err != nil {
-			return result, fmt.Errorf("failed to create OperatorGroup %q: %w", cfg.OperatorGroupName, err)
+	if cfg.DeployFromBundle {
+		bundleTimeout := durationOrDefault(cfg.BundleDeploymentTimeout, defaultBundleDeploymentTimeout)
+		glog.V(logLevel).Infof("Installing operator bundle %q in namespace %q", cfg.BundleImage, cfg.Namespace)
+		deployer := NewDeploy(apiClient)
+		if err := deployer.DeployBundle(logLevel, &BundleConfig{BundleImage: cfg.BundleImage},
+			cfg.Namespace, bundleTimeout); err != nil {
+			return result, fmt.Errorf("failed to install operator bundle %q: %w", cfg.BundleImage, err)
 		}
-
-		ogBuilder = createdOgBuilder
-	}
-
-	result.OperatorGroupBuilder = ogBuilder
-
-	glog.V(logLevel).Infof("Ensuring Subscription %q exists in namespace %q (catalogSource=%q, channel=%q)",
-		cfg.SubscriptionName, cfg.Namespace, cfg.CatalogSource, cfg.Channel)
-
-	subBuilder := olm.NewSubscriptionBuilder(apiClient, cfg.SubscriptionName, cfg.Namespace,
-		cfg.CatalogSource, cfg.CatalogSourceNamespace, cfg.PackageName)
-	subBuilder.WithChannel(cfg.Channel)
-	subBuilder.WithInstallPlanApproval(cfg.InstallPlanApproval)
-
-	if subBuilder.Exists() {
-		glog.V(logLevel).Infof("Subscription %q already exists in namespace %q", cfg.SubscriptionName, cfg.Namespace)
 	} else {
-		createdSubBuilder, err := subBuilder.Create()
-		if err != nil {
-			return result, fmt.Errorf("failed to create Subscription %q: %w", cfg.SubscriptionName, err)
+		glog.V(logLevel).Infof("Ensuring OperatorGroup %q exists in namespace %q", cfg.OperatorGroupName, cfg.Namespace)
+		ogBuilder := olm.NewOperatorGroupBuilder(apiClient, cfg.OperatorGroupName, cfg.Namespace)
+		if ogBuilder.Exists() {
+			glog.V(logLevel).Infof("OperatorGroup %q already exists", cfg.OperatorGroupName)
+		} else {
+			createdOgBuilder, err := ogBuilder.Create()
+			if err != nil {
+				return result, fmt.Errorf("failed to create OperatorGroup %q: %w", cfg.OperatorGroupName, err)
+			}
+			ogBuilder = createdOgBuilder
 		}
+		result.OperatorGroupBuilder = ogBuilder
 
-		subBuilder = createdSubBuilder
+		glog.V(logLevel).Infof("Ensuring Subscription %q exists in namespace %q", cfg.SubscriptionName, cfg.Namespace)
+		subBuilder := olm.NewSubscriptionBuilder(apiClient, cfg.SubscriptionName, cfg.Namespace,
+			cfg.CatalogSource, cfg.CatalogSourceNamespace, cfg.PackageName)
+		subBuilder.WithChannel(cfg.Channel)
+		subBuilder.WithInstallPlanApproval(cfg.InstallPlanApproval)
+		if subBuilder.Exists() {
+			glog.V(logLevel).Infof("Subscription %q already exists", cfg.SubscriptionName)
+		} else {
+			createdSubBuilder, err := subBuilder.Create()
+			if err != nil {
+				return result, fmt.Errorf("failed to create Subscription %q: %w", cfg.SubscriptionName, err)
+			}
+			subBuilder = createdSubBuilder
+		}
+		result.SubscriptionBuilder = subBuilder
 	}
-
-	result.SubscriptionBuilder = subBuilder
 
 	deploymentCreationCheckInterval := durationOrDefault(cfg.DeploymentCreationCheckInterval, defaultDeploymentCreationCheckInterval)
 	deploymentCreationTimeout := durationOrDefault(cfg.DeploymentCreationTimeout, defaultDeploymentCreationTimeout)
 	deploymentReadyTimeout := durationOrDefault(cfg.DeploymentReadyTimeout, defaultDeploymentReadyTimeout)
-	csvCheckInterval := durationOrDefault(cfg.CSVSucceededCheckInterval, defaultCSVSucceededCheckInterval)
-	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
 
 	glog.V(logLevel).Infof("Waiting up to %s for Deployment %q to be created in namespace %q",
 		deploymentCreationTimeout, cfg.DeploymentName, cfg.Namespace)
-
 	if !wait.DeploymentCreated(apiClient, cfg.DeploymentName, cfg.Namespace,
 		deploymentCreationCheckInterval, deploymentCreationTimeout) {
 		return result, fmt.Errorf("timed out waiting for Deployment %q to be created in namespace %q",
@@ -172,7 +158,6 @@ func InstallOperatorFromCatalog(apiClient *clients.Settings, logLevel glog.Level
 		return result, fmt.Errorf("failed to pull Deployment %q in namespace %q: %w",
 			cfg.DeploymentName, cfg.Namespace, err)
 	}
-
 	if !operatorDeployment.IsReady(deploymentReadyTimeout) {
 		return result, fmt.Errorf("deployment %q in namespace %q did not become ready within %s",
 			cfg.DeploymentName, cfg.Namespace, deploymentReadyTimeout)
@@ -180,79 +165,165 @@ func InstallOperatorFromCatalog(apiClient *clients.Settings, logLevel glog.Level
 
 	installedCSVCheckInterval := durationOrDefault(cfg.InstalledCSVCheckInterval, defaultInstalledCSVCheckInterval)
 	installedCSVTimeout := durationOrDefault(cfg.InstalledCSVTimeout, defaultInstalledCSVTimeout)
+	csvCheckInterval := durationOrDefault(cfg.CSVSucceededCheckInterval, defaultCSVSucceededCheckInterval)
+	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
 
-	glog.V(logLevel).Infof("Waiting up to %s for Subscription %q to report an installed CSV",
-		installedCSVTimeout, cfg.SubscriptionName)
-
-	csvName, err := waitForInstalledCSV(apiClient, cfg.SubscriptionName, cfg.Namespace,
-		installedCSVCheckInterval, installedCSVTimeout)
-	if err != nil {
-		return result, fmt.Errorf("failed to determine the CSV installed by Subscription %q in namespace %q: %w",
-			cfg.SubscriptionName, cfg.Namespace, err)
+	var csvBuilder *olm.ClusterServiceVersionBuilder
+	if cfg.DeployFromBundle {
+		csvBuilder, err = waitForBundleCSV(apiClient, cfg.BundleImage, cfg.PackageName, cfg.Namespace,
+			installedCSVCheckInterval, installedCSVTimeout)
+		if err != nil {
+			return result, err
+		}
+	} else {
+		csvName, err := waitForCatalogCSV(apiClient, cfg.SubscriptionName, cfg.Namespace,
+			installedCSVCheckInterval, installedCSVTimeout)
+		if err != nil {
+			return result, err
+		}
+		csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+		if err != nil {
+			return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
+		}
 	}
 
-	glog.V(logLevel).Infof("Waiting up to %s for CSV %q to reach the Succeeded phase", csvTimeout, csvName)
-
-	if err := wait.CSVSucceeded(apiClient, csvName, cfg.Namespace, csvCheckInterval, csvTimeout); err != nil {
-		return result, fmt.Errorf("CSV %q in namespace %q did not succeed: %w", csvName, cfg.Namespace, err)
+	glog.V(logLevel).Infof("Waiting up to %s for CSV %q to reach the Succeeded phase",
+		csvTimeout, csvBuilder.Definition.Name)
+	if err := wait.CSVSucceeded(apiClient, csvBuilder.Definition.Name, cfg.Namespace, csvCheckInterval, csvTimeout); err != nil {
+		return result, fmt.Errorf("CSV %q in namespace %q did not succeed: %w",
+			csvBuilder.Definition.Name, cfg.Namespace, err)
 	}
 
-	csvBuilder, err := olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+	csvName := csvBuilder.Definition.Name
+	csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
 	if err != nil {
 		return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
 	}
-
 	result.CSVBuilder = csvBuilder
 
 	almExamples, err := csvBuilder.GetAlmExamples()
 	if err != nil {
 		return result, fmt.Errorf("failed to get alm-examples from CSV %q: %w", csvName, err)
 	}
-
 	result.AlmExamples = almExamples
 
 	return result, nil
 }
 
-// waitForInstalledCSV polls the named Subscription until its status reports an installed CSV
-// (Status.InstalledCSV) and returns that CSV's name. Listing every CSV in the namespace and
-// expecting exactly one is not reliable: the namespace may legitimately contain other CSVs
-// (e.g. left over from a previous install, or installed by something else), so the
-// Subscription's own status is the authoritative source for which CSV it actually installed.
-// A freshly created Subscription can take a short while for OLM to resolve an InstallPlan and
-// populate this field, hence the poll.
-func waitForInstalledCSV(apiClient *clients.Settings, subName, subNamespace string,
+// waitForCatalogCSV polls the Subscription until OLM reports the CSV it installed.
+// The Subscription is the authoritative source for catalog installs, and its status and
+// conditions are included in timeout diagnostics.
+func waitForCatalogCSV(apiClient *clients.Settings, subscriptionName, subscriptionNamespace string,
 	pollInterval, timeout time.Duration) (string, error) {
-	var installedCSV string
+	var (
+		installedCSV        string
+		lastSubscription    *operatorsv1alpha1.Subscription
+		lastSubscriptionErr error
+	)
 
 	err := apiwait.PollUntilContextTimeout(
-		context.TODO(), pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
-			subBuilder, err := olm.PullSubscription(apiClient, subName, subNamespace)
+		context.TODO(), pollInterval, timeout, true, func(context.Context) (bool, error) {
+			subscriptionBuilder, err := olm.PullSubscription(apiClient, subscriptionName, subscriptionNamespace)
 			if err != nil {
-				glog.V(100).Infof("Subscription %q pull from cluster error: %s", subName, err)
-
+				lastSubscriptionErr = err
 				return false, nil
 			}
 
-			if subBuilder.Object.Status.InstalledCSV == "" {
-				glog.V(100).Infof("Subscription %q has not yet reported an installed CSV", subName)
+			lastSubscriptionErr = nil
+			lastSubscription = subscriptionBuilder.Object
 
+			if subscriptionBuilder.Object.Status.InstalledCSV == "" {
 				return false, nil
 			}
 
-			installedCSV = subBuilder.Object.Status.InstalledCSV
-
+			installedCSV = subscriptionBuilder.Object.Status.InstalledCSV
 			return true, nil
 		})
+	if err != nil {
+		lastErr := "none"
+		if lastSubscriptionErr != nil {
+			lastErr = lastSubscriptionErr.Error()
+		}
 
-	return installedCSV, err
+		return "", fmt.Errorf("timed out waiting for Subscription %q in namespace %q to report InstalledCSV: %w; "+
+			"last Subscription pull error: %s; Subscription status: %s",
+			subscriptionName, subscriptionNamespace, err, lastErr, subscriptionDiagnostics(lastSubscription))
+	}
+
+	return installedCSV, nil
 }
 
-// durationOrDefault returns d if it is positive, or def otherwise.
+// waitForBundleCSV polls for the CSV created by operator-sdk run bundle. Bundle installs do
+// not provide a Subscription owned by this suite, so direct CSV discovery is the available
+// integration signal.
+func waitForBundleCSV(apiClient *clients.Settings, bundleImage, packageName, namespace string,
+	pollInterval, timeout time.Duration) (*olm.ClusterServiceVersionBuilder, error) {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+
+	for {
+		csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+			switch len(csvBuilders) {
+			case 1:
+				return csvBuilders[0], nil
+			case 0:
+			default:
+				return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d",
+					packageName, namespace, len(csvBuilders))
+			}
+		}
+
+		if time.Now().After(deadline) {
+			lastErrText := "none"
+			if lastErr != nil {
+				lastErrText = lastErr.Error()
+			}
+
+			return nil, fmt.Errorf("timed out waiting for a %q CSV in namespace %q after installing bundle %q: "+
+				"last CSV list error: %s", packageName, namespace, bundleImage, lastErrText)
+		}
+
+		time.Sleep(pollInterval)
+	}
+}
+
+func subscriptionDiagnostics(subscription *operatorsv1alpha1.Subscription) string {
+	if subscription == nil {
+		return "unavailable"
+	}
+
+	status := subscription.Status
+	diagnostics := fmt.Sprintf(
+		"currentCSV=%q, installedCSV=%q, state=%q, reason=%q, installPlanGeneration=%d",
+		status.CurrentCSV, status.InstalledCSV, status.State, status.Reason, status.InstallPlanGeneration,
+	)
+
+	if status.InstallPlanRef != nil {
+		diagnostics += fmt.Sprintf(", installPlanRef=%s/%s", status.InstallPlanRef.Namespace,
+			status.InstallPlanRef.Name)
+	}
+
+	if len(status.Conditions) == 0 {
+		diagnostics += ", conditions=none"
+	} else {
+		for i, condition := range status.Conditions {
+			diagnostics += fmt.Sprintf(
+				", condition[%d]=%s/%s reason=%q message=%q",
+				i, condition.Type, condition.Status, condition.Reason, condition.Message,
+			)
+		}
+	}
+
+	return diagnostics
+}
+
 func durationOrDefault(d, def time.Duration) time.Duration {
 	if d <= 0 {
 		return def
 	}
-
 	return d
 }

@@ -90,9 +90,7 @@ func NodeWithLabel(apiClient *clients.Settings, nodeLabel string, nodeSelector m
 		}
 	}
 
-	err = fmt.Errorf("could not find one node with label '%s' set to true", nodeLabel)
-
-	return false, err
+	return false, nil
 }
 
 // NFDDeploymentsReady verifies if NFD Operator and Operand deployments are ready in the openshift-nfd namespace.

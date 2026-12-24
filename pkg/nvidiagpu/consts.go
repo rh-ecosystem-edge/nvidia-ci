@@ -5,20 +5,19 @@ import "time"
 const (
 	NvidiaGPUNamespace = "nvidia-gpu-operator"
 
-	NvidiaGPULabel                   = "feature.node.kubernetes.io/pci-10de.present"
-	GPUPresentLabel                  = "nvidia.com/gpu.present"
-	GPUCapacityKey                   = "nvidia.com/gpu"
-	DevicePluginLabel                = "app=nvidia-device-plugin-daemonset"
-	DriverComponentLabelSelector     = "app.kubernetes.io/component=nvidia-driver"
-	OperatorGroupName                = "gpu-og"
-	OperatorDeployment               = "gpu-operator"
-	SubscriptionName                 = "gpu-subscription"
-	SubscriptionNamespace            = "nvidia-gpu-operator"
-	CatalogSourceDefault             = "certified-operators"
-	CatalogSourceNamespace           = "openshift-marketplace"
-	Package                          = "gpu-operator-certified"
-	ClusterPolicyName                = "gpu-cluster-policy"
-	OperatorDefaultMasterBundleImage = "ghcr.io/nvidia/gpu-operator/gpu-operator-bundle:main-latest"
+	NFDNvidiaPCIPresentLabel     = "feature.node.kubernetes.io/pci-10de.present"
+	GPUPresentLabel              = "nvidia.com/gpu.present"
+	GPUCapacityKey               = "nvidia.com/gpu"
+	DevicePluginLabel            = "app=nvidia-device-plugin-daemonset"
+	DriverComponentLabelSelector = "app.kubernetes.io/component=nvidia-driver"
+	OperatorGroupName            = "gpu-og"
+	OperatorDeployment           = "gpu-operator"
+	SubscriptionName             = "gpu-subscription"
+	SubscriptionNamespace        = "nvidia-gpu-operator"
+	CatalogSourceDefault         = "certified-operators"
+	CatalogSourceNamespace       = "openshift-marketplace"
+	Package                      = "gpu-operator-certified"
+	ClusterPolicyName            = "gpu-cluster-policy"
 
 	// GPUClusterName is the required metadata.name of the singleton GPUCluster CR (the
 	// GPU Operator's DRA-based software-enablement stack, introduced in GPU Operator
@@ -31,16 +30,6 @@ const (
 	GPUClusterAPIGroup   = "nvidia.com"
 	GPUClusterAPIVersion = "v1alpha1"
 	GPUClusterResource   = "gpuclusters"
-
-	// NativeDRAOwnerLabelKey/NativeDRAOwnerLabelValue mark an NVIDIADriver object as created
-	// by this test suite's native-dra testcase. NVIDIADriver has no enforced/well-known name
-	// (unlike GPUCluster), so cleanup code that needs to discover an instance by listing
-	// (e.g. a standalone cleanup run in a separate process that doesn't have the exact name in
-	// memory) must scope that list to this label, never list unfiltered: an unfiltered list
-	// would also match - and risk deleting - a cluster's pre-existing native DRA installation
-	// that this suite never created.
-	NativeDRAOwnerLabelKey   = "nvidia-ci.rh-ecosystem-edge.io/created-by"
-	NativeDRAOwnerLabelValue = "native-dra-test"
 
 	// MIGDeviceClassName is the DeviceClass (resource.k8s.io) the NVIDIA DRA driver's GPU
 	// kubelet-plugin publishes for MIG-sliced devices, whether the MIG partitions were
