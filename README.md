@@ -359,8 +359,8 @@ setup-only manual run.
 4. Creates a minimal `NVIDIADriver` and a minimal `GPUCluster` custom resource, built directly
    from the CSV's `alm-examples` (the operator's own suggested minimal samples), and waits for
    both to reach the `ready` state.
-5. Validates GPU functionality by executing `nvidia-smi` inside the driver pod(s) rendered by
-   `NVIDIADriver`.
+5. Validates GPU allocation by creating a whole-GPU DRA `ResourceClaim` and running a
+   VectorAdd workload through it.
 
 #### Steps to run the GPUCluster testcase:
 

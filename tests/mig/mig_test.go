@@ -23,7 +23,7 @@ var (
 
 	WorkerNodeSelector = map[string]string{
 		inittools.GeneralConfig.WorkerLabel: "",
-		nvidiagpu.NvidiaGPULabel:            "true",
+		nvidiagpu.NFDNvidiaPCIPresentLabel:  "true",
 	}
 
 	BurnImageName = map[string]string{

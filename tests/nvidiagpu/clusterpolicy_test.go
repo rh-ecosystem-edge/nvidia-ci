@@ -11,16 +11,12 @@ import (
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/networkparams"
-
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
 	_ "github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/machine"
-
 	nfd "github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
@@ -34,8 +30,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 
 	"github.com/operator-framework/api/pkg/operators/v1alpha1"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
@@ -56,7 +50,7 @@ var (
 
 	WorkerNodeSelector = map[string]string{
 		inittools.GeneralConfig.WorkerLabel: "",
-		nvidiagpu.NvidiaGPULabel:            "true",
+		nvidiagpu.NFDNvidiaPCIPresentLabel:  "true",
 	}
 
 	BurnImageName = map[string]string{
@@ -79,28 +73,16 @@ var (
 	workerMachineSetLabel       = "machine.openshift.io/cluster-api-machine-role"
 
 	// NvidiaGPUConfig provides access to general configuration parameters.
-	nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig
-	nfdConfig       *internalNFD.NFDConfig
-
-	ScaleCluster  = false
-	CatalogSource = UndefinedValue
-
-	CustomCatalogSource = UndefinedValue
-
-	createGPUCustomCatalogsource = false
-
-	CustomCatalogsourceIndexImage = UndefinedValue
-
-	SubscriptionChannel        = UndefinedValue
-	DefaultSubscriptionChannel = UndefinedValue
-	OperatorUpgradeToChannel   = UndefinedValue
-	cleanupAfterTest           = true
-	deployFromBundle           = false
-	operatorBundleImage        = ""
-	CurrentCSV                 = ""
-	CurrentCSVVersion          = ""
-	clusterArchitecture        = UndefinedValue
-	labelsToCheck              = []string{}
+	nvidiaGPUConfig          = nvidiagpuconfig.NewNvidiaGPUConfig()
+	nfdConfig                *internalNFD.NFDConfig
+	ScaleCluster             = false
+	OperatorUpgradeToChannel = UndefinedValue
+	cleanupAfterTest         = true
+	CurrentCSV               = ""
+	CurrentCSVVersion        = ""
+	clusterArchitecture      = UndefinedValue
+	labelsToCheck            = []string{}
+	gpuNodeFound             bool
 	// scaledGPUMachineSet is set when Deploy creates a GPU MachineSet (ScaleCluster).
 	// Deferred Deploy cleanup may keep it for Ordered siblings; BeforeAll DeferCleanup
 	// (CleanupAfterAll) deletes it for the plain gpu / nvidia-ci:gpu path when
@@ -115,9 +97,6 @@ const (
 )
 
 var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
-
-	nvidiaGPUConfig = nvidiagpuconfig.NewNvidiaGPUConfig()
-
 	nfdConfig, _ = internalNFD.NewNFDConfig()
 
 	Context("DeployGpu", Label("deploy-gpu-with-dtk"), func() {
@@ -136,26 +115,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE"+
 					" is set to '%s', scaling cluster to add a GPU enabled machineset", nvidiaGPUConfig.InstanceType)
 				ScaleCluster = true
-			}
-
-			if nvidiaGPUConfig.CatalogSource == "" {
-				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_CATALOGSOURCE"+
-					" is not set, using default GPU catalogsource '%s'", nvidiagpu.CatalogSourceDefault)
-				CatalogSource = nvidiagpu.CatalogSourceDefault
-			} else {
-				CatalogSource = nvidiaGPUConfig.CatalogSource
-				glog.V(gpuparams.GpuLogLevel).Infof("GPU catalogsource now set to env variable "+
-					"NVIDIAGPU_CATALOGSOURCE value '%s'", CatalogSource)
-			}
-
-			if nvidiaGPUConfig.SubscriptionChannel == "" {
-				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_SUBSCRIPTION_CHANNEL" +
-					" is not set, will deploy latest channel")
-				SubscriptionChannel = UndefinedValue
-			} else {
-				SubscriptionChannel = nvidiaGPUConfig.SubscriptionChannel
-				glog.V(gpuparams.GpuLogLevel).Infof("GPU Subscription Channel now set to env variable "+
-					"NVIDIAGPU_SUBSCRIPTION_CHANNEL value '%s'", SubscriptionChannel)
 			}
 
 			if nvidiaGPUConfig.ClusterPolicyPatch == "" {
@@ -203,16 +162,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			if nvidiaGPUConfig.DeployFromBundle {
-				deployFromBundle = true
-				operatorBundleImage = nvidiaGPUConfig.BundleImage
-				Expect(operatorBundleImage).ToNot(BeEmpty(),
+				Expect(nvidiaGPUConfig.BundleImage).ToNot(BeEmpty(),
 					"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
-				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU Operator from bundle image '%s'",
-					operatorBundleImage)
-			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_DEPLOY_FROM_BUNDLE" +
-					" is set to false or is not set, will deploy GPU Operator from catalogsource")
-				deployFromBundle = false
 			}
 
 			if nvidiaGPUConfig.OperatorUpgradeToChannel == "" {
@@ -223,28 +174,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				OperatorUpgradeToChannel = nvidiaGPUConfig.OperatorUpgradeToChannel
 				glog.V(gpuparams.GpuLogLevel).Infof("GPU Operator Upgrade to channel now set to env variable "+
 					"NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL value '%s'", OperatorUpgradeToChannel)
-			}
-
-			if nvidiaGPUConfig.GPUFallbackCatalogsourceIndexImage != "" {
-				glog.V(gpuparams.GpuLogLevel).Infof("env variable "+
-					"NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE is set, and has value: '%s'",
-					nvidiaGPUConfig.GPUFallbackCatalogsourceIndexImage)
-
-				CustomCatalogsourceIndexImage = nvidiaGPUConfig.GPUFallbackCatalogsourceIndexImage
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting flag to create custom GPU operator catalogsource" +
-					" from fall back index image to True")
-
-				createGPUCustomCatalogsource = true
-
-				CustomCatalogSource = nvidiagpu.CatalogSourceDefault + "-custom"
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting custom GPU catalogsource name to '%s'",
-					CustomCatalogSource)
-
-			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting flag to create custom GPU operator catalogsource" +
-					" from fall back index image to False")
-				createGPUCustomCatalogsource = false
 			}
 
 			if nfdConfig.FallbackCatalogSourceIndexImage != "" {
@@ -280,6 +209,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
+			gpuNodeFound = verifyNFDAndNVIDIAPCIDevice()
 
 			// Parsing and logging the parameters for MIG testcases and nvidia-ci parameters
 			if mig.AnyLabelInFilter("single-mig", "mixed-mig", "time-slicing") || mig.IsFlagProvided("nvidia-ci.burntime") {
@@ -315,19 +245,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 		})
 
 		It("Deploy NVIDIA GPU Operator with DTK", Label("nvidia-ci:gpu"), func() {
-			nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(), inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
-
-			By("Check if at least one worker node is GPU enabled")
-			gpuNodeFound, _ := check.NodeWithLabel(inittools.APIClient, nvidiagpu.NvidiaGPULabel, inittools.GeneralConfig.WorkerLabelMap)
-
-			glog.V(gpuparams.GpuLogLevel).Infof("The check for Nvidia GPU label returned: %v", gpuNodeFound)
-
-			if !gpuNodeFound && !ScaleCluster {
-				glog.V(gpuparams.GpuLogLevel).Infof("Skipping test:  No GPUs were found on any node and flag " +
-					"to scale cluster and add a GPU machineset is set to false")
-				Skip("No GPU labeled worker nodes were found and not scaling current cluster")
-
-			} else if !gpuNodeFound && ScaleCluster {
+			if !gpuNodeFound && ScaleCluster {
 				By("Expand the OCP cluster using machineset instanceType from the env variable " +
 					"NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE")
 
@@ -406,127 +324,13 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("cluster architecture for GPU enabled worker node is: %s",
 				clusterArchitecture)
 
-			By("Resolve GPU Operator installation source")
-			if deployFromBundle {
-				Expect(operatorBundleImage).ToNot(BeEmpty(),
-					"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
-			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("Deploying GPU operator from catalogsource")
-
-				By("Check if GPU packagemanifest exists in GPU catalog")
-				glog.V(gpuparams.GpuLogLevel).Infof("Using GPU catalogsource '%s'", CatalogSource)
-
-				gpuPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(
-					inittools.APIClient,
-					nvidiagpu.Package,
-					nvidiagpu.CatalogSourceNamespace,
-					CatalogSource,
-				)
-				if err != nil {
-					glog.V(gpuparams.GpuLogLevel).Infof("Error trying to pull GPU packagemanifest '%s' from"+
-						" catalog '%s': '%v'", nvidiagpu.Package, CatalogSource, err.Error())
-				}
-
-				if gpuPkgManifestBuilderByCatalog == nil {
-					glog.V(gpuparams.GpuLogLevel).Infof("The GPU packagemanifest '%s' was not "+
-						"found in catalog '%s'", nvidiagpu.Package, CatalogSource)
-
-					if createGPUCustomCatalogsource {
-						glog.V(gpuparams.GpuLogLevel).Infof("Creating custom catalogsource '%s' for GPU Operator, "+
-							"with index image '%s'", CustomCatalogSource, CustomCatalogsourceIndexImage)
-
-						glog.V(gpuparams.GpuLogLevel).Infof("Deploying a custom GPU catalogsource '%s' with '%s' "+
-							"index image", CustomCatalogSource, CustomCatalogsourceIndexImage)
-
-						gpuCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
-							CustomCatalogSource, nvidiagpu.CatalogSourceNamespace, CustomCatalogsourceIndexImage,
-							nvidiagpu.CustomCatalogSourceDisplayName, nvidiagpu.CustomCatalogSourcePublisherName)
-
-						Expect(gpuCustomCatalogSourceBuilder).NotTo(BeNil(), "Failed to Initialize "+
-							"CatalogSourceBuilder for custom GPU catalogsource '%s'", CustomCatalogSource)
-
-						createdGPUCustomCatalogSourceBuilder, err := gpuCustomCatalogSourceBuilder.Create()
-						glog.V(gpuparams.GpuLogLevel).Infof("Creating custom GPU Catalogsource builder object "+
-							"'%s'", createdGPUCustomCatalogSourceBuilder.Definition.Name)
-						Expect(err).ToNot(HaveOccurred(), "error creating custom GPU catalogsource "+
-							"builder Object name %s:  %v", CustomCatalogSource, err)
-
-						By(fmt.Sprintf("Sleep for %s to allow the GPU custom catalogsource to be created", nvidiagpu.CatalogSourceCreationDelay))
-						time.Sleep(nvidiagpu.CatalogSourceCreationDelay)
-
-						glog.V(gpuparams.GpuLogLevel).Infof("Wait up to %s for custom GPU catalogsource to be ready", nvidiagpu.CatalogSourceReadyTimeout)
-
-						Expect(createdGPUCustomCatalogSourceBuilder.IsReady(nvidiagpu.CatalogSourceReadyTimeout)).NotTo(BeFalse())
-
-						CatalogSource = createdGPUCustomCatalogSourceBuilder.Definition.Name
-
-						glog.V(gpuparams.GpuLogLevel).Infof("Custom GPU catalogsource '%s' is now ready",
-							createdGPUCustomCatalogSourceBuilder.Definition.Name)
-
-						gpuPkgManifestBuilderByCustomCatalog, err := olm.PullPackageManifestByCatalogWithTimeout(inittools.APIClient,
-							nvidiagpu.Package, nvidiagpu.CatalogSourceNamespace, CustomCatalogSource,
-							nvidiagpu.PackageManifestCheckInterval, nvidiagpu.PackageManifestTimeout)
-
-						Expect(err).ToNot(HaveOccurred(), "error getting GPU packagemanifest '%s' "+
-							"from custom catalog '%s':  %v", nvidiagpu.Package, CustomCatalogSource, err)
-
-						By("Get the GPU Default Channel from Packagemanifest")
-						DefaultSubscriptionChannel = gpuPkgManifestBuilderByCustomCatalog.Object.Status.DefaultChannel
-						glog.V(gpuparams.GpuLogLevel).Infof("GPU channel '%s' retrieved from packagemanifest "+
-							"of custom catalogsource '%s'", DefaultSubscriptionChannel, CustomCatalogSource)
-
-					} else {
-						Skip("gpu-operator-certified packagemanifest not found in default 'certified-operators'" +
-							"catalogsource, and flag to deploy custom GPU catalogsource is false")
-					}
-
-				} else {
-					glog.V(gpuparams.GpuLogLevel).Infof("GPU packagemanifest '%s' was found in"+
-						" catalog '%s'", gpuPkgManifestBuilderByCatalog.Object.Name, CatalogSource)
-
-					By("Get the GPU Default Channel from Packagemanifest")
-					DefaultSubscriptionChannel = gpuPkgManifestBuilderByCatalog.Object.Status.DefaultChannel
-					glog.V(gpuparams.GpuLogLevel).Infof("GPU channel '%s' was retrieved from GPU packagemanifest",
-						DefaultSubscriptionChannel)
-				}
-
-			}
-
 			By("Install GPU Operator")
-			subscriptionChannel := DefaultSubscriptionChannel
-			if SubscriptionChannel != UndefinedValue {
-				subscriptionChannel = SubscriptionChannel
-			}
-			installResult, err := deploy.InstallOperator(inittools.APIClient, gpuparams.GpuLogLevel, deploy.OLMInstallConfig{
-				Namespace:                       nvidiagpu.NvidiaGPUNamespace,
-				NamespaceLabels:                 commonNamespaceLabels,
-				OperatorGroupName:               nvidiagpu.OperatorGroupName,
-				SubscriptionName:                nvidiagpu.SubscriptionName,
-				PackageName:                     nvidiagpu.Package,
-				CatalogSource:                   CatalogSource,
-				CatalogSourceNamespace:          nvidiagpu.CatalogSourceNamespace,
-				Channel:                         subscriptionChannel,
-				InstallPlanApproval:             InstallPlanApproval,
-				DeploymentName:                  nvidiagpu.OperatorDeployment,
-				DeployFromBundle:                deployFromBundle,
-				BundleImage:                     operatorBundleImage,
-				BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
-				DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
-				DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,
-				DeploymentReadyTimeout:          nvidiagpu.OperatorDeploymentReadyTimeout,
-				InstalledCSVCheckInterval:       nvidiagpu.PackageManifestCheckInterval,
-				InstalledCSVTimeout:             nvidiagpu.PackageManifestTimeout,
-				CSVSucceededCheckInterval:       nvidiagpu.CsvSucceededCheckInterval,
-				CSVSucceededTimeout:             nvidiagpu.CsvSucceededTimeout,
-			})
-			Expect(err).ToNot(HaveOccurred(), "Failed to install GPU Operator: %v", err)
-			Expect(installResult).ToNot(BeNil())
-			Expect(installResult.CSVBuilder).ToNot(BeNil())
+			installResult := installGPUOperator(nvidiaGPUConfig)
 
 			CurrentCSV = installResult.CSVBuilder.Definition.Name
 			CurrentCSVVersion = installResult.CSVBuilder.Definition.Spec.Version.String()
 			csvVersionString := CurrentCSVVersion
-			if deployFromBundle {
+			if nvidiaGPUConfig.DeployFromBundle {
 				csvVersionString = fmt.Sprintf("%s(bundle)", CurrentCSVVersion)
 			}
 			if err := inittools.GeneralConfig.WriteReport(OperatorVersionFile, []byte(csvVersionString)); err != nil {
@@ -574,7 +378,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("UsePrecompiledDriver is enabled, discovering driver version from registry")
 
 				gpuNodeSelector := fmt.Sprintf("%s=,%s=true",
-					inittools.GeneralConfig.WorkerLabel, nvidiagpu.NvidiaGPULabel)
+					inittools.GeneralConfig.WorkerLabel, nvidiagpu.NFDNvidiaPCIPresentLabel)
 				workerNodes, err := nodes.List(inittools.APIClient,
 					metav1.ListOptions{LabelSelector: gpuNodeSelector})
 				Expect(err).ToNot(HaveOccurred(), "Failed to list GPU worker nodes")
@@ -906,7 +710,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Get GPU worker nodes")
 			gpuNodeSelector := fmt.Sprintf("%s=,%s=true",
-				inittools.GeneralConfig.WorkerLabel, nvidiagpu.NvidiaGPULabel)
+				inittools.GeneralConfig.WorkerLabel, nvidiagpu.NFDNvidiaPCIPresentLabel)
 			gpuWorkerNodes, err := nodes.List(inittools.APIClient,
 				metav1.ListOptions{LabelSelector: gpuNodeSelector})
 			Expect(err).ToNot(HaveOccurred(), "error listing GPU worker nodes: %v", err)
@@ -1563,7 +1367,7 @@ func testPrecompiledBranch(nextBranch string, branchIndex int,
 	By("Clean host driver state on GPU worker nodes")
 
 	gpuNodeSelector := fmt.Sprintf("%s=,%s=true",
-		inittools.GeneralConfig.WorkerLabel, nvidiagpu.NvidiaGPULabel)
+		inittools.GeneralConfig.WorkerLabel, nvidiagpu.NFDNvidiaPCIPresentLabel)
 
 	gpuWorkerNodes, err := nodes.List(inittools.APIClient,
 		metav1.ListOptions{LabelSelector: gpuNodeSelector})

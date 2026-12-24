@@ -113,11 +113,13 @@ func PullNVIDIADriver(apiClient *clients.Settings, name string) (*NVIDIADriverBu
 		},
 	}
 
-	if !builder.Exists() {
-		return nil, fmt.Errorf("NVIDIADriver object %s doesn't exist", name)
+	nvidiaDriver, err := builder.Get()
+	if err != nil {
+		return nil, fmt.Errorf("failed to pull NVIDIADriver %q: %w", name, err)
 	}
 
-	builder.Definition = builder.Object
+	builder.Object = nvidiaDriver
+	builder.Definition = nvidiaDriver
 
 	return builder, nil
 }

@@ -8,21 +8,18 @@ import (
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
-	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/dra"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
@@ -36,10 +33,14 @@ import (
 )
 
 const (
-	gpuClusterSmiExecTimeout = 1 * time.Minute
-
 	gpuClusterMIGRequiredK8sMajor = 1
 	gpuClusterMIGRequiredK8sMinor = 34
+
+	gpuClusterGPUNamespace         = "gpu-cluster-gpu-test"
+	gpuClusterGPUClaimTemplateName = "gpu-cluster-gpu-claim-tpl"
+	gpuClusterGPUClaimName         = "gpu-cluster-gpu-claim"
+	gpuClusterGPUPodName           = "gpu-cluster-gpu-vectoradd"
+	gpuClusterGPUWorkloadTimeout   = 2 * time.Minute
 
 	gpuClusterMIGNamespace         = "gpu-cluster-mig-test"
 	gpuClusterMIGClaimTemplateName = "gpu-cluster-mig-claim-tpl"
@@ -49,21 +50,21 @@ const (
 )
 
 var _ = Describe("GPU Cluster", Ordered, func() {
-	gpuClusterConfig := nvidiagpuconfig.NewNvidiaGPUConfig()
 	nfdConfig, nfdConfigErr := internalNFD.NewNFDConfig()
 	nfdInstance := operatorconfig.NewCustomConfig()
 
 	var installResult *deploy.OLMInstallResult
+	gpuClusterStateOwned := false
 
 	BeforeAll(func() {
-		if gpuClusterConfig == nil {
+		if nvidiaGPUConfig == nil {
 			Skip("Failed to load NVIDIA GPU configuration")
 		}
-		if !gpuClusterConfig.UseGPUCluster {
+		if !nvidiaGPUConfig.UseGPUCluster {
 			Skip("NVIDIAGPU_USE_GPU_CLUSTER is false; using the ClusterPolicy flow")
 		}
-		if gpuClusterConfig.DeployFromBundle {
-			Expect(gpuClusterConfig.BundleImage).ToNot(BeEmpty(),
+		if nvidiaGPUConfig.DeployFromBundle {
+			Expect(nvidiaGPUConfig.BundleImage).ToNot(BeEmpty(),
 				"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
 		}
 		Expect(nfdConfigErr).ToNot(HaveOccurred(), "Failed to load NFD configuration: %v", nfdConfigErr)
@@ -79,77 +80,30 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred(), "Failed to get OpenShift version: %v", err)
 
 		DeferCleanup(func() error {
-			if nfdInstance.CleanupAfterInstall && gpuClusterConfig.CleanupAfterTest {
+			if nfdInstance.CleanupAfterInstall && nvidiaGPUConfig.CleanupAfterTest {
 				return nfd.Cleanup(inittools.APIClient)
 			}
 			return nil
 		})
 
-		By("Ensure NFD is installed")
-		nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
-		nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(),
-			inittools.GeneralConfig.WorkerLabelMap, gpuparams.GpuLogLevel)
-	})
-
-	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("nvidia-ci:gpu", "gpu-cluster"), func() {
-		By("Check if at least one worker node is GPU enabled")
-		gpuNodeFound, err := check.NodeWithLabel(inittools.APIClient, nvidiagpu.NvidiaGPULabel,
-			inittools.GeneralConfig.WorkerLabelMap)
-		Expect(err).ToNot(HaveOccurred(), "Failed to check for GPU labeled worker nodes: %v", err)
-		if !gpuNodeFound {
-			Skip("No GPU labeled worker nodes were found")
-		}
-
-		By("Require a clean GPU Operator state")
-		ensureCleanGPUClusterState()
-
 		DeferCleanup(func() {
-			if gpuClusterConfig.CleanupAfterTest {
+			if nvidiaGPUConfig.CleanupAfterTest && gpuClusterStateOwned {
 				cleanupGPUClusterFlow()
 			}
 		})
 
-		catalogSource := nvidiagpu.CatalogSourceDefault
-		if gpuClusterConfig.CatalogSource != "" {
-			catalogSource = gpuClusterConfig.CatalogSource
-		}
+		By("Ensure NFD is installed")
+		nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
+		verifyNFDAndNVIDIAPCIDevice()
+	})
 
-		channel := gpuClusterConfig.SubscriptionChannel
-		if !gpuClusterConfig.DeployFromBundle && channel == "" {
-			By("Resolve GPU Operator subscription channel")
-			pkgManifest, err := olm.PullPackageManifestByCatalog(inittools.APIClient, nvidiagpu.Package,
-				nvidiagpu.CatalogSourceNamespace, catalogSource)
-			Expect(err).ToNot(HaveOccurred(), "Failed to pull GPU packagemanifest %q from catalog %q: %v",
-				nvidiagpu.Package, catalogSource, err)
-			channel = pkgManifest.Object.Status.DefaultChannel
-		}
+	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("nvidia-ci:gpu", "gpu-cluster"), func() {
+		By("Require a clean GPU Operator state")
+		ensureCleanGPUClusterState()
+		gpuClusterStateOwned = true
 
 		By("Install GPU Operator")
-		installResult, err = deploy.InstallOperator(inittools.APIClient, gpuparams.GpuLogLevel, deploy.OLMInstallConfig{
-			Namespace:                       nvidiagpu.NvidiaGPUNamespace,
-			NamespaceLabels:                 commonNamespaceLabels,
-			OperatorGroupName:               nvidiagpu.OperatorGroupName,
-			SubscriptionName:                nvidiagpu.SubscriptionName,
-			PackageName:                     nvidiagpu.Package,
-			CatalogSource:                   catalogSource,
-			CatalogSourceNamespace:          nvidiagpu.CatalogSourceNamespace,
-			Channel:                         channel,
-			InstallPlanApproval:             InstallPlanApproval,
-			DeploymentName:                  nvidiagpu.OperatorDeployment,
-			DeployFromBundle:                gpuClusterConfig.DeployFromBundle,
-			BundleImage:                     gpuClusterConfig.BundleImage,
-			BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
-			DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
-			DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,
-			DeploymentReadyTimeout:          nvidiagpu.OperatorDeploymentReadyTimeout,
-			InstalledCSVCheckInterval:       nvidiagpu.PackageManifestCheckInterval,
-			InstalledCSVTimeout:             nvidiagpu.PackageManifestTimeout,
-			CSVSucceededCheckInterval:       nvidiagpu.CsvSucceededCheckInterval,
-			CSVSucceededTimeout:             nvidiagpu.CsvSucceededTimeout,
-		})
-		Expect(err).ToNot(HaveOccurred(), "Failed to install GPU Operator: %v", err)
-		Expect(installResult).ToNot(BeNil())
-		Expect(installResult.CSVBuilder).ToNot(BeNil())
+		installResult = installGPUOperator(nvidiaGPUConfig)
 
 		By("Verify the installed GPU Operator serves the GPUCluster CRD")
 		gpuClusterCRDServed, err := nvidiagpu.IsGPUClusterCRDServed(inittools.APIClient)
@@ -183,21 +137,44 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 			nvidiagpu.ClusterPolicyReadyTimeout)
 		Expect(err).ToNot(HaveOccurred(), "Failed waiting for GPUCluster to become ready: %v", err)
 
-		By("Verify GPU functionality in driver pods")
-		driverPods, err := inittools.APIClient.Pods(nvidiagpu.NvidiaGPUNamespace).List(context.TODO(), metav1.ListOptions{
-			LabelSelector: nvidiagpu.DriverComponentLabelSelector,
-		})
-		Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIA driver pods: %v", err)
-		Expect(driverPods.Items).ToNot(BeEmpty(), "No NVIDIA driver pods found in namespace %s",
-			nvidiagpu.NvidiaGPUNamespace)
+		By("Verify the whole-GPU DRA DeviceClass is served")
+		Eventually(func() (bool, error) {
+			return check.DeviceClassServed(inittools.APIClient, dra.GPUDriverName)
+		}, nvidiagpu.ClusterPolicyReadyTimeout, nvidiagpu.ClusterPolicyReadyCheckInterval).Should(BeTrue(),
+			"%q DeviceClass is not served", dra.GPUDriverName)
 
-		for _, driverPod := range driverPods.Items {
-			output, err := mig.ExecCmdInPod(inittools.APIClient, driverPod.Name, nvidiagpu.NvidiaGPUNamespace,
-				[]string{"nvidia-smi"}, gpuClusterSmiExecTimeout)
-			Expect(err).ToNot(HaveOccurred(), "Failed to run nvidia-smi in pod %s: %v", driverPod.Name, err)
-			Expect(output).ToNot(BeEmpty(), "nvidia-smi output is empty from pod %s", driverPod.Name)
-			glog.V(gpuparams.GpuLogLevel).Infof("nvidia-smi output from pod %s:\n%s", driverPod.Name, output)
+		By("Allocate a whole GPU through DRA")
+		testNamespace := namespace.NewBuilder(inittools.APIClient, gpuClusterGPUNamespace)
+		testNamespace, err = testNamespace.Create()
+		Expect(err).ToNot(HaveOccurred(), "Failed to create namespace %q: %v", gpuClusterGPUNamespace, err)
+		DeferCleanup(func() error {
+			return testNamespace.DeleteAndWait(2 * time.Minute)
+		})
+
+		err = createGPUClusterResourceClaimTemplate(gpuClusterGPUNamespace, gpuClusterGPUClaimTemplateName,
+			"gpu", dra.GPUDriverName)
+		Expect(err).ToNot(HaveOccurred(), "Failed to create whole-GPU ResourceClaimTemplate: %v", err)
+
+		rctNamePtr := gpuClusterGPUClaimTemplateName
+		resourceClaims := []corev1.PodResourceClaim{
+			{
+				Name:                      gpuClusterGPUClaimName,
+				ResourceClaimTemplateName: &rctNamePtr,
+			},
 		}
+		podResources := corev1.ResourceRequirements{
+			Claims: []corev1.ResourceClaim{{Name: gpuClusterGPUClaimName}},
+		}
+		vectorAdd := testworkloads.NewVectorAdd(gpuClusterGPUPodName).
+			WithResources(podResources).
+			WithResourceClaims(resourceClaims)
+		workloadBuilder := testworkloads.NewBuilder(inittools.APIClient, gpuClusterGPUNamespace, vectorAdd).Create()
+		Expect(workloadBuilder.Error()).ToNot(HaveOccurred(), "Failed to create whole-GPU VectorAdd pod: %v",
+			workloadBuilder.Error())
+
+		workloadBuilder.WaitUntilSuccess(gpuClusterGPUWorkloadTimeout)
+		Expect(workloadBuilder.Error()).ToNot(HaveOccurred(), "Whole-GPU VectorAdd did not succeed: %v",
+			workloadBuilder.Error())
 	})
 
 	It("Allocate a dynamically-partitioned MIG device with GPUCluster", Label("gpu-cluster-mig"), func() {
@@ -267,7 +244,8 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		})
 
 		By("Create a ResourceClaimTemplate for a MIG device")
-		err = createGPUClusterMIGResourceClaimTemplate(gpuClusterMIGNamespace, gpuClusterMIGClaimTemplateName)
+		err = createGPUClusterResourceClaimTemplate(gpuClusterMIGNamespace, gpuClusterMIGClaimTemplateName,
+			"mig", nvidiagpu.MIGDeviceClassName)
 		Expect(err).ToNot(HaveOccurred(), "Failed to create MIG ResourceClaimTemplate: %v", err)
 
 		By("Create VectorAdd with a MIG ResourceClaim")
@@ -361,7 +339,11 @@ func cleanupGPUClusterFlow() {
 	for _, nvidiaDriver := range nvidiaDrivers {
 		nvidiaDriverBuilder, err := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
 		if err != nil {
-			continue
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			Expect(err).ToNot(HaveOccurred(), "Failed to pull NVIDIADriver %q during cleanup: %v",
+				nvidiaDriver.Name, err)
 		}
 		Expect(nvidiaDriverBuilder.DeleteAndWait(deleteTimeout)).To(Succeed(),
 			"Failed to delete NVIDIADriver %q", nvidiaDriver.Name)
@@ -372,7 +354,7 @@ func cleanupGPUClusterFlow() {
 	cleanupGPUOperatorNamespace()
 }
 
-func createGPUClusterMIGResourceClaimTemplate(namespaceName, name string) error {
+func createGPUClusterResourceClaimTemplate(namespaceName, name, requestName, deviceClassName string) error {
 	rct := &resourcev1.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -383,9 +365,9 @@ func createGPUClusterMIGResourceClaimTemplate(namespaceName, name string) error 
 				Devices: resourcev1.DeviceClaim{
 					Requests: []resourcev1.DeviceRequest{
 						{
-							Name: "mig",
+							Name: requestName,
 							Exactly: &resourcev1.ExactDeviceRequest{
-								DeviceClassName: nvidiagpu.MIGDeviceClassName,
+								DeviceClassName: deviceClassName,
 							},
 						},
 					},

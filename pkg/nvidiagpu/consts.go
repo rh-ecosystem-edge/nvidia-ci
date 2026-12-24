@@ -5,7 +5,7 @@ import "time"
 const (
 	NvidiaGPUNamespace = "nvidia-gpu-operator"
 
-	NvidiaGPULabel               = "feature.node.kubernetes.io/pci-10de.present"
+	NFDNvidiaPCIPresentLabel     = "feature.node.kubernetes.io/pci-10de.present"
 	GPUPresentLabel              = "nvidia.com/gpu.present"
 	GPUCapacityKey               = "nvidia.com/gpu"
 	DevicePluginLabel            = "app=nvidia-device-plugin-daemonset"

@@ -159,7 +159,7 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 			cfg.DeploymentName, cfg.Namespace, err)
 	}
 	if !operatorDeployment.IsReady(deploymentReadyTimeout) {
-		return result, fmt.Errorf("Deployment %q in namespace %q did not become ready within %s",
+		return result, fmt.Errorf("deployment %q in namespace %q did not become ready within %s",
 			cfg.DeploymentName, cfg.Namespace, deploymentReadyTimeout)
 	}
 
