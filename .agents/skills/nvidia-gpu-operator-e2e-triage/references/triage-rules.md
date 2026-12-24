@@ -117,6 +117,8 @@ Treat a pre-test failure as likely transient when the log points to a temporary 
 - An OpenShift installation step timed out without a configuration or quota error.
 - A transient CI service error occurred.
 
+Before you recommend a rerun, check whether a newer run of the same job exists on the PR. A push, a manual command, or the failure-analysis workflow can start a newer run. If a newer run passed, report that result instead. Recommend a rerun only when no newer run passed.
+
 If a rerun is pending, tell the user to wait for it. If the PR has no rerun request, give the exact `/test <job-name>` command that a human can run. Do not diagnose a GPU Operator failure.
 
 If the automatic rerun also failed with the same transient error, tell the team to investigate CI manually. Do not recommend another rerun as the primary response.
@@ -184,11 +186,13 @@ A post-test failure does not invalidate successful GPU Operator test results. Be
 
 If an optional post-test step failed and teardown succeeded, tell the user to accept the GPU Operator test result. Tell the user that the optional failure can be safely ignored.
 
-If teardown or deprovisioning failed, tell the user to accept the GPU Operator test result. Tell the user to merge the version update PR. Warn the user about possible orphaned cloud resources. Identify the failed cleanup step and recommend a separate cleanup investigation. Do not retrigger the E2E job solely because cleanup failed.
+If teardown or deprovisioning failed, tell the user to accept the GPU Operator test result. Tell the user that the cleanup failure does not block the merge. Warn the user about possible orphaned cloud resources. Identify the failed cleanup step and recommend a separate cleanup investigation. Do not retrigger the E2E job solely because cleanup failed.
 
 # Missing or untriggered jobs
 
 If the expected `ci/prow/<job-name>` status does not exist, do not diagnose a GPU Operator failure.
+
+The `ci/prow/` status context and the `/test` command use the short job name. The short name is the full `pull-ci-…` name with the `pull-ci-` prefix removed. Use the full name for Prow URLs and artifact paths.
 
 Check these conditions:
 
