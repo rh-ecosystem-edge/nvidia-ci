@@ -199,6 +199,18 @@ func numericPart(parts []int, i int) int {
 // SelectPrecompiledOFEDForNNO matches the requested NNO family and every worker before ranking tags.
 // Unsupported repositories and an empty compatible set return nil without a lookup error.
 func SelectPrecompiledOFEDForNNO(ctx context.Context, client CatalogClient, workers []OFEDWorker, nnoVersion string) (*OFEDImage, error) {
+	return selectPrecompiledOFEDForNNO(ctx, client, workers, nnoVersion, false)
+}
+
+// SelectDailyPrecompiledOFED also considers compact versions, which the daily
+// preparation step resolves by digest before deploying.
+func SelectDailyPrecompiledOFED(ctx context.Context, client CatalogClient, workers []OFEDWorker, nnoVersion string) (*OFEDImage, error) {
+	return selectPrecompiledOFEDForNNO(ctx, client, workers, nnoVersion, true)
+}
+
+func selectPrecompiledOFEDForNNO(
+	ctx context.Context, client CatalogClient, workers []OFEDWorker, nnoVersion string, allowCompact bool,
+) (*OFEDImage, error) {
 	family, err := NNOReleaseFamily(nnoVersion)
 	if err != nil {
 		return nil, err
@@ -234,7 +246,8 @@ func SelectPrecompiledOFEDForNNO(ctx context.Context, client CatalogClient, work
 			continue
 		}
 		candidate := mapCatalogImage(CatalogImage{Repository: repository}, tag, workers[0].KernelVersion)
-		if candidate == nil || !driverVersionRegexp.MatchString(candidate.Version) {
+		if candidate == nil || (!allowCompact && candidate.RequiresManifestDigest()) ||
+			!driverVersionRegexp.MatchString(dottedOFEDVersion(candidate.Version)) {
 			continue
 		}
 		candidateFamily, err := DriverReleaseFamily(candidate.Version)
@@ -259,14 +272,16 @@ func (w OFEDWorker) tag(version string) string {
 	return fmt.Sprintf("%s-%s-%s-%s", version, w.KernelVersion, strings.TrimSpace(w.OSTag), w.Architecture)
 }
 
-// dottedOFEDVersion normalizes a compact version for validation only.
+// dottedOFEDVersion normalizes a compact version for validation and ordering.
 func dottedOFEDVersion(version string) string {
 	return compactOFEDRegexp.ReplaceAllString(version, "$1.$2-$3")
 }
 
 func newerOFED(candidate, current *OFEDImage) bool {
 	a, b := candidate.Version, current.Version
-	if order := compareDottedVersion(docaPrefixRegexp.ReplaceAllString(a, ""), docaPrefixRegexp.ReplaceAllString(b, "")); order != 0 {
+	aVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(a, ""))
+	bVersion := dottedOFEDVersion(docaPrefixRegexp.ReplaceAllString(b, ""))
+	if order := compareDottedVersion(aVersion, bVersion); order != 0 {
 		return order > 0
 	}
 	aDOCA, bDOCA := docaPrefixRegexp.FindString(a), docaPrefixRegexp.FindString(b)
