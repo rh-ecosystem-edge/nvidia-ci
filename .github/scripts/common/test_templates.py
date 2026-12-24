@@ -16,6 +16,19 @@ def test_render_template_replaces_all_placeholders(tmp_path):
     assert rendered == "<title>Report</title><main><p>Ready</p></main>"
 
 
+def test_render_template_preserves_placeholders_in_replacement_values(tmp_path):
+    template = tmp_path / "template.html"
+    template.write_text("<title>__TITLE__</title><main>__CONTENT__</main>", encoding="utf-8")
+
+    rendered = render_template(
+        "template.html",
+        {"__TITLE__": "__CONTENT__", "__CONTENT__": "<p>Ready</p>"},
+        templates_dir=str(tmp_path),
+    )
+
+    assert rendered == "<title>__CONTENT__</title><main><p>Ready</p></main>"
+
+
 def test_render_template_rejects_missing_placeholders(tmp_path):
     template = tmp_path / "template.html"
     template.write_text("<title>__TITLE__</title><main>__CONTENT__</main>", encoding="utf-8")

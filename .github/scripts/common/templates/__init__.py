@@ -49,10 +49,7 @@ def render_template(
     if missing:
         raise ValueError(f"Missing template replacements: {', '.join(sorted(missing))}")
 
-    rendered = template
-    for placeholder, value in replacements.items():
-        rendered = rendered.replace(placeholder, value)
-    return rendered
+    return _PLACEHOLDER.sub(lambda match: replacements[match.group(0)], template)
 
 
 def render_page(title: str, content: str, site_root: str, styles: str = "") -> str:
