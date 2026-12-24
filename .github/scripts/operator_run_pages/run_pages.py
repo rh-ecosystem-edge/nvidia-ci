@@ -4,27 +4,8 @@ import json
 from html import escape
 from pathlib import Path
 
-from common.templates import load_template
+from common.templates import load_template, render_page, render_template
 from operator_run_pages.must_gather import YAML_LABELS
-
-
-def render_template(name: str, replacements: dict[str, str]) -> str:
-    rendered = load_template(name)
-    for placeholder, value in replacements.items():
-        rendered = rendered.replace(placeholder, value)
-    return rendered
-
-
-def page(title: str, content: str, site_root: str) -> str:
-    return render_template(
-        "page.html",
-        {
-            "__TITLE__": escape(title),
-            "__SITE_ROOT__": escape(site_root, quote=True),
-            "__STYLES__": load_template("styles.css"),
-            "__CONTENT__": content,
-        },
-    )
 
 
 def status_badge(result: str) -> str:
@@ -68,7 +49,12 @@ def render_run_page(run: dict, yamls: dict[str, str]) -> str:
             "__YAML_SECTIONS__": "".join(sections),
         },
     )
-    return page("Network Operator configuration", content, "../../../")
+    return render_page(
+        "Network Operator configuration",
+        content,
+        "../../../",
+        load_template("styles.css"),
+    )
 
 
 def render_index_page(runs: dict) -> str:
@@ -86,4 +72,4 @@ def render_index_page(runs: dict) -> str:
         )
 
     content = render_template("runs_index.html", {"__ROWS__": "".join(rows)})
-    return page("Operator CI runs", content, "../")
+    return render_page("Operator CI runs", content, "../", load_template("styles.css"))
