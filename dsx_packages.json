@@ -3,7 +3,7 @@
     {
       "name": "cloud-infra-chart",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/cloud-infra-chart",
-      "updated_at": "2026-12-23T06:31:21Z",
+      "updated_at": "2026-12-24T13:33:34Z",
       "component_group": "",
       "type": "chart"
     },
@@ -122,7 +122,7 @@
     {
       "name": "site-infra-chart",
       "html_url": "https://quay.io/repository/redhat-user-workloads/dsx-ai-factory-tenant/site-infra-chart",
-      "updated_at": "2026-12-23T06:31:23Z",
+      "updated_at": "2026-12-24T13:33:46Z",
       "component_group": "",
       "type": "chart"
     },
@@ -134,5 +134,5 @@
       "type": "container"
     }
   ],
-  "updated": "2026-12-24T06:08:49Z"
+  "updated": "2026-12-25T06:08:36Z"
 }
