@@ -23,7 +23,11 @@ func verifyExplicitPrecompiledOFEDDriver(selected *nvidianetwork.OFEDImage) erro
 	if selected == nil {
 		return fmt.Errorf("no explicit precompiled OFED image was resolved")
 	}
-	expectedVersion, expectedImage, err := selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+	manifestDigest, err := explicitOFEDManifestDigest(selected)
+	if err != nil {
+		return err
+	}
+	expectedVersion, expectedImage, err := selected.ExplicitPolicyTarget(manifestDigest)
 	if err != nil {
 		return err
 	}

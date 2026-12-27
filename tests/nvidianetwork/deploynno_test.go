@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,8 @@ import (
 )
 
 var (
+	ofedDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
 	nfdInstance = operatorconfig.NewCustomConfig()
 
 	WorkerNodeSelector = map[string]string{
@@ -151,7 +154,8 @@ const (
 	mellanoxEthernetInterfaceNameDefault   = "ens1f0np0"
 	mellanoxInfinibandInterfaceNameDefault = "ibs1f1"
 
-	trueStr = "true"
+	trueStr                  = "true"
+	nnoPrecompiledDigestFile = "nno-precompiled-digest"
 )
 
 var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
@@ -204,7 +208,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			if nvidiaNetworkConfig.PreparePrecompiledOnly {
 				sharedDir := os.Getenv("SHARED_DIR")
 				Expect(sharedDir).NotTo(BeEmpty(), "preparation requires SHARED_DIR")
-				for _, name := range []string{"nno-precompiled-pullspec", "skip-nno-precompiled"} {
+				for _, name := range []string{"nno-precompiled-pullspec", "skip-nno-precompiled", nnoPrecompiledDigestFile} {
 					err := os.Remove(filepath.Join(sharedDir, name))
 					if !errors.Is(err, os.ErrNotExist) {
 						Expect(err).NotTo(HaveOccurred(), "cannot clear stale precompiled result %s", name)
@@ -1959,8 +1963,11 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	if requestedPullSpec == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		selected, err = nvidianetwork.SelectPrecompiledOFEDForNNO(ctx,
-			nvidianetwork.NewStagingCatalogClient(inittools.APIClient), workers, nnoVersion)
+		selectDriver := nvidianetwork.SelectPrecompiledOFEDForNNO
+		if nvidiaNetworkConfig.PreparePrecompiledOnly {
+			selectDriver = nvidianetwork.SelectDailyPrecompiledOFED
+		}
+		selected, err = selectDriver(ctx, nvidianetwork.NewStagingCatalogClient(inittools.APIClient), workers, nnoVersion)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("precompiled OFED image resolution failed for kernel %s and OS tag %s: %w",
@@ -1976,11 +1983,20 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	}
 
 	policyVersion := selected.Version
+	if nvidiaNetworkConfig.PreparePrecompiledOnly && selected.RequiresManifestDigest() {
+		if err := prepareDailyOFEDDigest(selected.PullSpec(), architecture); err != nil {
+			return nil, err
+		}
+	}
 	if requestedPullSpec != "" {
 		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
 			return nil, err
 		}
-		policyVersion, _, err = selected.ExplicitPolicyTarget(os.Getenv(signedDriverManifestDigestEnv))
+		manifestDigest, err := explicitOFEDManifestDigest(selected)
+		if err != nil {
+			return nil, err
+		}
+		policyVersion, _, err = selected.ExplicitPolicyTarget(manifestDigest)
 		if err != nil {
 			return nil, err
 		}
@@ -1997,4 +2013,60 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 		selected.PullSpec(), ofedDriverVersion)
 
 	return selected, nil
+}
+
+func prepareDailyOFEDDigest(image, architecture string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	authDir, err := os.MkdirTemp("", "nno-precompiled-auth-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(authDir) }()
+	if output, err := exec.CommandContext(ctx, "oc", "extract", "secret/pull-secret", "-n", "openshift-config",
+		"--keys=.dockerconfigjson", "--to="+authDir).CombinedOutput(); err != nil {
+		return fmt.Errorf("extract staging credentials: %w: %s", err, output)
+	}
+
+	command := exec.CommandContext(ctx, "oc", "image", "info", image, "-o", "json",
+		"--filter-by-os=linux/"+architecture, "--registry-config="+filepath.Join(authDir, ".dockerconfigjson"))
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return fmt.Errorf("resolve precompiled image %q: %w: %s", image, err, stderr.String())
+	}
+	var info struct {
+		Digest string `json:"digest"`
+		Config struct {
+			OS           string `json:"os"`
+			Architecture string `json:"architecture"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(output, &info); err != nil {
+		return fmt.Errorf("decode image info for %q: %w", image, err)
+	}
+	if info.Config.OS != "linux" || info.Config.Architecture != architecture || !ofedDigestPattern.MatchString(info.Digest) {
+		return fmt.Errorf("registry returned no valid manifest digest for %s on linux/%s", image, architecture)
+	}
+
+	return os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), nnoPrecompiledDigestFile),
+		[]byte(image+"@"+info.Digest+"\n"), 0644)
+}
+
+func explicitOFEDManifestDigest(selected *nvidianetwork.OFEDImage) (string, error) {
+	if os.Getenv("NNO_STEP_NAME") != nnoStepPrecompiled || !selected.RequiresManifestDigest() {
+		return os.Getenv(signedDriverManifestDigestEnv), nil
+	}
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("SHARED_DIR"), nnoPrecompiledDigestFile))
+	if err != nil {
+		return "", fmt.Errorf("read prepared manifest digest: %w", err)
+	}
+	image, digest, _ := strings.Cut(strings.TrimSpace(string(data)), "@")
+	if image != selected.PullSpec() || !ofedDigestPattern.MatchString(digest) {
+		return "", fmt.Errorf("prepared manifest digest does not match %q", selected.PullSpec())
+	}
+	return digest, nil
 }
