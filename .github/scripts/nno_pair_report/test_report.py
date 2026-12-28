@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from common.nno_jobs import NNO_PERIODIC_JOBS
 from nno_pair_report import collect, render, workflow
 
 
@@ -188,22 +189,41 @@ class CollectTests(unittest.TestCase):
             "https://prow.ci.openshift.org/view/gs/test-platform-results-public/"
             "logs/periodic-ci-example/10002")
 
+    def test_collect_periodic_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "history.json")
+            for options, jobs in (
+                (["--default-periodic-jobs"], list(NNO_PERIODIC_JOBS)),
+                (["--periodic-job", "periodic-custom"], ["periodic-custom"]),
+            ):
+                with self.subTest(options=options), patch.object(sys, "argv", ["collect", "--output", output, *options]):
+                    with patch.object(collect, "load_gcs", return_value=[]) as load:
+                        collect.main()
+                    self.assertEqual(load.call_args.args, ([], jobs))
+
     def test_public_bucket_uses_shared_artifact_client(self):
-        with patch.object(collect.gcs_utils, "http_get_json", return_value={"items": []}) as fetch:
-            self.assertEqual(collect._gcs_json({"prefix": "logs/periodic-ci-example/"}), {"items": []})
-        fetch.assert_called_once_with(
-            "https://storage.googleapis.com/storage/v1/b/test-platform-results-public/o",
-            params={"prefix": "logs/periodic-ci-example/"})
+        prefix = "logs/periodic-ci-example/"
+        params = {"prefix": prefix, "matchGlob": prefix + "**/nno-step-result*.json", "maxResults": "1000"}
+        path = prefix + "10002/artifacts/nno-step-result.json"
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=[
+            {"items": [], "nextPageToken": "next"},
+            {"items": [{"name": path}]},
+        ]) as fetch:
+            self.assertEqual(collect.list_gcs_report_artifacts(prefix), [path])
+        first, second = fetch.call_args_list
+        self.assertEqual(first.args, ("https://storage.googleapis.com/storage/v1/b/test-platform-results-public/o",))
+        self.assertEqual(first.kwargs["params"], params)
+        self.assertEqual(second.kwargs["params"], {**params, "pageToken": "next"})
 
     def test_missing_metadata_uses_error_type_or_http_status(self):
         response = collect.requests.Response()
         response.status_code = 200
         missing_curated = collect.gcs_utils.GCSFileNotFoundError("message may change", response=response)
-        self.assertTrue(collect._is_not_found(missing_curated))
+        self.assertTrue(collect.gcs_utils.is_not_found(missing_curated))
         response.status_code = 404
-        self.assertTrue(collect._is_not_found(collect.requests.HTTPError(response=response)))
+        self.assertTrue(collect.gcs_utils.is_not_found(collect.requests.HTTPError(response=response)))
         response.status_code = 500
-        self.assertFalse(collect._is_not_found(collect.requests.HTTPError(response=response)))
+        self.assertFalse(collect.gcs_utils.is_not_found(collect.requests.HTTPError(response=response)))
 
     def test_listing_matches_only_step_results(self):
         prefix = "logs/periodic-ci-example/10002/"
@@ -306,12 +326,12 @@ class CollectTests(unittest.TestCase):
         pr_path = "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/700/pull-ci-example/10001/artifacts/nno-step-result.json"
         periodic_path = "logs/periodic-ci-example/10002/artifacts/nno-step-result.json"
 
-        def page(params):
+        def page(_url, *, params):
             prefix = params["prefix"]
             paths = [path for path in (pr_path, periodic_path) if path.startswith(prefix)]
             return {"items": [{"name": path} for path in paths]}
 
-        with patch.object(collect, "_gcs_json", side_effect=page):
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=page):
             with patch.object(collect, "_fetch_gcs_json", side_effect=gcs_step_result):
                 builds = collect.load_gcs(["700"], ["periodic-ci-example"])
         self.assertEqual({build["run"]["kind"] for build in builds}, {"presubmit", "periodic"})
@@ -325,11 +345,11 @@ class CollectTests(unittest.TestCase):
             "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/700/pull-ci-unrelated/10003/artifacts/nno-step-result.json",
         ]
 
-        def page(params):
+        def page(_url, *, params):
             listed_prefixes.append(params["prefix"])
             return {"items": [{"name": path} for path in paths if path.startswith(params["prefix"])]}
 
-        with patch.object(collect, "_gcs_json", side_effect=page):
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=page):
             with patch.object(collect, "_fetch_gcs_json", side_effect=gcs_step_result):
                 builds = collect.load_gcs(["700"], [], presubmit_job=job)
         self.assertEqual({build["run"]["build_id"] for build in builds}, {"10001", "10002"})
@@ -340,7 +360,7 @@ class CollectTests(unittest.TestCase):
     def test_prow_finished_result_overrides_build_status(self):
         path = "logs/periodic-ci-example/10002/artifacts/nno-step-result.json"
 
-        def listing(params):
+        def listing(_url, *, params):
             return {"items": [{"name": path}]} if params["prefix"] == "logs/periodic-ci-example/" else {}
 
         def fetch(item):
@@ -350,7 +370,7 @@ class CollectTests(unittest.TestCase):
                 return {"timestamp": "2026-09-25T06:00:00Z"}
             return gcs_step_result(item)
 
-        with patch.object(collect, "_gcs_json", side_effect=listing):
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=listing):
             with patch.object(collect, "_fetch_gcs_json", side_effect=fetch):
                 builds = collect.load_gcs([], ["periodic-ci-example"])
         self.assertEqual(builds[0]["run"]["status"], "failure")
@@ -360,7 +380,7 @@ class CollectTests(unittest.TestCase):
         failed = "logs/periodic-ci-example/10003/artifacts/nno-step-result-failed.json"
         passed = "logs/periodic-ci-example/10003/artifacts/nno-step-result-passed.json"
 
-        def listing(params):
+        def listing(_url, *, params):
             names = (good, failed, passed)
             return {"items": [{"name": path} for path in names if path.startswith(params["prefix"])]}
 
@@ -371,7 +391,7 @@ class CollectTests(unittest.TestCase):
             return result
 
         stderr = io.StringIO()
-        with patch.object(collect, "_gcs_json", side_effect=listing):
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=listing):
             with patch.object(collect, "_fetch_gcs_json", side_effect=fetch):
                 with contextlib.redirect_stderr(stderr):
                     builds = collect.load_gcs([], ["periodic-ci-example"])
@@ -716,7 +736,7 @@ class StepResultTests(unittest.TestCase):
 
             artifact_paths = list(records)
             with patch.object(
-                collect, "_gcs_json",
+                collect.gcs_utils, "http_get_json",
                 return_value={"items": [{"name": path} for path in artifact_paths]},
             ):
                 with patch.object(collect, "_fetch_gcs_json", side_effect=fetch):

@@ -4,6 +4,8 @@ import re
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from common.nno_jobs import NNO_PERIODIC_JOBS
+
 
 PROW_URL = "https://prow.ci.openshift.org/view/gs/test-platform-results-public/"
 NNO_DIRECTORY = "nno-operator-tests-must-gather"
@@ -23,16 +25,6 @@ OPERATOR_TITLES = {
     "nno": "Network Operator configuration",
     "gpu": "GPU Operator configuration",
 }
-
-NNO_PERIODIC_JOBS = (
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.20-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.19-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.20-maintenance-nno-e2e",
-    "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto",
-)
 
 YAML_LABELS = {
     PurePosixPath(NNO_POLICY).name: ("NicClusterPolicy", "Network Operator"),

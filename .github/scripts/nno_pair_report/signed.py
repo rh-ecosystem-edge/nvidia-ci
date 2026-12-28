@@ -7,8 +7,9 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
+from common.nno_jobs import NNO_SIGNED_PERIODIC_JOB as AUTOMATIC_JOB
+
 MANUAL_JOB = "pull-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed"
-AUTOMATIC_JOB = "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-signed-auto"
 REQUEST = "nno-doca2-signed-request.json"
 DISCOVERY = "nno-discovery-result.json"
 WORKERS = "nno-signed-driver-images.json"

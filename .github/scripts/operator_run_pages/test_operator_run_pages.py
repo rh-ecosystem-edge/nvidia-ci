@@ -176,7 +176,7 @@ def test_list_configuration_files_filters_to_approved_paths(monkeypatch):
             ]
         }
 
-    monkeypatch.setattr(prepare.prow_index, "pages", fake_pages)
+    monkeypatch.setattr(prepare.gcs_utils, "pages", fake_pages)
     assert prepare.list_configuration_files(BUILD) == [cluster, nfd]
 
 
@@ -197,7 +197,7 @@ def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, mo
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -258,7 +258,7 @@ def test_prepare_build_stages_multiple_nic_cluster_policies(tmp_path, monkeypatc
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -310,7 +310,7 @@ def test_prepare_build_stages_gpu_yaml(tmp_path, monkeypatch):
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -357,7 +357,7 @@ def test_prepare_build_uses_the_gpu_artifact_filter(tmp_path, monkeypatch):
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -399,7 +399,7 @@ def test_prepare_build_namespaces_same_step_from_different_tests(tmp_path, monke
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {

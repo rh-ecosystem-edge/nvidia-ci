@@ -19,12 +19,6 @@ def recent_build_id(now: datetime, days: int) -> int:
     return (int(cutoff.timestamp() * 1000) - SNOWFLAKE_EPOCH_MS) << 22
 
 
-def is_not_found(error: requests.HTTPError) -> bool:
-    return isinstance(error, gcs_utils.GCSFileNotFoundError) or (
-        error.response is not None and error.response.status_code == 404
-    )
-
-
 def list_configuration_files(build: str, operator: str = "nno") -> list[str]:
     """List approved YAML artifacts below one Prow build."""
     prefix = f"{build}/"
@@ -43,7 +37,7 @@ def list_configuration_files(build: str, operator: str = "nno") -> list[str]:
         "fields": "items(name),nextPageToken",
     }
     files = []
-    for page in prow_index.pages(params):
+    for page in gcs_utils.pages(params):
         files.extend(item["name"] for item in page.get("items", []))
     return sorted(
         path for path in (file.removeprefix(prefix) for file in files)
@@ -57,7 +51,7 @@ def prepare_build(build: str, output: Path, operator: str = "nno") -> dict | Non
     try:
         finished = json.loads(gcs_utils.fetch_gcs_file_content(f"{build.path}/finished.json"))
     except requests.HTTPError as error:
-        if is_not_found(error):
+        if gcs_utils.is_not_found(error):
             return None
         raise
 
@@ -70,7 +64,7 @@ def prepare_build(build: str, output: Path, operator: str = "nno") -> dict | Non
         try:
             content = gcs_utils.fetch_gcs_file_content(f"{build.path}/{source}")
         except requests.HTTPError as error:
-            if is_not_found(error):
+            if gcs_utils.is_not_found(error):
                 continue
             raise
         if content.strip():
