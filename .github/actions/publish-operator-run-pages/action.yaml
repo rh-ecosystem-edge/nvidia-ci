@@ -1,11 +1,7 @@
 name: 'Publish operator run pages'
-description: 'Merge prepared run pages with GitHub Pages and deploy the result'
+description: 'Merge prepared run pages with GitHub Pages and deploy the result; callers must check out publisher code first'
 
 inputs:
-  branch:
-    description: 'Branch containing publisher code'
-    required: false
-    default: 'main'
   candidate-artifact:
     description: 'Artifact containing prepared run pages'
     required: true
@@ -25,11 +21,6 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Check out publisher code
-      uses: actions/checkout@v6
-      with:
-        ref: ${{ inputs.branch }}
-
     - name: Check out GitHub Pages
       uses: actions/checkout@v6
       with:

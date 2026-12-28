@@ -55,6 +55,21 @@ def sort_ocp_minor_versions(ocp_keys: List[str]) -> List[str]:
     )
 
 
+def publication_candidate(prow_job_url: str) -> str | None:
+    """Return one report-selected GPU build path eligible for publication."""
+    candidate = (
+        prow_job_url
+        .removeprefix(must_gather.PROW_URL)
+        .split("/artifacts/", 1)[0]
+        .rstrip("/")
+    )
+    try:
+        build = must_gather.parse_build(candidate, "gpu")
+    except ValueError:
+        return None
+    return build.path if build.path == candidate else None
+
+
 def generate_test_matrix(
     ocp_data: Dict[str, Dict[str, Any]],
     title: str = DEFAULT_TITLE,
@@ -193,17 +208,9 @@ def build_catalog_table_rows(
         gpu_links = []
         for r in sorted_results:
             if publication_builds is not None:
-                candidate = (
-                    r["prow_job_url"]
-                    .removeprefix(must_gather.PROW_URL)
-                    .split("/artifacts/", 1)[0]
-                    .rstrip("/")
-                )
-                try:
-                    if must_gather.parse_build(candidate, "gpu").path == candidate:
-                        publication_builds.add(candidate)
-                except ValueError:
-                    continue
+                candidate = publication_candidate(r["prow_job_url"])
+                if candidate is not None:
+                    publication_builds.add(candidate)
             if r["final_status"] == "SUCCESS":
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="success-link">{r[GPU_OPERATOR_VERSION]}</a>'
             else:

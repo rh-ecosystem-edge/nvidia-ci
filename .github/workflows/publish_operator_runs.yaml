@@ -86,11 +86,15 @@ jobs:
     outputs:
       failed: ${{ steps.publish.outputs.failed }}
     steps:
+      - name: Check out publisher code
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
       - name: Publish operator run pages
         id: publish
         uses: ./.github/actions/publish-operator-run-pages
         with:
-          branch: main
           candidate-artifact: operator-run-pages
           gh-pages-branch: gh-pages
 

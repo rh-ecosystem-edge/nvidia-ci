@@ -338,6 +338,49 @@ def test_prepare_build_stages_gpu_yaml(tmp_path, monkeypatch):
     assert "GPU Operator configuration" in page
 
 
+def test_prepare_build_uses_the_gpu_artifact_filter(tmp_path, monkeypatch):
+    cluster = "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\n"
+    gpu_step = (
+        "artifacts/nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/artifacts/"
+    )
+    cluster_path = gpu_step + must_gather.GPU_POLICY
+    nno_path = gpu_step + must_gather.NNO_POLICY
+    requested = []
+
+    def fetch(path):
+        requested.append(path)
+        if path == f"{GPU_BUILD}/finished.json":
+            return '{"result":"SUCCESS"}'
+        if path == f"{GPU_BUILD}/{cluster_path}":
+            return cluster
+        raise not_found()
+
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(
+        prepare.prow_index,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{GPU_BUILD}/{cluster_path}"},
+                    {"name": f"{GPU_BUILD}/{nno_path}"},
+                ]
+            },
+        ),
+    )
+
+    run = prepare.prepare_build(GPU_BUILD, tmp_path, operator="gpu")
+
+    assert run["files"] == [
+        "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml"
+    ]
+    assert f"{GPU_BUILD}/{nno_path}" not in requested
+    assert not (
+        tmp_path
+        / "runs/gpu/42/nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nic-cluster-policy.yaml"
+    ).exists()
+
+
 def test_prepare_build_namespaces_same_step_from_different_tests(tmp_path, monkeypatch):
     first = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: first\n"
     second = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: second\n"

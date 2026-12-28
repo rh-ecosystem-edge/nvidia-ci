@@ -66,7 +66,7 @@ def prepare_build(build: str, output: Path, operator: str = "nno") -> dict | Non
         raise ValueError(f"unexpected Prow result: {result}")
 
     yamls = {}
-    for source in list_configuration_files(build.path):
+    for source in list_configuration_files(build.path, operator):
         try:
             content = gcs_utils.fetch_gcs_file_content(f"{build.path}/{source}")
         except requests.HTTPError as error:
