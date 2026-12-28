@@ -1,0 +1,75 @@
+name: 'Publish operator run pages'
+description: 'Merge prepared run pages with GitHub Pages and deploy the result'
+
+inputs:
+  branch:
+    description: 'Branch containing publisher code'
+    required: false
+    default: 'main'
+  candidate-artifact:
+    description: 'Artifact containing prepared run pages'
+    required: true
+  gh-pages-branch:
+    description: 'GitHub Pages branch to update'
+    required: false
+    default: 'gh-pages'
+
+outputs:
+  ready:
+    description: 'Whether new run pages were deployed'
+    value: ${{ steps.publish.outputs.ready }}
+  failed:
+    description: 'Whether one or more runs failed to publish'
+    value: ${{ steps.publish.outputs.failed }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check out publisher code
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.branch }}
+
+    - name: Check out GitHub Pages
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.gh-pages-branch }}
+        path: operator-run-pages
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+
+    - name: Download prepared run pages
+      uses: actions/download-artifact@v7
+      with:
+        name: ${{ inputs.candidate-artifact }}
+        path: ${{ runner.temp }}/operator-run-candidate
+
+    - name: Merge run pages with the latest Pages index
+      id: publish
+      shell: bash
+      run: |
+        set -euo pipefail
+        PYTHONPATH=.github/scripts python3 -m operator_run_pages.publish \
+          --candidate "$RUNNER_TEMP/operator-run-candidate" \
+          --pages operator-run-pages \
+          --deploy operator-runs-deploy \
+          --github-output "$GITHUB_OUTPUT"
+
+    - name: Publish run pages
+      if: steps.publish.outputs.ready == 'true'
+      uses: JamesIves/github-pages-deploy-action@v4
+      with:
+        branch: ${{ inputs.gh-pages-branch }}
+        folder: operator-runs-deploy
+        clean: false
+        force: false
+
+    - name: Link to published runs
+      if: steps.publish.outputs.ready == 'true'
+      shell: bash
+      run: |
+        echo '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)' >> "$GITHUB_STEP_SUMMARY"
