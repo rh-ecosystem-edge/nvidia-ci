@@ -38,6 +38,9 @@ _STEP_ARTIFACT = re.compile(
     r"artifacts/(?P<test>[\w.-]+)/(?P<step>[\w.-]+)/artifacts/(?P<artifact>.+)"
 )
 _STEP_NAME = re.compile(r"[\w.-]+")
+_CONFIGURATION_FILENAME = re.compile(
+    r"(?P<test>[\w.-]+)/(?P<step>[\w.-]+)/(?P<filename>[\w.-]+\.yaml)"
+)
 
 
 class Build(NamedTuple):
@@ -68,32 +71,28 @@ def configuration_path(path: str) -> str | None:
 
 
 def configuration_filename(path: str) -> str | None:
-    """Return a per-step destination path for one approved gather artifact."""
+    """Return a per-test, per-step destination path for one gather artifact."""
     artifact = configuration_path(path)
     if artifact is None:
         return None
-    step = _STEP_ARTIFACT.fullmatch(path).group("step")
-    return f"{step}/{PurePosixPath(artifact).name}"
+    match = _STEP_ARTIFACT.fullmatch(path)
+    return f"{match.group('test')}/{match.group('step')}/{PurePosixPath(artifact).name}"
 
 
 def configuration_label(filename: str) -> tuple[str, str]:
     """Return the display label and component for one destination file."""
+    if not is_configuration_filename(filename):
+        raise ValueError(f"unexpected configuration file: {filename}")
     path = PurePosixPath(filename)
     base_name = path.name
-    if base_name not in YAML_LABELS:
-        raise ValueError(f"unexpected configuration file: {filename}")
     label, component = YAML_LABELS[base_name]
-    if len(path.parts) != 2:
-        return label, component
-    return label, f"{component} · {path.parts[0]}"
+    test, step, _ = path.parts
+    return label, f"{component} · {test} · {step}"
 
 
 def is_configuration_filename(filename: str) -> bool:
-    """Whether a staged file is a safe, approved per-step artifact path."""
-    path = PurePosixPath(filename)
-    if path.is_absolute() or len(path.parts) != 2:
+    """Whether a staged file is a safe, approved per-test artifact path."""
+    if not isinstance(filename, str):
         return False
-    step, base_name = path.parts
-    if any(part in {"", ".", ".."} for part in path.parts):
-        return False
-    return _STEP_NAME.fullmatch(step) is not None and base_name in YAML_LABELS
+    match = _CONFIGURATION_FILENAME.fullmatch(filename)
+    return match is not None and match.group("filename") in YAML_LABELS

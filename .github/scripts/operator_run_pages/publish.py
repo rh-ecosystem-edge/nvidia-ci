@@ -24,6 +24,8 @@ def validate_run(build_id: str, run: dict) -> None:
     files = run.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError("run requires configuration YAML files")
+    if any(not isinstance(file, str) for file in files):
+        raise ValueError("configuration filenames must be strings")
     if len(files) != len(set(files)) or any(
         not must_gather.is_configuration_filename(file) for file in files
     ):
