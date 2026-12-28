@@ -2,6 +2,7 @@ package nvidiagpu
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/golang/glog"
@@ -16,6 +17,8 @@ import (
 )
 
 func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstallResult {
+	GinkgoHelper()
+
 	Expect(cfg).ToNot(BeNil(), "NVIDIA GPU configuration is required")
 
 	catalogSource := nvidiagpu.CatalogSourceDefault
@@ -41,8 +44,9 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 			}
 
 			if cfg.GPUFallbackCatalogsourceIndexImage == "" {
-				Skip("gpu-operator-certified packagemanifest not found in catalog " +
-					"and NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE is not set")
+				Fail(fmt.Sprintf("GPU packagemanifest %q was not found in catalog %q and "+
+					"NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE is not set",
+					nvidiagpu.Package, catalogSource))
 			}
 
 			catalogSource = nvidiagpu.CatalogSourceDefault + "-custom"
@@ -93,6 +97,8 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 }
 
 func createGPUFallbackCatalogSource(name, indexImage string) *olm.PackageManifestBuilder {
+	GinkgoHelper()
+
 	By("Create the GPU fallback catalogsource")
 	glog.V(gpuparams.GpuLogLevel).Infof("Creating custom GPU catalogsource '%s' with index image '%s'",
 		name, indexImage)

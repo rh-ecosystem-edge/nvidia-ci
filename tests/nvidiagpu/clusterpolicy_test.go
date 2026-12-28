@@ -209,7 +209,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			}
 
 			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
-			gpuNodeFound = verifyNFDAndNVIDIAPCIDevice()
+			verifyNFDOperatorInstallation()
+			gpuNodeFound = verifyNVIDIAPCIDevice()
 
 			// Parsing and logging the parameters for MIG testcases and nvidia-ci parameters
 			if mig.AnyLabelInFilter("single-mig", "mixed-mig", "time-slicing") || mig.IsFlagProvided("nvidia-ci.burntime") {

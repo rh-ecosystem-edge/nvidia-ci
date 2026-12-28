@@ -94,7 +94,8 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 
 		By("Ensure NFD is installed")
 		nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
-		verifyNFDAndNVIDIAPCIDevice()
+		verifyNFDOperatorInstallation()
+		verifyNVIDIAPCIDevice()
 	})
 
 	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("nvidia-ci:gpu", "gpu-cluster"), func() {
