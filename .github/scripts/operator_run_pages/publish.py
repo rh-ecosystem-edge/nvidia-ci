@@ -11,23 +11,31 @@ from operator_run_pages import must_gather, run_pages
 def validate_run(build_id: str, run: dict) -> None:
     if not isinstance(run, dict):
         raise ValueError("run entry must be an object")
-    if not build_id.isdigit() or run.get("build_id") != build_id:
+    if (
+        not isinstance(build_id, str)
+        or not build_id.isdigit()
+        or run.get("build_id") != build_id
+    ):
         raise ValueError("run build ID disagrees with the index key")
-    if run.get("operator") != "nno":
-        raise ValueError("only NNO runs can be published")
-    if run.get("job") not in must_gather.NNO_PERIODIC_JOBS:
-        raise ValueError("run is not from an allowed NNO periodic job")
+    operator = run.get("operator")
+    if not isinstance(operator, str) or operator not in must_gather.OPERATORS:
+        raise ValueError("run has an unsupported operator")
     if run.get("result") not in must_gather.ALLOWED_RESULTS:
         raise ValueError("run has an unexpected result")
-    if not str(run.get("prow_url", "")).startswith(must_gather.PROW_URL):
-        raise ValueError("run has an invalid Prow URL")
+    prow_url = run.get("prow_url")
+    job = run.get("job")
+    if not isinstance(prow_url, str) or not isinstance(job, str):
+        raise ValueError("run has an invalid Prow build")
+    build = must_gather.parse_build(prow_url, operator)
+    if build.job != job or build.id != build_id:
+        raise ValueError("run disagrees with its Prow build")
     files = run.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError("run requires configuration YAML files")
     if any(not isinstance(file, str) for file in files):
         raise ValueError("configuration filenames must be strings")
     if len(files) != len(set(files)) or any(
-        not must_gather.is_configuration_filename(file) for file in files
+        not must_gather.is_configuration_filename(file, operator) for file in files
     ):
         raise ValueError("run contains an unexpected configuration file")
     if sorted(files) != files:
@@ -48,12 +56,8 @@ def copy_run(source: Path, deploy: Path, run: dict) -> None:
 
 
 def publish(candidate: Path, pages: Path, deploy: Path) -> tuple[int, bool]:
-    candidate_runs = run_pages.load_json(candidate / "runs/index.json")
-    if not isinstance(candidate_runs, dict):
-        raise ValueError("candidate run index must be an object")
-    existing_runs = run_pages.load_json(pages / "runs/index.json") if (pages / "runs/index.json").exists() else {}
-    if not isinstance(existing_runs, dict):
-        raise ValueError("published run index must be an object")
+    candidate_runs = run_pages.load_run_index(candidate)
+    existing_runs = run_pages.load_run_index(pages)
 
     new_runs = {}
     failed = False
@@ -95,10 +99,7 @@ def main() -> int:
     args = parser.parse_args()
 
     count, failed = publish(args.candidate, args.pages, args.deploy)
-    if args.github_output:
-        with args.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"ready={str(count > 0).lower()}\n")
-            output.write(f"failed={str(failed).lower()}\n")
+    run_pages.write_workflow_outputs(args.github_output, count > 0, failed)
     return int(failed and args.github_output is None)
 
 

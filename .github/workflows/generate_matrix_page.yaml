@@ -26,6 +26,8 @@ permissions:
   contents: write
   issues: write
   actions: read
+  pull-requests: read
+  statuses: read
 
 jobs:
   generate-matrix:

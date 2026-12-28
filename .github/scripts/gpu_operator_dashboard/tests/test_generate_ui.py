@@ -3,6 +3,7 @@ from unittest.mock import patch
 from datetime import datetime, timezone
 
 from common.html_builders import build_notes, render_note
+from operator_run_pages import must_gather
 from gpu_operator_dashboard.generate_ci_dashboard import (
     build_bundle_info, build_catalog_table_rows, build_topbar,
     has_valid_semantic_versions, generate_test_matrix, sort_ocp_minor_versions)
@@ -109,6 +110,69 @@ class TestBuildBundleInfo(TestCase):
         self.assertIn('history-square history-failure', bundle_html)
         # Unknown status uses aborted class
         self.assertIn('history-square history-aborted', bundle_html)
+
+    def test_publication_manifest_uses_displayed_runs(self):
+        success_build = (
+            "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+            "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+            "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+        )
+        failed_build = success_build.removesuffix("42") + "43"
+        newer_failed_build = success_build.removesuffix("42") + "44"
+        rows = [
+            {
+                OCP_FULL_VERSION: "4.22.1",
+                GPU_OPERATOR_VERSION: version,
+                "test_status": status,
+                "job_timestamp": timestamp,
+                "prow_job_url": must_gather.PROW_URL + path + "/artifacts/gpu",
+            }
+            for version, status, timestamp, path in (
+                ("26.3.1", STATUS_SUCCESS, "100", success_build),
+                ("26.3.1", STATUS_FAILURE, "200", failed_build),
+                ("26.3.2", STATUS_FAILURE, "300", newer_failed_build),
+            )
+        ]
+
+        publication_builds = set()
+        build_catalog_table_rows(
+            rows, publication_builds=publication_builds
+        )
+
+        self.assertEqual(publication_builds, {success_build, newer_failed_build})
+
+    def test_publication_manifest_keeps_rendering_ineligible_links(self):
+        eligible_url = must_gather.PROW_URL + (
+            "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+            "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+            "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+        )
+        ineligible_url = "https://storage.googleapis.com/example/older-result/43"
+        rows = [
+            {
+                OCP_FULL_VERSION: "4.22.1",
+                GPU_OPERATOR_VERSION: version,
+                "test_status": STATUS_SUCCESS,
+                "job_timestamp": timestamp,
+                "prow_job_url": url,
+            }
+            for version, timestamp, url in (
+                ("26.3.1", "100", eligible_url),
+                ("26.3.2", "200", ineligible_url),
+            )
+        ]
+
+        publication_builds = set()
+        html = build_catalog_table_rows(
+            rows, publication_builds=publication_builds
+        )
+
+        self.assertEqual(
+            publication_builds,
+            {eligible_url.removeprefix(must_gather.PROW_URL)},
+        )
+        self.assertIn('class="success-link">26.3.1</a>', html)
+        self.assertIn('class="success-link">26.3.2</a>', html)
 
     def test_timestamp_formatting(self):
         """Test that timestamps are correctly formatted using the newest (leftmost) bundle."""

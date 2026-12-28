@@ -55,6 +55,9 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: read
+  pull-requests: read
+  statuses: read
 
 jobs:
   generate-matrix:
@@ -71,6 +74,8 @@ jobs:
     concurrency:
       group: pages-publication-${{ inputs.gh-pages-branch }}
       queue: max
+    outputs:
+      has-publication-candidates: ${{ steps.generate-dashboard.outputs.has-candidates }}
     env:
       DASHBOARD_OUTPUT_DIR: '.github/scripts/test_matrix_dashboard/output'
       DASHBOARD_DEPLOY_DIR: '.github/scripts/test_matrix_dashboard/deploy'
@@ -110,25 +115,43 @@ jobs:
 
       - name: Generate dashboard
         id: generate-dashboard
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         run: |
+          rendered=true
           cd "${{ env.DASHBOARD_OUTPUT_DIR }}"
           if [[ "${{ inputs.force-generate }}" != "true" ]] &&
              git ls-files --error-unmatch "${{ inputs.data-filename }}" >/dev/null 2>&1 &&
              git diff --exit-code "${{ inputs.data-filename }}"; then
             echo "No changes for ${{ inputs.verification-label }}"
-            echo "rendered=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            rendered=false
           fi
 
           cd "${{ github.workspace }}"
+          args=(--publication-manifest "$RUNNER_TEMP/gpu-publication-manifest.json")
+          if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            args+=(--publication-pr "$PR_NUMBER")
+          fi
           echo "Generating ${{ inputs.verification-label }} dashboard..."
           PYTHONPATH=.github/scripts python -m gpu_operator_dashboard.generate_ci_dashboard \
             --dashboard_data_filepath "${{ env.DASHBOARD_DATA_FILEPATH }}" \
             --dashboard_html_filepath "${{ env.DASHBOARD_HTML_FILEPATH }}" \
             --title "${{ inputs.dashboard-title }}" \
             --sibling-url "${{ inputs.sibling-url }}" \
-            --sibling-label "${{ inputs.sibling-label }}"
-          echo "rendered=true" >> "$GITHUB_OUTPUT"
+            --sibling-label "${{ inputs.sibling-label }}" "${args[@]}"
+          echo "rendered=$rendered" >> "$GITHUB_OUTPUT"
+          if jq -e 'length > 0' "$RUNNER_TEMP/gpu-publication-manifest.json" >/dev/null; then
+            echo "has-candidates=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload GPU publication manifest
+        if: steps.generate-dashboard.outputs.has-candidates == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gpu-publication-manifest
+          path: ${{ runner.temp }}/gpu-publication-manifest.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Stage variant-owned dashboard files
         if: steps.generate-dashboard.outputs.rendered == 'true'
@@ -162,3 +185,98 @@ jobs:
         uses: ./.github/actions/notify-failure
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  prepare-run-pages:
+    needs: generate-matrix
+    if: needs.generate-matrix.outputs.has-publication-candidates == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.prepare.outputs.ready }}
+      failed: ${{ steps.prepare.outputs.failed }}
+    steps:
+      - name: Check out publisher code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install artifact dependencies
+        run: python3 -m pip install -r .github/scripts/gpu_operator_dashboard/requirements.txt
+
+      - name: Check out GitHub Pages
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.gh-pages-branch }}
+          path: operator-run-pages
+          persist-credentials: false
+
+      - name: Download publication manifest
+        uses: actions/download-artifact@v7
+        with:
+          name: gpu-publication-manifest
+          path: ${{ runner.temp }}
+
+      - name: Prepare GPU run pages
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=.github/scripts python3 -m gpu_operator_dashboard.prepare_publication \
+            --candidates "$RUNNER_TEMP/gpu-publication-manifest.json" \
+            --pages operator-run-pages \
+            --output "$RUNNER_TEMP/gpu-operator-run-pages" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload GPU run pages
+        if: steps.prepare.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gpu-operator-run-pages
+          path: ${{ runner.temp }}/gpu-operator-run-pages/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-run-pages:
+    needs: prepare-run-pages
+    if: needs.prepare-run-pages.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-publication-${{ inputs.gh-pages-branch }}
+      queue: max
+    permissions:
+      contents: write
+    outputs:
+      failed: ${{ steps.publish.outputs.failed }}
+    steps:
+      - name: Check out publisher code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+
+      - name: Publish operator run pages
+        id: publish
+        uses: ./.github/actions/publish-operator-run-pages
+        with:
+          candidate-artifact: gpu-operator-run-pages
+          gh-pages-branch: ${{ inputs.gh-pages-branch }}
+
+  report-publication:
+    needs: [generate-matrix, prepare-run-pages, publish-run-pages]
+    if: ${{ !cancelled() && needs.generate-matrix.outputs.has-publication-candidates == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report publication failure
+        if: >-
+          needs.prepare-run-pages.result != 'success' ||
+          needs.prepare-run-pages.outputs.failed == 'true' ||
+          needs.publish-run-pages.result == 'failure' ||
+          needs.publish-run-pages.outputs.failed == 'true'
+        run: |
+          echo 'One or more GPU operator runs could not be prepared or published.' >&2
+          exit 1

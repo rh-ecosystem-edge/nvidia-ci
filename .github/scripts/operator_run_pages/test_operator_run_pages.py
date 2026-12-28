@@ -10,7 +10,15 @@ from operator_run_pages import must_gather, prepare, prow_index, publish, run_pa
 
 BUILD = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/42"
 OTHER_BUILD = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/43"
-GPU_BUILD = "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-nvidia-gpu-operator-e2e-master/44"
+PERIODIC_GPU_BUILD = (
+    "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-"
+    "nvidia-gpu-operator-e2e-master/44"
+)
+GPU_BUILD = (
+    "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+    "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+    "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+)
 STEP = "artifacts/nno-e2e/gpu-operator-e2e/artifacts/"
 
 
@@ -37,9 +45,24 @@ def make_run(
     }
 
 
+def make_gpu_run(build_id="42"):
+    job = GPU_BUILD.split("/")[-2]
+    return {
+        "build_id": build_id,
+        "operator": "gpu",
+        "job": job,
+        "result": "SUCCESS",
+        "prow_url": must_gather.PROW_URL + GPU_BUILD,
+        "files": [
+            "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+            "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml",
+        ],
+    }
+
+
 def write_candidate(root, runs):
     for build_id, run in runs.items():
-        run_dir = root / "runs" / "nno" / build_id
+        run_dir = root / "runs" / run["operator"] / build_id
         run_dir.mkdir(parents=True)
         (run_dir / "index.html").write_text(f"page {build_id}", encoding="utf-8")
         for filename in run["files"]:
@@ -59,9 +82,22 @@ def test_parse_build_only_allows_nno_periodic_jobs():
     assert build.id == "42"
     assert build.url == must_gather.PROW_URL + BUILD
     with pytest.raises(ValueError, match="allowed NNO periodic"):
-        must_gather.parse_build(GPU_BUILD)
+        must_gather.parse_build(PERIODIC_GPU_BUILD)
     with pytest.raises(ValueError, match="allowed NNO periodic"):
         must_gather.parse_build("pr-logs/pull/rh-ecosystem-edge_nvidia-ci/1/pull-ci-test/42")
+
+
+def test_parse_build_only_allows_gpu_verification_presubmits():
+    build = must_gather.parse_build(must_gather.PROW_URL + GPU_BUILD, "gpu")
+    assert build.path == GPU_BUILD
+    assert build.job == GPU_BUILD.split("/")[-2]
+    assert build.id == "42"
+    assert build.pr == "925"
+    assert build.variant == "26-3-x-signed"
+    with pytest.raises(ValueError, match="allowed GPU verification"):
+        must_gather.parse_build(BUILD, "gpu")
+    with pytest.raises(ValueError, match="unsupported operator"):
+        must_gather.parse_build(GPU_BUILD, "unknown")
 
 
 def test_configuration_path_accepts_only_approved_step_artifacts():
@@ -92,6 +128,15 @@ def test_configuration_path_accepts_only_approved_step_artifacts():
     assert must_gather.configuration_path(STEP + "../secret.yaml") is None
     assert must_gather.configuration_path(STEP + "gpu-operator-tests-must-gather/other.yaml") is None
     assert must_gather.configuration_path(must_gather.GPU_POLICY) is None
+
+
+def test_gpu_configuration_path_accepts_only_gpu_artifacts():
+    cluster = STEP + must_gather.GPU_POLICY
+    nfd = STEP + must_gather.NFD_CONFIGURATION
+    policy = STEP + must_gather.NNO_POLICY
+    assert must_gather.configuration_path(cluster, "gpu") == must_gather.GPU_POLICY
+    assert must_gather.configuration_path(nfd, "gpu") == must_gather.NFD_CONFIGURATION
+    assert must_gather.configuration_path(policy, "gpu") is None
 
 
 def test_list_periodic_builds_pages_and_uses_start_offset():
@@ -131,7 +176,7 @@ def test_list_configuration_files_filters_to_approved_paths(monkeypatch):
             ]
         }
 
-    monkeypatch.setattr(prepare.prow_index, "pages", fake_pages)
+    monkeypatch.setattr(prepare.gcs_utils, "pages", fake_pages)
     assert prepare.list_configuration_files(BUILD) == [cluster, nfd]
 
 
@@ -152,7 +197,7 @@ def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, mo
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -213,7 +258,7 @@ def test_prepare_build_stages_multiple_nic_cluster_policies(tmp_path, monkeypatc
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -245,6 +290,97 @@ def test_prepare_build_stages_multiple_nic_cluster_policies(tmp_path, monkeypatc
     assert "network-operator-e2e-shared-device" in page
 
 
+def test_prepare_build_stages_gpu_yaml(tmp_path, monkeypatch):
+    cluster = "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\n"
+    nfd = "apiVersion: nfd.openshift.io/v1\nkind: NodeFeatureDiscovery\n"
+    gpu_step = (
+        "artifacts/nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/artifacts/"
+    )
+    cluster_path = gpu_step + must_gather.GPU_POLICY
+    nfd_path = gpu_step + must_gather.NFD_CONFIGURATION
+
+    def fetch(path):
+        if path == f"{GPU_BUILD}/finished.json":
+            return '{"result":"SUCCESS"}'
+        if path == f"{GPU_BUILD}/{cluster_path}":
+            return cluster
+        if path == f"{GPU_BUILD}/{nfd_path}":
+            return nfd
+        raise not_found()
+
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(
+        prepare.gcs_utils,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{GPU_BUILD}/{cluster_path}"},
+                    {"name": f"{GPU_BUILD}/{nfd_path}"},
+                ]
+            },
+        ),
+    )
+
+    run = prepare.prepare_build(GPU_BUILD, tmp_path / "candidate", operator="gpu")
+
+    assert run == make_gpu_run()
+    run_dir = tmp_path / "candidate/runs/gpu/42"
+    assert (
+        run_dir
+        / "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml"
+    ).read_text() == cluster
+    assert (
+        run_dir
+        / "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ).read_text() == nfd
+    page = (run_dir / "index.html").read_text()
+    assert "GPU Operator configuration" in page
+
+
+def test_prepare_build_uses_the_gpu_artifact_filter(tmp_path, monkeypatch):
+    cluster = "apiVersion: nvidia.com/v1\nkind: ClusterPolicy\n"
+    gpu_step = (
+        "artifacts/nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/artifacts/"
+    )
+    cluster_path = gpu_step + must_gather.GPU_POLICY
+    nno_path = gpu_step + must_gather.NNO_POLICY
+    requested = []
+
+    def fetch(path):
+        requested.append(path)
+        if path == f"{GPU_BUILD}/finished.json":
+            return '{"result":"SUCCESS"}'
+        if path == f"{GPU_BUILD}/{cluster_path}":
+            return cluster
+        raise not_found()
+
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(
+        prepare.gcs_utils,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{GPU_BUILD}/{cluster_path}"},
+                    {"name": f"{GPU_BUILD}/{nno_path}"},
+                ]
+            },
+        ),
+    )
+
+    run = prepare.prepare_build(GPU_BUILD, tmp_path, operator="gpu")
+
+    assert run["files"] == [
+        "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml"
+    ]
+    assert f"{GPU_BUILD}/{nno_path}" not in requested
+    assert not (
+        tmp_path
+        / "runs/gpu/42/nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nic-cluster-policy.yaml"
+    ).exists()
+
+
 def test_prepare_build_namespaces_same_step_from_different_tests(tmp_path, monkeypatch):
     first = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: first\n"
     second = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: second\n"
@@ -263,7 +399,7 @@ def test_prepare_build_namespaces_same_step_from_different_tests(tmp_path, monke
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
     monkeypatch.setattr(
-        prepare.prow_index,
+        prepare.gcs_utils,
         "pages",
         lambda _params: (
             {
@@ -295,7 +431,9 @@ def test_prepare_build_skips_run_without_yaml(tmp_path, monkeypatch):
         raise not_found()
 
     monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
-    monkeypatch.setattr(prepare, "list_configuration_files", lambda _build: [])
+    monkeypatch.setattr(
+        prepare, "list_configuration_files", lambda _build, operator="nno": []
+    )
     assert prepare.prepare_build(BUILD, tmp_path) is None
     assert not (tmp_path / "runs/nno/42").exists()
 
@@ -303,7 +441,7 @@ def test_prepare_build_skips_run_without_yaml(tmp_path, monkeypatch):
 def test_prepare_continues_after_one_bad_build(tmp_path, monkeypatch):
     good_run = make_run()
 
-    def fake_prepare(build, output):
+    def fake_prepare(build, output, operator="nno"):
         if build == BUILD:
             raise requests.ConnectionError("network failed")
         run_dir = output / "runs/nno/43"
@@ -405,6 +543,22 @@ def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
     assert (deploy / "runs/nno/42/index.html").is_file()
 
 
+def test_publish_accepts_gpu_runs_and_index_links_use_gpu_path(tmp_path):
+    candidate = tmp_path / "candidate"
+    pages = tmp_path / "pages"
+    deploy = tmp_path / "deploy"
+    run = make_gpu_run()
+    write_candidate(candidate, {"42": run})
+    pages.mkdir()
+
+    publish.validate_run("42", run)
+    assert publish.publish(candidate, pages, deploy) == (1, False)
+    assert (deploy / "runs/gpu/42/index.html").is_file()
+    html = (deploy / "runs/index.html").read_text()
+    assert ">GPU</td>" in html
+    assert 'href="gpu/42/"' in html
+
+
 def test_run_page_escapes_untrusted_content():
     run = make_run(job="periodic-job&<script>")
     html = run_pages.render_run_page(
@@ -415,3 +569,26 @@ def test_run_page_escapes_untrusted_content():
     assert "periodic-job&amp;&lt;script&gt;" in html
     assert "nno-e2e" in html
     assert "gpu-operator-e2e" in html
+
+
+def test_run_index_helpers_round_trip_and_reject_invalid_index(tmp_path):
+    run = make_run()
+    assert run_pages.load_run_index(tmp_path) == {}
+
+    run_pages.write_run_index(tmp_path, {"42": run})
+
+    assert run_pages.load_run_index(tmp_path) == {"42": run}
+    assert (tmp_path / "runs/index.html").is_file()
+    run_pages.write_json(tmp_path / "runs/index.json", [])
+    with pytest.raises(ValueError, match="run index must be an object"):
+        run_pages.load_run_index(tmp_path)
+
+
+def test_workflow_output_helper_writes_shared_outputs(tmp_path):
+    output = tmp_path / "github-output"
+    run_pages.write_workflow_outputs(None, False, False)
+    assert not output.exists()
+
+    run_pages.write_workflow_outputs(output, True, False)
+
+    assert output.read_text() == "ready=true\nfailed=false\n"

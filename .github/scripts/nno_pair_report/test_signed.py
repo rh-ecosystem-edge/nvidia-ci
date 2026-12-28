@@ -477,16 +477,16 @@ class SignedDiscoveryTests(unittest.TestCase):
             return {"name": prefix + build + ".txt", "metadata": {
                 "x-goog-meta-link": f"gs://{collect.BUCKET}/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/747/{job}/{build}"}}
 
-        with patch.object(collect, "_gcs_json", side_effect=[
+        with patch.object(collect.gcs_utils, "http_get_json", side_effect=[
             {"items": [item("9"), {"name": prefix + "latest-build.txt"}], "nextPageToken": "next"},
             {"items": [item("10"), item("100")]},
         ]) as listing:
             builds = collect.list_presubmit_builds(job, 2)
         self.assertEqual([path.rsplit("/", 1)[-1] for path in builds], ["100", "10"])
-        self.assertEqual(listing.call_args_list[1].args[0]["pageToken"], "next")
+        self.assertEqual(listing.call_args_list[1].kwargs["params"]["pageToken"], "next")
 
     def test_invalid_index_destination_is_rejected(self):
-        with patch.object(collect, "_gcs_json", return_value={"items": [{
+        with patch.object(collect.gcs_utils, "http_get_json", return_value={"items": [{
             "name": f"pr-logs/directory/{signed.MANUAL_JOB}/123.txt",
             "metadata": {"x-goog-meta-link": "https://elsewhere.invalid/job/123"},
         }]}), self.assertRaisesRegex(ValueError, "invalid Prow job index"):
@@ -535,7 +535,7 @@ class SignedDiscoveryTests(unittest.TestCase):
             root + "/artifacts/nno-signed/unrelated-step/finished.json",
         ]
         with patch.object(collect.gcs_utils, "gcsweb_enabled", return_value=False), \
-             patch.object(collect, "_gcs_json", return_value={"items": [{"name": path} for path in paths]}):
+             patch.object(collect.gcs_utils, "http_get_json", return_value={"items": [{"name": path} for path in paths]}):
             self.assertEqual(collect.list_gcs_report_artifacts(root + "/", include_metadata=True), sorted(records))
 
     def test_curated_listing_supports_signed_evidence_without_brace_globs(self):
@@ -546,7 +546,7 @@ class SignedDiscoveryTests(unittest.TestCase):
 
     def test_new_periodic_job_without_builds_is_allowed(self):
         with patch.object(collect.gcs_utils, "gcsweb_enabled", return_value=False), \
-             patch.object(collect, "_gcs_json", return_value={}):
+             patch.object(collect.gcs_utils, "http_get_json", return_value={}):
             self.assertEqual(collect.load_gcs([], [signed.AUTOMATIC_JOB]), [])
 
     def test_per_source_workflow_summary(self):

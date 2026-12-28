@@ -17,6 +17,7 @@ from typing import Any
 
 import requests
 from common import gcs_utils
+from common.nno_jobs import NNO_PERIODIC_JOBS
 
 from nno_pair_report import signed
 
@@ -583,18 +584,8 @@ def load_local(root: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _gcs_json(params: dict[str, str]) -> dict[str, Any]:
-    return gcs_utils.http_get_json(gcs_utils.GCS_API_BASE_URL, params=params)
-
-
 def _fetch_gcs_json(path: str) -> dict[str, Any]:
     return json.loads(gcs_utils.fetch_gcs_file_content(path))
-
-
-def _is_not_found(error: requests.HTTPError) -> bool:
-    return isinstance(error, gcs_utils.GCSFileNotFoundError) or (
-        error.response is not None and error.response.status_code == 404
-    )
 
 
 def _fetch_optional_json(path: str, records: dict[str, Any]) -> dict[str, Any] | None:
@@ -603,7 +594,7 @@ def _fetch_optional_json(path: str, records: dict[str, Any]) -> dict[str, Any] |
     try:
         return _fetch_gcs_json(path)
     except requests.HTTPError as error:
-        if not _is_not_found(error):
+        if not gcs_utils.is_not_found(error):
             raise
         return None
 
@@ -619,17 +610,11 @@ def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) ->
             pattern = f"{prefix}**/*.json"
         paths = [item["name"] for item in gcs_utils.list_gcsweb_objects(prefix, pattern)]
     else:
-        paths = []
-        page_token = ""
-        while True:
-            params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
-            if page_token:
-                params["pageToken"] = page_token
-            page = _gcs_json(params)
-            paths.extend(item["name"] for item in page.get("items", []))
-            page_token = page.get("nextPageToken", "")
-            if not page_token:
-                break
+        params = {"prefix": prefix, "matchGlob": pattern, "maxResults": "1000"}
+        paths = [
+            item["name"] for page in gcs_utils.pages(params)
+            for item in page.get("items", [])
+        ]
     return sorted(path for path in paths if _is_report_artifact(path, include_metadata))
 
 
@@ -638,17 +623,13 @@ def list_presubmit_builds(job: str, max_builds: int | None) -> list[str]:
     if not re.fullmatch(r"pull-[A-Za-z0-9_.-]+", job):
         raise ValueError(f"invalid presubmit job name: {job}")
     prefix = f"pr-logs/directory/{job}/"
-    items, token = [], ""
-    while True:
-        params = {"prefix": prefix, "matchGlob": prefix + "*.txt", "maxResults": "1000",
-                  "fields": "items(name,metadata),nextPageToken"}
-        if token:
-            params["pageToken"] = token
-        page = _gcs_json(params)
-        items.extend(page.get("items", []))
-        token = page.get("nextPageToken", "")
-        if not token:
-            break
+    params = {
+        "prefix": prefix,
+        "matchGlob": prefix + "*.txt",
+        "maxResults": "1000",
+        "fields": "items(name,metadata),nextPageToken",
+    }
+    items = (item for page in gcs_utils.pages(params) for item in page.get("items", []))
     builds = set()
     for item in items:
         filename = item["name"].removeprefix(prefix)
@@ -853,7 +834,9 @@ def main() -> None:
     parser.add_argument("--input-dir", type=Path, help="Local Prow artifact tree containing step results")
     parser.add_argument("--pr", action="append", default=[], help="PR number to fetch from public Prow GCS")
     parser.add_argument("--presubmit-job", help="Limit PR artifacts to this Prow job (including rehearsals)")
-    parser.add_argument("--periodic-job", action="append", default=[], help="Periodic Prow job to fetch")
+    periodics = parser.add_mutually_exclusive_group()
+    periodics.add_argument("--periodic-job", action="append", default=[], help="Periodic Prow job to fetch")
+    periodics.add_argument("--default-periodic-jobs", action="store_true", help="Fetch the default NNO periodic jobs")
     parser.add_argument("--indexed-presubmit-job", action="append", default=[], help="Discover recent PR builds through a Prow job index")
     parser.add_argument("--lookback-hours", type=float, default=168, help="Refresh window in hours (default: 168 / 7 days); missing and unfinished builds are also collected")
     parser.add_argument("--max-builds", type=int, help="Optional per-job build cap for previews; omitted by default to backfill all available history")
@@ -861,15 +844,16 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Report JSON output path")
     parser.add_argument("--summary-output", type=Path, help="JSON summary of artifacts fetched in this run")
     args = parser.parse_args()
-    remote_requested = bool(args.pr or args.periodic_job or args.indexed_presubmit_job)
+    periodic_jobs = list(NNO_PERIODIC_JOBS) if args.default_periodic_jobs else args.periodic_job
+    remote_requested = bool(args.pr or periodic_jobs or args.indexed_presubmit_job)
     if not args.input_dir and not remote_requested:
-        parser.error("provide --input-dir, --pr, --periodic-job or --indexed-presubmit-job")
+        parser.error("provide --input-dir, --pr, --periodic-job, --default-periodic-jobs or --indexed-presubmit-job")
     existing = json.loads(args.baseline.read_text()) if args.baseline and args.baseline.exists() else {}
     incoming = []
     if args.input_dir:
         incoming.extend(load_local(args.input_dir))
     if remote_requested:
-        incoming.extend(load_gcs(args.pr, args.periodic_job, presubmit_job=args.presubmit_job,
+        incoming.extend(load_gcs(args.pr, periodic_jobs, presubmit_job=args.presubmit_job,
                                  indexed_presubmit_jobs=args.indexed_presubmit_job, max_periodic_builds=args.max_builds,
                                  baseline=existing, lookback_hours=args.lookback_hours))
     result = merge_builds(existing, incoming)

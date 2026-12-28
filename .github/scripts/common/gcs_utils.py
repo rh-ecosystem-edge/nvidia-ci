@@ -11,6 +11,7 @@ import os
 import re
 import urllib.parse
 from collections import deque
+from collections.abc import Callable, Iterator
 from typing import Dict, Any, List, Tuple
 
 import requests
@@ -44,6 +45,13 @@ _files_cache: Dict[str, List[str]] = {}
 
 class GCSFileNotFoundError(requests.HTTPError):
     """A requested file is absent from the curated gcsweb view."""
+
+
+def is_not_found(error: requests.HTTPError) -> bool:
+    """Check for a missing object in GCS or gcsweb."""
+    return isinstance(error, GCSFileNotFoundError) or (
+        error.response is not None and error.response.status_code == 404
+    )
 
 
 def _matches_gcs_glob(path: str, pattern: str) -> bool:
@@ -233,6 +241,26 @@ def http_get_json(url: str, params: Dict[str, Any] | None = None, headers: Dict[
     return response.json()
 
 
+def list_page(params: dict[str, Any]) -> dict[str, Any]:
+    """Request one page of objects from the public GCS API."""
+    return http_get_json(GCS_API_BASE_URL, params=params)
+
+
+def pages(
+    params: dict[str, Any],
+    fetch_page: Callable[[dict[str, Any]], dict[str, Any]] = list_page,
+) -> Iterator[dict[str, Any]]:
+    """Yield GCS API pages, following nextPageToken."""
+    params = dict(params)
+    while True:
+        page = fetch_page(params)
+        yield page
+        token = page.get("nextPageToken")
+        if not token:
+            return
+        params = {**params, "pageToken": token}
+
+
 def fetch_gcs_file_content(file_path: str) -> str:
     """
     Fetch the raw text content from a file in GCS.
@@ -309,24 +337,14 @@ def fetch_filtered_files(pr_number: str, glob_pattern: str) -> list[Dict[str, An
         f"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/{pr_number}/",
         f"pr-logs/pull/openshift_release/{pr_number}/"
     ]:
-        page_token = None  # Reset pagination token for each prefix
-        while True:
-            params = {
-                "prefix": prefix,
-                "delimiter": "",
-                "matchGlob": glob_pattern,
-                "maxResults": GCS_MAX_RESULTS_PER_REQUEST,
-            }
-            if page_token:
-                params["pageToken"] = page_token
-
-            data = http_get_json(GCS_API_BASE_URL, params=params)
-            items = data.get("items", [])
-            all_items.extend(items)
-
-            page_token = data.get("nextPageToken")
-            if not page_token:
-                break
+        params = {
+            "prefix": prefix,
+            "delimiter": "",
+            "matchGlob": glob_pattern,
+            "maxResults": GCS_MAX_RESULTS_PER_REQUEST,
+        }
+        for page in pages(params):
+            all_items.extend(page.get("items", []))
 
     logger.info(f"Found {len(all_items)} files matching pattern '{glob_pattern}' for PR #{pr_number}")
     return all_items

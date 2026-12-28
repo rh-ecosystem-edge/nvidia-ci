@@ -88,48 +88,15 @@ jobs:
     steps:
       - name: Check out publisher code
         uses: actions/checkout@v6
-
-      - name: Check out GitHub Pages
-        uses: actions/checkout@v6
         with:
-          ref: gh-pages
-          path: operator-run-pages
-          persist-credentials: false
+          ref: main
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-
-      - name: Download prepared run pages
-        uses: actions/download-artifact@v7
-        with:
-          name: operator-run-pages
-          path: ${{ runner.temp }}/operator-run-candidate
-
-      - name: Merge run pages with the latest Pages index
+      - name: Publish operator run pages
         id: publish
-        run: |
-          set -euo pipefail
-          PYTHONPATH=.github/scripts python3 -m operator_run_pages.publish \
-            --candidate "$RUNNER_TEMP/operator-run-candidate" \
-            --pages operator-run-pages \
-            --deploy operator-runs-deploy \
-            --github-output "$GITHUB_OUTPUT"
-
-      - name: Publish run pages
-        if: steps.publish.outputs.ready == 'true'
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: ./.github/actions/publish-operator-run-pages
         with:
-          branch: gh-pages
-          folder: operator-runs-deploy
-          clean: false
-          force: false
-
-      - name: Link to published runs
-        if: steps.publish.outputs.ready == 'true'
-        run: |
-          echo '[View published runs](https://rh-ecosystem-edge.github.io/nvidia-ci/runs/)' >> "$GITHUB_STEP_SUMMARY"
+          candidate-artifact: operator-run-pages
+          gh-pages-branch: gh-pages
 
   report:
     needs: [prepare, publish]

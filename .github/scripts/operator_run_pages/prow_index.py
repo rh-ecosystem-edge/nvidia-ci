@@ -5,23 +5,7 @@ import re
 from common import gcs_utils
 
 
-def list_page(params):
-    return gcs_utils.http_get_json(gcs_utils.GCS_API_BASE_URL, params=params)
-
-
-def pages(params, fetch_page=list_page):
-    """Yield GCS API pages, following nextPageToken."""
-    params = dict(params)
-    while True:
-        page = fetch_page(params)
-        yield page
-        token = page.get("nextPageToken")
-        if not token:
-            break
-        params["pageToken"] = token
-
-
-def list_periodic_builds(job, first_id=None, fetch_page=list_page):
+def list_periodic_builds(job, first_id=None, fetch_page=gcs_utils.list_page):
     """Return recent build paths for one periodic Prow job."""
     if not re.fullmatch(r"periodic-[A-Za-z0-9_.-]+", job):
         raise ValueError(f"invalid periodic job name: {job}")
@@ -34,7 +18,7 @@ def list_periodic_builds(job, first_id=None, fetch_page=list_page):
     if first_id is not None:
         params["startOffset"] = f"{prefix}{first_id}"
 
-    for page in pages(params, fetch_page):
+    for page in gcs_utils.pages(params, fetch_page):
         for path in page.get("prefixes", []):
             build_id = path.removeprefix(prefix).rstrip("/")
             if not re.fullmatch(r"[0-9]+", build_id):

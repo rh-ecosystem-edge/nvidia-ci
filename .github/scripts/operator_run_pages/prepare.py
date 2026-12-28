@@ -1,4 +1,4 @@
-"""Discover NNO periodic builds and stage their public YAML pages."""
+"""Discover operator builds and stage their public YAML pages."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -19,16 +19,17 @@ def recent_build_id(now: datetime, days: int) -> int:
     return (int(cutoff.timestamp() * 1000) - SNOWFLAKE_EPOCH_MS) << 22
 
 
-def is_not_found(error: requests.HTTPError) -> bool:
-    return isinstance(error, gcs_utils.GCSFileNotFoundError) or (
-        error.response is not None and error.response.status_code == 404
-    )
-
-
-def list_configuration_files(build: str) -> list[str]:
+def list_configuration_files(build: str, operator: str = "nno") -> list[str]:
     """List approved YAML artifacts below one Prow build."""
     prefix = f"{build}/"
-    names = ",".join(sorted({PurePosixPath(path).name for path in must_gather.NNO_CONFIGURATION_PATHS}))
+    names = ",".join(
+        sorted(
+            {
+                PurePosixPath(path).name
+                for path in must_gather.configuration_paths(operator)
+            }
+        )
+    )
     params = {
         "prefix": prefix,
         "matchGlob": f"{prefix}**/{{{names}}}",
@@ -36,21 +37,21 @@ def list_configuration_files(build: str) -> list[str]:
         "fields": "items(name),nextPageToken",
     }
     files = []
-    for page in prow_index.pages(params):
+    for page in gcs_utils.pages(params):
         files.extend(item["name"] for item in page.get("items", []))
     return sorted(
         path for path in (file.removeprefix(prefix) for file in files)
-        if must_gather.configuration_path(path) is not None
+        if must_gather.configuration_path(path, operator) is not None
     )
 
 
-def prepare_build(build: str, output: Path) -> dict | None:
+def prepare_build(build: str, output: Path, operator: str = "nno") -> dict | None:
     """Stage one finished build, or return None when it has no YAML."""
-    build = must_gather.parse_build(build)
+    build = must_gather.parse_build(build, operator)
     try:
         finished = json.loads(gcs_utils.fetch_gcs_file_content(f"{build.path}/finished.json"))
     except requests.HTTPError as error:
-        if is_not_found(error):
+        if gcs_utils.is_not_found(error):
             return None
         raise
 
@@ -59,15 +60,15 @@ def prepare_build(build: str, output: Path) -> dict | None:
         raise ValueError(f"unexpected Prow result: {result}")
 
     yamls = {}
-    for source in list_configuration_files(build.path):
+    for source in list_configuration_files(build.path, operator):
         try:
             content = gcs_utils.fetch_gcs_file_content(f"{build.path}/{source}")
         except requests.HTTPError as error:
-            if is_not_found(error):
+            if gcs_utils.is_not_found(error):
                 continue
             raise
         if content.strip():
-            filename = must_gather.configuration_filename(source)
+            filename = must_gather.configuration_filename(source, operator)
             if filename is None:
                 raise ValueError(f"unexpected configuration file: {source}")
             if filename in yamls:
@@ -76,7 +77,7 @@ def prepare_build(build: str, output: Path) -> dict | None:
     if not yamls:
         return None
 
-    run_dir = output / "runs" / "nno" / build.id
+    run_dir = output / "runs" / operator / build.id
     run_dir.mkdir(parents=True, exist_ok=True)
     for filename, content in yamls.items():
         destination = run_dir / filename
@@ -85,13 +86,15 @@ def prepare_build(build: str, output: Path) -> dict | None:
 
     run = {
         "build_id": build.id,
-        "operator": "nno",
+        "operator": operator,
         "job": build.job,
         "result": result,
         "prow_url": build.url,
         "files": sorted(yamls),
     }
-    (run_dir / "index.html").write_text(run_pages.render_run_page(run, yamls), encoding="utf-8")
+    (run_dir / "index.html").write_text(
+        run_pages.render_run_page(run, yamls), encoding="utf-8"
+    )
     return run
 
 
@@ -120,8 +123,7 @@ def prepare(builds: list[str], output: Path) -> tuple[dict, bool]:
         if run is not None:
             runs[run["build_id"]] = run
 
-    run_pages.write_json(output / "runs/index.json", runs)
-    (output / "runs/index.html").write_text(run_pages.render_index_page(runs), encoding="utf-8")
+    run_pages.write_run_index(output, runs)
     return runs, failed
 
 
@@ -146,10 +148,7 @@ def main() -> int:
 
     runs, preparation_failed = prepare(builds, args.output)
     failed = discovery_failed or preparation_failed
-    if args.github_output:
-        with args.github_output.open("a", encoding="utf-8") as output:
-            output.write(f"ready={str(bool(runs)).lower()}\n")
-            output.write(f"failed={str(failed).lower()}\n")
+    run_pages.write_workflow_outputs(args.github_output, bool(runs), failed)
     return int(failed and args.github_output is None)
 
 
