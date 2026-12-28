@@ -34,7 +34,10 @@ YAML_LABELS = {
 }
 
 _BUILD_PATH = re.compile(r"logs/([A-Za-z0-9_.-]+)/([0-9]+)")
-_STEP_ARTIFACT = re.compile(r"artifacts/[\w.-]+/[\w.-]+/artifacts/(.+)")
+_STEP_ARTIFACT = re.compile(
+    r"artifacts/(?P<test>[\w.-]+)/(?P<step>[\w.-]+)/artifacts/(?P<artifact>.+)"
+)
+_STEP_NAME = re.compile(r"[\w.-]+")
 
 
 class Build(NamedTuple):
@@ -57,8 +60,40 @@ def parse_build(value: str) -> Build:
 def configuration_path(path: str) -> str | None:
     """Return the approved gather path relative to its Prow step."""
     match = _STEP_ARTIFACT.fullmatch(path)
-    if match is None or match[1] not in NNO_CONFIGURATION_PATHS:
+    if match is None or match.group("artifact") not in NNO_CONFIGURATION_PATHS:
         return None
     if set(path.split("/")) & {".", ".."}:
         return None
-    return match[1]
+    return match.group("artifact")
+
+
+def configuration_filename(path: str) -> str | None:
+    """Return a per-step destination path for one approved gather artifact."""
+    artifact = configuration_path(path)
+    if artifact is None:
+        return None
+    step = _STEP_ARTIFACT.fullmatch(path).group("step")
+    return f"{step}/{PurePosixPath(artifact).name}"
+
+
+def configuration_label(filename: str) -> tuple[str, str]:
+    """Return the display label and component for one destination file."""
+    path = PurePosixPath(filename)
+    base_name = path.name
+    if base_name not in YAML_LABELS:
+        raise ValueError(f"unexpected configuration file: {filename}")
+    label, component = YAML_LABELS[base_name]
+    if len(path.parts) != 2:
+        return label, component
+    return label, f"{component} · {path.parts[0]}"
+
+
+def is_configuration_filename(filename: str) -> bool:
+    """Whether a staged file is a safe, approved per-step artifact path."""
+    path = PurePosixPath(filename)
+    if path.is_absolute() or len(path.parts) != 2:
+        return False
+    step, base_name = path.parts
+    if any(part in {"", ".", ".."} for part in path.parts):
+        return False
+    return _STEP_NAME.fullmatch(step) is not None and base_name in YAML_LABELS

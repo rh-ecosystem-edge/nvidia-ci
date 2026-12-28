@@ -24,7 +24,9 @@ def validate_run(build_id: str, run: dict) -> None:
     files = run.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError("run requires configuration YAML files")
-    if len(files) != len(set(files)) or any(file not in must_gather.YAML_LABELS for file in files):
+    if len(files) != len(set(files)) or any(
+        not must_gather.is_configuration_filename(file) for file in files
+    ):
         raise ValueError("run contains an unexpected configuration file")
     if sorted(files) != files:
         raise ValueError("run files must be sorted")

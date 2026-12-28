@@ -67,7 +67,9 @@ def prepare_build(build: str, output: Path) -> dict | None:
                 continue
             raise
         if content.strip():
-            filename = Path(must_gather.configuration_path(source)).name
+            filename = must_gather.configuration_filename(source)
+            if filename is None:
+                raise ValueError(f"unexpected configuration file: {source}")
             if filename in yamls:
                 raise ValueError(f"multiple configuration files named {filename}")
             yamls[filename] = content
@@ -77,7 +79,9 @@ def prepare_build(build: str, output: Path) -> dict | None:
     run_dir = output / "runs" / "nno" / build.id
     run_dir.mkdir(parents=True, exist_ok=True)
     for filename, content in yamls.items():
-        (run_dir / filename).write_text(content, encoding="utf-8")
+        destination = run_dir / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content, encoding="utf-8")
 
     run = {
         "build_id": build.id,
