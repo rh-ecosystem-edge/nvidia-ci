@@ -4414,6 +4414,65 @@
       "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2136197942007042048/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-355563272.json"
     },
     {
+      "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152",
+      "pairs": [
+        {
+          "artifacts": {
+            "artifacts (nno-step-result-2572720143.json)": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152/artifacts/nno-e2e/network-operator-e2e-shared-device/artifacts/nno-step-result-2572720143.json",
+            "artifacts (nno-step-result-3942403110.json)": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-3942403110.json"
+          },
+          "checks": {
+            "nic_cluster_policy_ready": "passed",
+            "nno_csv": "passed",
+            "nno_deployment": "passed",
+            "ocp_version": "passed",
+            "rdma_gpudirect": "passed"
+          },
+          "completed_at": "2026-12-27T23:11:25Z",
+          "driver_observed": {
+            "digest": "sha256:be133d624f1e20dd6ad2b5f7a76a591f6b822de6b4334a235407e68b2f036c12",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "ofed_version": "",
+            "version": ""
+          },
+          "driver_requested": {
+            "digest": "",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "version": "doca3.6.1-26.10-016000-0"
+          },
+          "id": "doca2-standard-2137284993200689152",
+          "metrics": {
+            "bandwidth_gbps": 181.47,
+            "message_rate_mpps": 0.346132
+          },
+          "mode": "standard",
+          "nno_observed": "26.10.1",
+          "nno_requested": "26.10.1",
+          "note": "",
+          "status": "passed",
+          "validation": "dynamic"
+        }
+      ],
+      "run": {
+        "build_id": "2137284993200689152",
+        "environment": "",
+        "gpu_operator_version": "",
+        "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e",
+        "kind": "periodic",
+        "ocp_version": "4.22.27",
+        "planned_modes": [
+          "signed",
+          "standard"
+        ],
+        "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152",
+        "started_at": "2026-12-27T20:30:31Z",
+        "status": "success"
+      },
+      "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-3942403110.json"
+    },
+    {
       "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.19-nno-e2e/2116326895371948032",
       "pairs": [
         {
@@ -7985,6 +8044,65 @@
       "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2136258431365943296/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-1778611418.json"
     },
     {
+      "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288",
+      "pairs": [
+        {
+          "artifacts": {
+            "artifacts (nno-step-result-2699617401.json)": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288/artifacts/nno-e2e/network-operator-e2e-shared-device/artifacts/nno-step-result-2699617401.json",
+            "artifacts (nno-step-result-945211160.json)": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-945211160.json"
+          },
+          "checks": {
+            "nic_cluster_policy_ready": "passed",
+            "nno_csv": "passed",
+            "nno_deployment": "passed",
+            "ocp_version": "passed",
+            "rdma_gpudirect": "passed"
+          },
+          "completed_at": "2026-12-28T03:03:35Z",
+          "driver_observed": {
+            "digest": "sha256:9635aabe482997fc8cb9172edcae0c1c36446fcb75189bf1b829541c12990b13",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "ofed_version": "",
+            "version": ""
+          },
+          "driver_requested": {
+            "digest": "",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "version": "doca3.5.0-26.07-0.7.7.0-1"
+          },
+          "id": "doca2-standard-2137345436724236288",
+          "metrics": {
+            "bandwidth_gbps": 93.93,
+            "message_rate_mpps": 0.179155
+          },
+          "mode": "standard",
+          "nno_observed": "26.7.1",
+          "nno_requested": "26.7.1",
+          "note": "",
+          "status": "passed",
+          "validation": "dynamic"
+        }
+      ],
+      "run": {
+        "build_id": "2137345436724236288",
+        "environment": "",
+        "gpu_operator_version": "",
+        "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e",
+        "kind": "periodic",
+        "ocp_version": "4.21.47",
+        "planned_modes": [
+          "signed",
+          "standard"
+        ],
+        "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288",
+        "started_at": "2026-12-28T00:30:42Z",
+        "status": "success"
+      },
+      "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-945211160.json"
+    },
+    {
       "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2122355478833926144",
       "pairs": [
         {
@@ -8691,6 +8809,61 @@
         "status": "success"
       },
       "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2135956352562892800/artifacts/nno-e2e/network-operator-e2e-gpudirect/artifacts/nno-step-result-2206200736.json"
+    },
+    {
+      "build_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2137405820483145728",
+      "pairs": [
+        {
+          "artifacts": {
+            "artifacts (nno-step-result-317728121.json)": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2137405820483145728/artifacts/nno-e2e/network-operator-e2e-shared-device/artifacts/nno-step-result-317728121.json"
+          },
+          "checks": {
+            "nic_cluster_policy_ready": "passed",
+            "nno_csv": "passed",
+            "nno_deployment": "passed",
+            "ocp_version": "passed",
+            "rdma_gpudirect": "blocked"
+          },
+          "completed_at": "2026-12-28T06:32:41Z",
+          "driver_observed": {
+            "digest": "sha256:1bb24707badc60330d3a10986944cff5b11d9f049bf7dd12c2b8bc0afa02144c",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "ofed_version": "",
+            "version": ""
+          },
+          "driver_requested": {
+            "digest": "",
+            "doca_version": "",
+            "image": "nvcr.io/nvidia/mellanox/doca-driver",
+            "ofed_version": "",
+            "version": "doca3.6.1-26.10-016000-0"
+          },
+          "id": "doca2-standard-2137405820483145728",
+          "metrics": {},
+          "mode": "standard",
+          "nno_observed": "26.10.1",
+          "nno_requested": "26.10.1",
+          "note": "",
+          "status": "blocked",
+          "validation": "dynamic"
+        }
+      ],
+      "run": {
+        "build_id": "2137405820483145728",
+        "environment": "",
+        "gpu_operator_version": "",
+        "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e",
+        "kind": "periodic",
+        "ocp_version": "5.0.7",
+        "planned_modes": [
+          "standard"
+        ],
+        "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2137405820483145728",
+        "started_at": "2026-12-28T04:30:41Z",
+        "status": "unknown"
+      },
+      "source_path": "logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2137405820483145728/artifacts/nno-e2e/network-operator-e2e-shared-device/artifacts/nno-step-result-317728121.json"
     }
   ],
   "mode": "standard",
@@ -8699,6 +8872,17 @@
       "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e",
       "ocp_version": "5.0.7",
       "runs": [
+        {
+          "build_id": "2137405820483145728",
+          "failed_pairs": 0,
+          "ocp_version": "5.0.7",
+          "outcome": "",
+          "passed_pairs": 0,
+          "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-5.0-nno-e2e/2137405820483145728",
+          "reason": "",
+          "started_at": "2026-12-28T04:30:41Z",
+          "status": "unknown"
+        },
         {
           "build_id": "2135956352562892800",
           "failed_pairs": 0,
@@ -8867,6 +9051,17 @@
       "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e",
       "ocp_version": "4.22.27",
       "runs": [
+        {
+          "build_id": "2137284993200689152",
+          "failed_pairs": 0,
+          "ocp_version": "4.22.27",
+          "outcome": "",
+          "passed_pairs": 1,
+          "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137284993200689152",
+          "reason": "",
+          "started_at": "2026-12-27T20:30:31Z",
+          "status": "success"
+        },
         {
           "build_id": "2136197942007042048",
           "failed_pairs": 0,
@@ -9746,6 +9941,17 @@
       "job_name": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e",
       "ocp_version": "4.21.47",
       "runs": [
+        {
+          "build_id": "2137345436724236288",
+          "failed_pairs": 0,
+          "ocp_version": "4.21.47",
+          "outcome": "",
+          "passed_pairs": 1,
+          "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2137345436724236288",
+          "reason": "",
+          "started_at": "2026-12-28T00:30:42Z",
+          "status": "success"
+        },
         {
           "build_id": "2136258431365943296",
           "failed_pairs": 0,
