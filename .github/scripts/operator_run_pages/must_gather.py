@@ -34,7 +34,13 @@ YAML_LABELS = {
 }
 
 _BUILD_PATH = re.compile(r"logs/([A-Za-z0-9_.-]+)/([0-9]+)")
-_STEP_ARTIFACT = re.compile(r"artifacts/[\w.-]+/[\w.-]+/artifacts/(.+)")
+_STEP_ARTIFACT = re.compile(
+    r"artifacts/(?P<test>[\w.-]+)/(?P<step>[\w.-]+)/artifacts/(?P<artifact>.+)"
+)
+_STEP_NAME = re.compile(r"[\w.-]+")
+_CONFIGURATION_FILENAME = re.compile(
+    r"(?P<test>[\w.-]+)/(?P<step>[\w.-]+)/(?P<filename>[\w.-]+\.yaml)"
+)
 
 
 class Build(NamedTuple):
@@ -57,8 +63,40 @@ def parse_build(value: str) -> Build:
 def configuration_path(path: str) -> str | None:
     """Return the approved gather path relative to its Prow step."""
     match = _STEP_ARTIFACT.fullmatch(path)
-    if match is None or match[1] not in NNO_CONFIGURATION_PATHS:
+    if match is None or match.group("artifact") not in NNO_CONFIGURATION_PATHS:
         return None
     if set(path.split("/")) & {".", ".."}:
         return None
-    return match[1]
+    return match.group("artifact")
+
+
+def configuration_filename(path: str) -> str | None:
+    """Return a per-test, per-step destination path for one gather artifact."""
+    artifact = configuration_path(path)
+    if artifact is None:
+        return None
+    match = _STEP_ARTIFACT.fullmatch(path)
+    return f"{match.group('test')}/{match.group('step')}/{PurePosixPath(artifact).name}"
+
+
+def configuration_label(filename: str) -> tuple[str, str]:
+    """Return the display label and component for one destination file."""
+    if not is_configuration_filename(filename):
+        raise ValueError(f"unexpected configuration file: {filename}")
+    path = PurePosixPath(filename)
+    base_name = path.name
+    label, component = YAML_LABELS[base_name]
+    test, step, _ = path.parts
+    return label, f"{component} · {test} · {step}"
+
+
+def is_configuration_filename(filename: str) -> bool:
+    """Whether a staged file is a safe, approved per-test artifact path."""
+    if not isinstance(filename, str):
+        return False
+    match = _CONFIGURATION_FILENAME.fullmatch(filename)
+    if match is None:
+        return False
+    if match.group("test") in {".", ".."} or match.group("step") in {".", ".."}:
+        return False
+    return match.group("filename") in YAML_LABELS

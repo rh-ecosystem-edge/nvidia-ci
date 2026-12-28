@@ -1,5 +1,6 @@
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 import requests
@@ -19,7 +20,12 @@ def not_found():
     return requests.HTTPError(response=response)
 
 
-def make_run(build_id="42", job=None, result="SUCCESS", files=("cluster_policy.yaml",)):
+def make_run(
+    build_id="42",
+    job=None,
+    result="SUCCESS",
+    files=("nno-e2e/gpu-operator-e2e/cluster_policy.yaml",),
+):
     job = job or must_gather.NNO_PERIODIC_JOBS[2]
     return {
         "build_id": build_id,
@@ -37,7 +43,11 @@ def write_candidate(root, runs):
         run_dir.mkdir(parents=True)
         (run_dir / "index.html").write_text(f"page {build_id}", encoding="utf-8")
         for filename in run["files"]:
-            (run_dir / filename).write_text(f"{filename}: {build_id}\n", encoding="utf-8")
+            if not isinstance(filename, str):
+                continue
+            destination = run_dir / filename
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(f"{filename}: {build_id}\n", encoding="utf-8")
     run_pages.write_json(root / "runs/index.json", runs)
     (root / "runs/index.html").write_text("candidate index", encoding="utf-8")
 
@@ -57,6 +67,28 @@ def test_parse_build_only_allows_nno_periodic_jobs():
 def test_configuration_path_accepts_only_approved_step_artifacts():
     cluster = STEP + must_gather.GPU_POLICY
     assert must_gather.configuration_path(cluster) == must_gather.GPU_POLICY
+    assert (
+        must_gather.configuration_filename(cluster)
+        == "nno-e2e/gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert must_gather.is_configuration_filename(
+        "nno-e2e/gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename("../cluster_policy.yaml")
+    assert not must_gather.is_configuration_filename("cluster_policy.yaml")
+    assert not must_gather.is_configuration_filename(None)
+    assert not must_gather.is_configuration_filename(
+        "./gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "../gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "nno-e2e/./cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "nno-e2e/../cluster_policy.yaml"
+    )
     assert must_gather.configuration_path(STEP + "../secret.yaml") is None
     assert must_gather.configuration_path(STEP + "gpu-operator-tests-must-gather/other.yaml") is None
     assert must_gather.configuration_path(must_gather.GPU_POLICY) is None
@@ -140,15 +172,120 @@ def test_prepare_build_stages_available_yaml_and_skips_missing_yaml(tmp_path, mo
         "job": must_gather.NNO_PERIODIC_JOBS[2],
         "result": "FAILURE",
         "prow_url": must_gather.PROW_URL + BUILD,
-        "files": ["cluster_policy.yaml", "nodefeaturediscovery.yaml"],
+        "files": [
+            "nno-e2e/gpu-operator-e2e/cluster_policy.yaml",
+            "nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml",
+        ],
     }
     run_dir = output / "runs/nno/42"
-    assert (run_dir / "cluster_policy.yaml").read_text() == cluster
-    assert (run_dir / "nodefeaturediscovery.yaml").read_text() == nfd
+    assert (
+        run_dir / "nno-e2e/gpu-operator-e2e/cluster_policy.yaml"
+    ).read_text() == cluster
+    assert (
+        run_dir / "nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ).read_text() == nfd
     page = (run_dir / "index.html").read_text()
     assert "ClusterPolicy" in page
     assert "Raw YAML" in page
     assert must_gather.PROW_URL + BUILD in page
+
+
+def test_prepare_build_stages_multiple_nic_cluster_policies(tmp_path, monkeypatch):
+    precompiled = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: precompiled\n"
+    shared_device = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: shared-device\n"
+    precompiled_source = (
+        "artifacts/nno-e2e/network-operator-e2e-precompiled/artifacts/"
+        + must_gather.NNO_POLICY
+    )
+    shared_device_source = (
+        "artifacts/nno-e2e/network-operator-e2e-shared-device/artifacts/"
+        + must_gather.NNO_POLICY
+    )
+
+    def fetch(path):
+        if path == f"{BUILD}/finished.json":
+            return '{"result":"SUCCESS"}'
+        if path == f"{BUILD}/{precompiled_source}":
+            return precompiled
+        if path == f"{BUILD}/{shared_device_source}":
+            return shared_device
+        raise not_found()
+
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(
+        prepare.prow_index,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{BUILD}/{precompiled_source}"},
+                    {"name": f"{BUILD}/{shared_device_source}"},
+                ]
+            },
+        ),
+    )
+
+    run = prepare.prepare_build(BUILD, tmp_path / "candidate")
+
+    assert run["files"] == [
+        "nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml",
+        "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml",
+    ]
+    run_dir = tmp_path / "candidate/runs/nno/42"
+    assert (
+        run_dir
+        / "nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml"
+    ).read_text() == precompiled
+    assert (
+        run_dir
+        / "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml"
+    ).read_text() == shared_device
+    page = (run_dir / "index.html").read_text()
+    assert "network-operator-e2e-precompiled" in page
+    assert "network-operator-e2e-shared-device" in page
+
+
+def test_prepare_build_namespaces_same_step_from_different_tests(tmp_path, monkeypatch):
+    first = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: first\n"
+    second = "apiVersion: nvidia.com/v1\nkind: NicClusterPolicy\nmetadata:\n  name: second\n"
+    step = "network-operator-e2e-shared-device"
+    first_source = f"artifacts/nno-e2e/{step}/artifacts/{must_gather.NNO_POLICY}"
+    second_source = f"artifacts/second-test/{step}/artifacts/{must_gather.NNO_POLICY}"
+
+    def fetch(path):
+        if path == f"{BUILD}/finished.json":
+            return '{"result":"SUCCESS"}'
+        if path == f"{BUILD}/{first_source}":
+            return first
+        if path == f"{BUILD}/{second_source}":
+            return second
+        raise not_found()
+
+    monkeypatch.setattr(prepare.gcs_utils, "fetch_gcs_file_content", fetch)
+    monkeypatch.setattr(
+        prepare.prow_index,
+        "pages",
+        lambda _params: (
+            {
+                "items": [
+                    {"name": f"{BUILD}/{first_source}"},
+                    {"name": f"{BUILD}/{second_source}"},
+                ]
+            },
+        ),
+    )
+
+    run = prepare.prepare_build(BUILD, tmp_path / "candidate")
+
+    assert run["files"] == [
+        f"nno-e2e/{step}/nic-cluster-policy.yaml",
+        f"second-test/{step}/nic-cluster-policy.yaml",
+    ]
+    run_dir = tmp_path / "candidate/runs/nno/42"
+    assert (run_dir / f"nno-e2e/{step}/nic-cluster-policy.yaml").read_text() == first
+    assert (
+        run_dir / f"second-test/{step}/nic-cluster-policy.yaml"
+    ).read_text() == second
 
 
 def test_prepare_build_skips_run_without_yaml(tmp_path, monkeypatch):
@@ -225,6 +362,22 @@ def test_publish_rejects_unapproved_paths_and_continues_good_runs(tmp_path):
     assert (deploy / "runs/nno/42/index.html").is_file()
 
 
+def test_publish_rejects_non_string_filenames_and_continues_good_runs(tmp_path):
+    candidate = tmp_path / "candidate"
+    pages = tmp_path / "pages"
+    deploy = tmp_path / "deploy"
+    bad_run = make_run(build_id="41", files=[None])
+    good_run = make_run("42")
+    write_candidate(candidate, {"41": bad_run, "42": good_run})
+    pages.mkdir()
+
+    count, failed = publish.publish(candidate, pages, deploy)
+
+    assert (count, failed) == (1, True)
+    assert set(run_pages.load_json(deploy / "runs/index.json")) == {"42"}
+    assert (deploy / "runs/nno/42/index.html").is_file()
+
+
 def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate"
     pages = tmp_path / "pages"
@@ -235,10 +388,11 @@ def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
     pages.mkdir()
     real_copytree = shutil.copytree
 
-    def copytree(source, destination, **kwargs):
-        if destination.name == "41":
+    def copytree(*args, **kwargs):
+        source, destination = args[:2]
+        if Path(destination).name == "41":
             raise OSError("copy failed")
-        return real_copytree(source, destination, **kwargs)
+        return real_copytree(*args, **kwargs)
 
     monkeypatch.setattr(publish.shutil, "copytree", copytree)
 
@@ -253,6 +407,11 @@ def test_publish_continues_after_one_copy_failure(tmp_path, monkeypatch):
 
 def test_run_page_escapes_untrusted_content():
     run = make_run(job="periodic-job&<script>")
-    html = run_pages.render_run_page(run, {"cluster_policy.yaml": "<script>alert(1)</script>"})
+    html = run_pages.render_run_page(
+        run,
+        {"nno-e2e/gpu-operator-e2e/cluster_policy.yaml": "<script>alert(1)</script>"},
+    )
     assert "&lt;script&gt;" in html
     assert "periodic-job&amp;&lt;script&gt;" in html
+    assert "nno-e2e" in html
+    assert "gpu-operator-e2e" in html

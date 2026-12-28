@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 
 from common.templates import load_template, render_page, render_template
-from operator_run_pages.must_gather import YAML_LABELS
+from operator_run_pages.must_gather import configuration_label
 
 
 def status_badge(result: str) -> str:
@@ -26,7 +26,7 @@ def load_json(path: Path):
 def render_run_page(run: dict, yamls: dict[str, str]) -> str:
     sections = []
     for filename, content in sorted(yamls.items()):
-        label, component = YAML_LABELS[filename]
+        label, component = configuration_label(filename)
         sections.append(
             render_template(
                 "yaml_section.html",
