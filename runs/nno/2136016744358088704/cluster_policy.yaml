@@ -1,0 +1,126 @@
+apiVersion: nvidia.com/v1
+kind: ClusterPolicy
+metadata:
+  creationTimestamp: "2026-12-24T12:59:13Z"
+  generation: 3
+  name: gpu-cluster-policy
+  resourceVersion: "55648"
+  uid: 94d61b3c-b461-494a-b56e-1bd4fcba93f7
+spec:
+  ccManager:
+    enabled: true
+  cdi:
+    default: false
+    enabled: true
+    nriPluginEnabled: false
+  daemonsets:
+    rollingUpdate:
+      maxUnavailable: "1"
+    updateStrategy: RollingUpdate
+  dcgm:
+    enabled: true
+  dcgmExporter:
+    config: {}
+    enabled: true
+    serviceMonitor:
+      enabled: true
+  devicePlugin:
+    config: {}
+    enabled: true
+    mps:
+      root: /run/nvidia/mps
+  driver:
+    certConfig: {}
+    enabled: true
+    image: gpu-driver-rhel9
+    kernelModuleConfig: {}
+    kernelModuleType: open
+    licensingConfig:
+      nlsEnabled: true
+    manager: {}
+    rdma:
+      enabled: false
+    repoConfig: {}
+    repository: registry.redhat.io/nvidia
+    upgradePolicy:
+      autoUpgrade: true
+      drain:
+        deleteEmptyDir: false
+        enable: false
+        force: false
+        timeoutSeconds: 300
+      maxParallelUpgrades: 1
+      maxUnavailable: 25%
+      podDeletion:
+        deleteEmptyDir: false
+        force: false
+        timeoutSeconds: 300
+      waitForCompletion:
+        timeoutSeconds: 0
+    useNvidiaDriverCRD: false
+    usePrecompiled: true
+    version: 620.70.06
+    virtualTopology: {}
+  gdrcopy:
+    enabled: false
+  gds:
+    enabled: false
+  gfd:
+    enabled: true
+  hostPaths:
+    kubeletRootDir: /var/lib/kubelet
+  kataManager: {}
+  kataSandboxDevicePlugin:
+    enabled: true
+  mig:
+    strategy: single
+  migManager:
+    enabled: true
+  nodeStatusExporter:
+    enabled: true
+  operator:
+    initContainer: {}
+    metrics: {}
+    runtimeClass: nvidia
+    use_ocp_driver_toolkit: true
+  psa: {}
+  psp: {}
+  sandboxDevicePlugin:
+    enabled: true
+  sandboxWorkloads:
+    defaultWorkload: container
+    enabled: false
+    mode: kubevirt
+  toolkit:
+    enabled: true
+    installDir: /usr/local/nvidia
+  validator:
+    cuda: {}
+    driver: {}
+    plugin: {}
+    toolkit: {}
+    vfioPCI: {}
+    vgpuDevices: {}
+    vgpuManager: {}
+  vfioManager:
+    driverManager: {}
+    enabled: true
+  vgpuDeviceManager:
+    enabled: true
+  vgpuManager:
+    driverManager: {}
+    enabled: false
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-24T13:09:37Z"
+    message: ClusterPolicy is ready as all resources have been successfully reconciled
+    reason: Reconciled
+    status: "True"
+    type: Ready
+  - lastTransitionTime: "2026-12-24T13:09:37Z"
+    message: ""
+    reason: Ready
+    status: "False"
+    type: Error
+  namespace: nvidia-gpu-operator
+  state: ready
