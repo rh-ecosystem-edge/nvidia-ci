@@ -95,4 +95,8 @@ def is_configuration_filename(filename: str) -> bool:
     if not isinstance(filename, str):
         return False
     match = _CONFIGURATION_FILENAME.fullmatch(filename)
-    return match is not None and match.group("filename") in YAML_LABELS
+    if match is None:
+        return False
+    if match.group("test") in {".", ".."} or match.group("step") in {".", ".."}:
+        return False
+    return match.group("filename") in YAML_LABELS

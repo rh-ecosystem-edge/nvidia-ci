@@ -77,6 +77,18 @@ def test_configuration_path_accepts_only_approved_step_artifacts():
     assert not must_gather.is_configuration_filename("../cluster_policy.yaml")
     assert not must_gather.is_configuration_filename("cluster_policy.yaml")
     assert not must_gather.is_configuration_filename(None)
+    assert not must_gather.is_configuration_filename(
+        "./gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "../gpu-operator-e2e/cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "nno-e2e/./cluster_policy.yaml"
+    )
+    assert not must_gather.is_configuration_filename(
+        "nno-e2e/../cluster_policy.yaml"
+    )
     assert must_gather.configuration_path(STEP + "../secret.yaml") is None
     assert must_gather.configuration_path(STEP + "gpu-operator-tests-must-gather/other.yaml") is None
     assert must_gather.configuration_path(must_gather.GPU_POLICY) is None
