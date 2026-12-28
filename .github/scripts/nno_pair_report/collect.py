@@ -546,9 +546,16 @@ def _is_report_artifact(path: str, include_metadata: bool) -> bool:
     identity = source_identity(path)
     if _is_step_result_name(name):
         return not identity or not signed.is_signed_job(identity["job_name"]) or include_metadata
-    return bool(include_metadata and identity and signed.is_signed_job(identity["job_name"]) and name in {
-        signed.REQUEST, signed.DISCOVERY, signed.WORKERS, "started.json", "finished.json",
-    })
+    if not (include_metadata and identity and signed.is_signed_job(identity["job_name"])):
+        return False
+    if name in {signed.REQUEST, signed.DISCOVERY, signed.WORKERS}:
+        return True
+    relative = path.removeprefix(identity["build_path"] + "/")
+    if relative in {"started.json", "finished.json"}:
+        return True
+    parts = relative.split("/")
+    return (name == "finished.json" and len(parts) == 4 and parts[0] == "artifacts"
+            and parts[2] in signed.STAGES.values())
 
 
 def load_local(root: Path) -> list[dict[str, Any]]:
@@ -588,6 +595,17 @@ def _is_not_found(error: requests.HTTPError) -> bool:
     return isinstance(error, gcs_utils.GCSFileNotFoundError) or (
         error.response is not None and error.response.status_code == 404
     )
+
+
+def _fetch_optional_json(path: str, records: dict[str, Any]) -> dict[str, Any] | None:
+    if path in records:
+        return records[path]
+    try:
+        return _fetch_gcs_json(path)
+    except requests.HTTPError as error:
+        if not _is_not_found(error):
+            raise
+        return None
 
 
 def list_gcs_report_artifacts(prefix: str, *, include_metadata: bool = False) -> list[str]:
@@ -743,28 +761,22 @@ def load_gcs(
     builds = []
     for build_path, step_paths in sorted(grouped.items()):
         try:
-            step_records = [(path, _fetch_gcs_json(path)) for path in sorted(step_paths)]
-            build = normalize_artifacts(step_records, step_records[0][0])
+            step_records = {path: _fetch_gcs_json(path) for path in sorted(step_paths)}
+            build = normalize_artifacts(list(step_records.items()), step_paths[0])
         except ValueError as error:
             print(f"Skipping malformed build {build_path}: {error}", file=sys.stderr)
             continue
-        try:
-            started = _fetch_gcs_json(f"{build_path}/started.json")
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
-        else:
+
+        started_path = f"{build_path}/started.json"
+        started = _fetch_optional_json(started_path, step_records)
+        if started is not None:
             timestamp = _started_timestamp(started.get("timestamp"))
             if timestamp:
                 build["run"]["started_at"] = timestamp
 
         finished_path = f"{build_path}/finished.json"
-        try:
-            finished = _fetch_gcs_json(finished_path)
-        except requests.HTTPError as error:
-            if not _is_not_found(error):
-                raise
-        else:
+        finished = _fetch_optional_json(finished_path, step_records)
+        if finished is not None:
             result = str(finished.get("result", "")).lower()
             if result in {"success", "failure", "aborted"}:
                 build["run"]["status"] = result
