@@ -33,68 +33,85 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 		glog.V(level).Infof("Deploying NFD Operator and CR instance on this cluster")
 
 		nfd.CleanupAfterInstall = true
-
-		if nfd.CreateCustomCatalogsource {
-			glog.V(level).Infof("Creating custom catalogsource '%s' for NFD "+
-				"Operator with index image '%s'", nfd.CustomCatalogSource, nfd.CustomCatalogSourceIndexImage)
-
-			nfdCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
-				nfd.CustomCatalogSource, CatalogSourceNamespace, nfd.CustomCatalogSourceIndexImage,
-				CustomCatalogSourceDisplayName, CustomNFDCatalogSourcePublisherName)
-
-			Expect(nfdCustomCatalogSourceBuilder).ToNot(BeNil(), "error creating custom "+
-				"NFD catalogsource %s", nfd.CustomCatalogSource)
-
-			createdNFDCustomCatalogSourceBuilder, err := nfdCustomCatalogSourceBuilder.Create()
-			Expect(err).ToNot(HaveOccurred(), "error creating custom NFD "+
-				"catalogsource '%s':  %v", nfd.CustomCatalogSource, err)
-
-			Expect(createdNFDCustomCatalogSourceBuilder).ToNot(BeNil(), "Failed to "+
-				" create custom NFD catalogsource '%s'", nfd.CustomCatalogSource)
-
-			By(fmt.Sprintf("Sleep for %s to allow the NFD custom catalogsource to be created", nvidiagpu.SleepDuration.String()))
-			time.Sleep(nvidiagpu.SleepDuration)
-
-			glog.V(level).Infof("Wait up to %s for custom NFD catalogsource '%s' to be ready", nvidiagpu.WaitDuration.String(), createdNFDCustomCatalogSourceBuilder.Definition.Name)
-
-			Expect(createdNFDCustomCatalogSourceBuilder.IsReady(nvidiagpu.WaitDuration)).NotTo(BeFalse())
-
-			nfdPkgManifestBuilderByCustomCatalog, err := olm.PullPackageManifestByCatalogWithTimeout(inittools.APIClient,
-				Package, CatalogSourceNamespace, nfd.CustomCatalogSource, 30*time.Second, 5*time.Minute)
-
-			Expect(err).ToNot(HaveOccurred(), "error getting NFD packagemanifest '%s' "+
-				"from custom catalog '%s':  %v", Package, nfd.CustomCatalogSource, err)
-
-			nfd.CatalogSource = nfd.CustomCatalogSource
-			nfdChannel := nfdPkgManifestBuilderByCustomCatalog.Object.Status.DefaultChannel
-			glog.V(level).Infof("NFD channel '%s' retrieved from packagemanifest "+
-				"of custom catalogsource '%s'", nfdChannel, nfd.CustomCatalogSource)
-		} else {
-			By("Check if 'nfd' packagemanifest exists in 'redhat-operators' default catalog")
-			nfdPkgManifestBuilderByCatalog, err := olm.PullPackageManifestByCatalog(apiClient,
-				Package, CatalogSourceNamespace, CatalogSourceDefault)
-
-			Expect(err).ToNot(HaveOccurred(), "error getting NFD packagemanifest '%s' "+
-				"from default catalog '%s':  %v", Package, CatalogSourceDefault, err)
-
-			if nfdPkgManifestBuilderByCatalog == nil {
-				glog.V(level).Infof("NFD packagemanifest was not found in the default '%s'"+
-					" catalog.", CatalogSourceDefault)
-				Skip("NFD packagemanifest not found in default 'redhat-operators' catalogsource, " +
-					"and no custom catalogsource is defined")
-			}
-
-			glog.V(level).Infof("The nfd packagemanifest '%s' was found in the default"+
-				" catalog '%s'", nfdPkgManifestBuilderByCatalog.Object.Name, CatalogSourceDefault)
-
-			nfd.CatalogSource = CatalogSourceDefault
-			nfdChannel := nfdPkgManifestBuilderByCatalog.Object.Status.DefaultChannel
-			glog.V(level).Infof("The NFD channel retrieved from packagemanifest is:  %v",
-				nfdChannel)
-		}
-
+		resolveNFDInstallationSource(apiClient, nfd, level)
 		DeployNFDOperatorWithRetries(inittools.APIClient, nfd, level, ocpVersion)
 	}
+}
+
+// resolveNFDInstallationSource resolves the built-in redhat-operators source first. It creates
+// the configured fallback CatalogSource only when the NFD package or its stable channel cannot
+// be resolved from that source.
+func resolveNFDInstallationSource(apiClient *clients.Settings, nfd *CustomConfig, level glog.Level) {
+	GinkgoHelper()
+
+	_, channel, err := olm.ResolvePackageChannel(
+		apiClient,
+		Package,
+		CatalogSourceNamespace,
+		CatalogSourceDefault,
+		nfdChannel,
+	)
+	if err == nil {
+		nfd.CatalogSource = CatalogSourceDefault
+		glog.V(level).Infof("Resolved NFD package %q channel %q from catalog %q",
+			Package, channel, CatalogSourceDefault)
+		return
+	}
+
+	if !olm.IsPackageChannelNotFound(err) {
+		Expect(err).ToNot(HaveOccurred(), "Failed to resolve NFD package %q in catalog %q: %v",
+			Package, CatalogSourceDefault, err)
+	}
+
+	if !nfd.CreateCustomCatalogsource || nfd.CustomCatalogSource == "" ||
+		nfd.CustomCatalogSourceIndexImage == "" {
+		Expect(err).ToNot(HaveOccurred(), "Failed to resolve NFD package %q in catalog %q: %v",
+			Package, CatalogSourceDefault, err)
+	}
+
+	createNFDCustomCatalogSource(nfd.CustomCatalogSource, nfd.CustomCatalogSourceIndexImage, level)
+
+	_, channel, err = olm.ResolvePackageChannelWithTimeout(
+		apiClient,
+		Package,
+		CatalogSourceNamespace,
+		nfd.CustomCatalogSource,
+		nfdChannel,
+		30*time.Second,
+		5*time.Minute,
+	)
+	Expect(err).ToNot(HaveOccurred(), "Failed to resolve NFD package %q in custom catalog %q: %v",
+		Package, nfd.CustomCatalogSource, err)
+
+	nfd.CatalogSource = nfd.CustomCatalogSource
+	glog.V(level).Infof("Resolved NFD package %q channel %q from custom catalog %q",
+		Package, channel, nfd.CustomCatalogSource)
+}
+
+// createNFDCustomCatalogSource creates and waits for the configured fallback NFD CatalogSource.
+func createNFDCustomCatalogSource(name, indexImage string, level glog.Level) {
+	glog.V(level).Infof("Creating custom catalogsource '%s' for NFD Operator with index image '%s'",
+		name, indexImage)
+
+	nfdCustomCatalogSourceBuilder := olm.NewCatalogSourceBuilderWithIndexImage(inittools.APIClient,
+		name, CatalogSourceNamespace, indexImage,
+		CustomCatalogSourceDisplayName, CustomNFDCatalogSourcePublisherName)
+
+	Expect(nfdCustomCatalogSourceBuilder).ToNot(BeNil(), "Failed to initialize custom "+
+		"NFD catalogsource %s", name)
+
+	createdNFDCustomCatalogSource, err := nfdCustomCatalogSourceBuilder.Create()
+	Expect(err).ToNot(HaveOccurred(), "Failed to create custom NFD catalogsource %q: %v", name, err)
+	Expect(createdNFDCustomCatalogSource).ToNot(BeNil(),
+		"Failed to create custom NFD catalogsource %q", name)
+
+	By(fmt.Sprintf("Sleep for %s to allow the NFD custom catalogsource to be created", nvidiagpu.SleepDuration.String()))
+	time.Sleep(nvidiagpu.SleepDuration)
+
+	glog.V(level).Infof("Wait up to %s for custom NFD catalogsource '%s' to be ready",
+		nvidiagpu.WaitDuration.String(), createdNFDCustomCatalogSource.Definition.Name)
+	Expect(createdNFDCustomCatalogSource.IsReady(nvidiagpu.WaitDuration)).To(BeTrue(),
+		"Custom NFD catalogsource %q did not become ready", name)
 }
 
 func DeployNFDOperatorWithRetries(apiClient *clients.Settings, nfdInstance *CustomConfig, logLevel glog.Level, ocpVersion string) {

@@ -1,7 +1,6 @@
 package nvidiagpu
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -33,39 +32,35 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled boo
 	}
 
 	channel := ""
+	var err error
 	if !reuseInstalled && !cfg.DeployFromBundle {
 		By("Resolve GPU Operator installation source")
 		glog.V(gpuparams.GpuLogLevel).Infof("Using GPU catalogsource '%s'", catalogSource)
 
-		packageManifest, err := olm.PullPackageManifestByCatalog(
+		_, channel, err = olm.ResolvePackageChannel(
 			inittools.APIClient,
 			nvidiagpu.Package,
 			nvidiagpu.CatalogSourceNamespace,
 			catalogSource,
+			cfg.SubscriptionChannel,
 		)
 		if err != nil {
-			if !errors.Is(err, olm.ErrPackageManifestNotFound) {
-				Expect(err).ToNot(HaveOccurred(), "Failed to pull GPU packagemanifest %q from catalog %q: %v",
+			if !olm.IsPackageChannelNotFound(err) {
+				Expect(err).ToNot(HaveOccurred(), "Failed to resolve GPU Operator package %q in catalog %q: %v",
 					nvidiagpu.Package, catalogSource, err)
 			}
 
 			if cfg.GPUFallbackCatalogsourceIndexImage == "" {
-				Fail(fmt.Sprintf("GPU packagemanifest %q was not found in catalog %q and "+
-					"NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE is not set",
-					nvidiagpu.Package, catalogSource))
+				Fail(fmt.Sprintf("Failed to resolve GPU Operator package %q in catalog %q: %v",
+					nvidiagpu.Package, catalogSource, err))
 			}
 
 			catalogSource = nvidiagpu.CatalogSourceDefault + "-custom"
-			packageManifest = createGPUFallbackCatalogSource(
+			channel = resolveGPUFallbackCatalogSource(
 				catalogSource,
 				cfg.GPUFallbackCatalogsourceIndexImage,
+				cfg.SubscriptionChannel,
 			)
-		}
-
-		Expect(packageManifest).ToNot(BeNil())
-		channel = packageManifest.Object.Status.DefaultChannel
-		if cfg.SubscriptionChannel != "" {
-			channel = cfg.SubscriptionChannel
 		}
 	}
 
@@ -93,7 +88,6 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled boo
 	}
 
 	var installResult *deploy.OLMInstallResult
-	var err error
 	if reuseInstalled {
 		By("Reuse the installed GPU Operator")
 		installResult, err = deploy.ReuseInstalledOperator(inittools.APIClient, gpuparams.GpuLogLevel, installConfig)
@@ -107,7 +101,7 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled boo
 	return installResult
 }
 
-func createGPUFallbackCatalogSource(name, indexImage string) *olm.PackageManifestBuilder {
+func resolveGPUFallbackCatalogSource(name, indexImage, requestedChannel string) string {
 	GinkgoHelper()
 
 	By("Create the GPU fallback catalogsource")
@@ -133,19 +127,19 @@ func createGPUFallbackCatalogSource(name, indexImage string) *olm.PackageManifes
 	Expect(createdCatalogSource.IsReady(nvidiagpu.CatalogSourceReadyTimeout)).To(BeTrue(),
 		"Custom GPU catalogsource %q did not become ready", name)
 
-	packageManifest, err := olm.PullPackageManifestByCatalogWithTimeout(
+	_, channel, err := olm.ResolvePackageChannelWithTimeout(
 		inittools.APIClient,
 		nvidiagpu.Package,
 		nvidiagpu.CatalogSourceNamespace,
 		name,
+		requestedChannel,
 		nvidiagpu.PackageManifestCheckInterval,
 		nvidiagpu.PackageManifestTimeout,
 	)
-	Expect(err).ToNot(HaveOccurred(), "Failed to pull GPU packagemanifest %q from custom catalog %q: %v",
+	Expect(err).ToNot(HaveOccurred(), "Failed to resolve GPU Operator package %q in custom catalog %q: %v",
 		nvidiagpu.Package, name, err)
-	Expect(packageManifest).ToNot(BeNil())
 
-	return packageManifest
+	return channel
 }
 
 // gpuOperatorInstalled reports whether one GPU Operator CSV is already installed. The CSV must
