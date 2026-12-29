@@ -436,6 +436,46 @@ $ export NVIDIAGPU_CLEANUP=false
 $ make run-tests
 ```
 
+#### Testing compute domain workloads via native DRA (`native-dra-compute-domain`)
+
+The `native-dra-compute-domain` testcase extends `native-dra`: after the GPUCluster is ready, it
+validates the DRA driver's **compute domain** capability (`GPUCluster.spec.draDriver.computeDomains`,
+enabled by default) under the operator-managed DRA stack — the same coverage the standalone
+Helm-based suite in `tests/dra/computedomain` provides for the Helm-installed driver.
+
+The testcase:
+
+1. Verifies the `compute-domain-daemon.nvidia.com` and
+   `compute-domain-default-channel.nvidia.com` DeviceClasses are served.
+2. Creates a `ComputeDomain` resource whose channel references a `ResourceClaimTemplate` name
+   the DRA driver's compute-domain controller renders on the fly.
+3. Runs a VectorAdd pod requesting its GPU via a DRA claim (`gpu.nvidia.com` DeviceClass — there
+   is no device plugin under GPUCluster, so a `nvidia.com/gpu` limit would never be satisfied)
+   and joining the compute domain through the channel claim.
+4. Verifies the per-ComputeDomain daemon pod
+   (`resource.nvidia.com/computeDomain=<ComputeDomain-UID>`) is deployed in the GPUCluster
+   operand namespace.
+
+It `Skip()`s cleanly (rather than failing) when the GPUCluster is missing or not ready, or when
+the compute domain DeviceClasses are not served.
+
+Must be run together with `native-dra` in the same invocation, since it reuses the GPUCluster
+that testcase creates:
+
+```bash
+$ export KUBECONFIG=/path/to/kubeconfig
+$ export DUMP_FAILED_TESTS=true
+$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
+$ export TEST_FEATURES="nvidiagpu"
+$ export TEST_LABELS='native-dra,native-dra-compute-domain'
+$ export TEST_TRACE=true
+$ export VERBOSE_LEVEL=100
+$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
+$ export NVIDIAGPU_SUBSCRIPTION_CHANNEL="v26.7"  # must resolve to GPU Operator >= 26.7.0
+$ export NVIDIAGPU_CLEANUP=false
+$ make run-tests
+```
+
 ### Cleaning up leftover resources
 
 #### Switching NNO driver images

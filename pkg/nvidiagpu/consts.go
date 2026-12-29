@@ -48,6 +48,27 @@ const (
 	// DynamicMIGFeatureGate.
 	MIGDeviceClassName = "mig.nvidia.com"
 
+	// GPUDeviceClassName is the DeviceClass (resource.k8s.io) the NVIDIA DRA driver's
+	// kubelet-plugin publishes for whole-GPU allocation. A ResourceClaimTemplate
+	// requesting this class allocates an entire GPU through DRA, replacing the
+	// device-plugin based nvidia.com/gpu resource which is not deployed by GPUCluster.
+	GPUDeviceClassName = "gpu.nvidia.com"
+
+	// ComputeDomainDaemonDeviceClassName is the DeviceClass the NVIDIA DRA driver's
+	// compute-domain capability publishes for the per-node IMEX daemon that workloads
+	// join by referencing a compute domain channel claim.
+	ComputeDomainDaemonDeviceClassName = "compute-domain-daemon.nvidia.com"
+
+	// ComputeDomainChannelDeviceClassName is the DeviceClass the NVIDIA DRA driver's
+	// compute-domain capability publishes for the IMEX channel of a ComputeDomain.
+	// The compute-domain controller renders a ResourceClaimTemplate for this class
+	// per ComputeDomain.spec.channel.resourceClaimTemplate.name.
+	ComputeDomainChannelDeviceClassName = "compute-domain-default-channel.nvidia.com"
+
+	// ComputeDomainLabelKey labels the per-ComputeDomain daemon pods (and the DaemonSet
+	// selecting them) with the UID of the ComputeDomain resource they belong to.
+	ComputeDomainLabelKey = "resource.nvidia.com/computeDomain"
+
 	// DynamicMIGFeatureGate is the DRA driver feature gate name (rendered into the
 	// FEATURE_GATES environment variable via GPUCluster.spec.draDriver.featureGates) that
 	// enables on-demand MIG partition creation/teardown per ResourceClaim, using the
