@@ -214,5 +214,71 @@
       "nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml",
       "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml"
     ]
+  },
+  "2135195405015584768": {
+    "build_id": "2135195405015584768",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-26-3-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-26-3-x-signed/2135195405015584768",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
+  },
+  "2135195405057527808": {
+    "build_id": "2135195405057527808",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-26-7-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.20-stable-nvidia-gpu-operator-e2e-26-7-x-signed/2135195405057527808",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
+  },
+  "2135195405162385408": {
+    "build_id": "2135195405162385408",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-nvidia-gpu-operator-e2e-26-3-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-nvidia-gpu-operator-e2e-26-3-x-signed/2135195405162385408",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
+  },
+  "2135195405216911360": {
+    "build_id": "2135195405216911360",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-nvidia-gpu-operator-e2e-26-7-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.21-stable-nvidia-gpu-operator-e2e-26-7-x-signed/2135195405216911360",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
+  },
+  "2135195405267243008": {
+    "build_id": "2135195405267243008",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-26-3-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-26-3-x-signed/2135195405267243008",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
+  },
+  "2135195405309186048": {
+    "build_id": "2135195405309186048",
+    "operator": "gpu",
+    "job": "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-26-7-x-signed",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/rh-ecosystem-edge_nvidia-ci/948/pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-nvidia-gpu-operator-e2e-26-7-x-signed/2135195405309186048",
+    "files": [
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/cluster_policy.yaml",
+      "nvidia-gpu-operator-e2e-26-7-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
+    ]
   }
 }
