@@ -71,6 +71,32 @@ In order to enable k8reporter the following needs to be done:
 
 The test-runner [script](scripts/test-runner.sh) is the recommended way for executing tests.
 
+### Run from an env file
+
+Use Python 3.9 or later and the normal test-runner prerequisites. Copy a file from [configs/examples](configs/examples) and run it against an existing OpenShift cluster.
+
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/examples/gpu-26.3.env
+```
+
+- Start with `TEST_ENV_VERSION=1` and a comma-separated `TEST_FEATURES` list.
+- Write one `KEY=VALUE` per line. The value starts after the first `=` and is literal text. Quotes and backslashes are part of the value. Blank lines and whole-line comments are allowed. The runner reads the file as data.
+- An omitted test setting uses the suite default. `KEY=` passes an empty value to the suite. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
+- The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. A lab field set to `<from-lab>` takes its value from the shell, and missing lab settings are reported together before launch. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
+- Suite flags go in `TEST_ARGS` as a JSON argument array starting with `"--"`, for example `TEST_ARGS=["--","--single.mig.profile=1"]`. Use the legacy `ARGS` interface when launching without a file. Ginkgo launcher flags outside the suite argument list stay on the legacy interface.
+
+### Replay a CI stage
+
+Open the Prow step's artifacts and download the numbered file from `test-env/`. Each invocation reaching the runner gets a separate file under its artifact root. Use the corresponding `*.capture-error.txt` if capture or a runtime update failed. The test keeps its original exit status.
+
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./01-nvidiagpu.env
+```
+
+Replay reruns one stage's recorded settings against a prepared cluster. Use the runner revision recorded in the file when available. For a Prow presubmit, `TEST_RUNNER_REVISION` identifies the tested PR head and `TEST_RUNNER_BASE_REVISION` identifies its base. Prepare the cluster, any prerequisite stages, and any lab settings yourself. An NNO precompiled preparation replay also needs a writable local `SHARED_DIR`.
+
+The runner records selected inputs as they become available, including the DRA chart version, GPU driver branches, and the precompiled OFED request and manifest digest when known. A channel can install a newer operator later. Recorded OpenShift, operator, and worker kernel differences produce warnings. The suites still enforce their normal requirements, including precompiled image compatibility with the worker kernel.
+
 ### Environment variables
 
 General Parameters for the script are controlled by the following environment variables:

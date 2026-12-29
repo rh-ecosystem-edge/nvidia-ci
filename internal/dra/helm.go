@@ -8,6 +8,7 @@ import (
 	"github.com/kelseyhightower/envconfig"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/helm"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testenv"
 	"helm.sh/helm/v3/pkg/action"
 )
 
@@ -185,10 +186,11 @@ func (d *Driver) Install(actionConfig *action.Configuration, timeout time.Durati
 		Timeout:     timeout,
 	}
 
-	err := helm.InstallChart(actionConfig, installConfig)
+	version, err := helm.InstallChart(actionConfig, installConfig)
 	if err != nil {
 		return fmt.Errorf("failed to install DRA driver: %w", err)
 	}
+	testenv.Record(testenv.DRAChartVersion, version)
 
 	glog.V(gpuparams.GpuLogLevel).Infof("DRA driver installation completed successfully")
 

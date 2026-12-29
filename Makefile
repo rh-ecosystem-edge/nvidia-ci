@@ -92,9 +92,19 @@ get-nfd-must-gather: ## Download NFD must-gather script
 		chmod +x scripts/nfd-must-gather.sh \
 	)
 
+ifneq ($(and $(strip $(value TEST_ENV_FILE)),$(filter run-tests cleanup-nno-drivers,$(MAKECMDGOALS))),)
+ifneq ($(strip $(value ARGS)),)
+$(error ARGS cannot be used with TEST_ENV_FILE. Put suite flags in TEST_ARGS in the file)
+endif
+endif
+
 run-tests: get-gpu-operator-must-gather get-nfd-must-gather ## Run test suite
 	@echo "Executing nvidiagpu test-runner script"
+ifeq ($(strip $(value TEST_ENV_FILE)),)
 	scripts/test-runner.sh $(ARGS)
+else
+	scripts/test-runner.sh
+endif
 
 .PHONY: cleanup-nno-drivers
 cleanup-nno-drivers: ## Remove RDMA workloads and stop GPU/OFED drivers before switching driver images (requires KUBECONFIG)

@@ -40,6 +40,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testenv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
@@ -488,6 +489,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture:  %v ", err)
 
 			clusterArchitecture = clusterArch
+			inittools.ObserveWorkerKernels(testenv.GPUKernel, WorkerNodeSelector)
 			glog.V(gpuparams.GpuLogLevel).Infof("cluster architecture for GPU enabled worker node is: %s",
 				clusterArchitecture)
 
@@ -664,6 +666,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 						DefaultSubscriptionChannel)
 					subBuilder.WithChannel(DefaultSubscriptionChannel)
 				}
+				testenv.Record(testenv.GPUChannel, subBuilder.Definition.Spec.Channel)
 
 				subBuilder.WithInstallPlanApproval(InstallPlanApproval)
 
@@ -733,6 +736,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(gpuparams.GpuLogLevel).Infof("Deployed ClusterServiceVersion is: '%s", CurrentCSV)
 
 			CurrentCSVVersion = csvBuilder.Definition.Spec.Version.String()
+			testenv.Record(testenv.GPUVersion, CurrentCSVVersion)
 			csvVersionString := CurrentCSVVersion
 
 			if deployFromBundle {
@@ -824,6 +828,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 
 				glog.V(gpuparams.GpuLogLevel).Infof("Precompiled driver branches to test: %v", precompiledBranches)
+				testenv.Record(testenv.GPUBranches, strings.Join(precompiledBranches, ","))
 
 				driverVersion := precompiledBranches[0]
 

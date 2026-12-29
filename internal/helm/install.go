@@ -26,13 +26,13 @@ type InstallConfig struct {
 	Timeout     time.Duration // Maximum time to wait for installation
 }
 
-// InstallChart installs a Helm chart according to the provided configuration.
+// InstallChart installs a Helm chart and returns the installed chart version.
 //
 // Supported chart source formats:
 //   - OCI registry: "oci://ghcr.io/owner/chart"
 //   - Local path: "/path/to/chart" or "file:///path/to/chart"
 //   - HTTP(S) repository: "https://charts.example.com" (requires ChartName)
-func InstallChart(actionConfig *action.Configuration, config InstallConfig) error {
+func InstallChart(actionConfig *action.Configuration, config InstallConfig) (string, error) {
 	var chartRef, repoURL, helmVersion string
 
 	if strings.HasPrefix(config.Chart.Source, "oci://") {
@@ -43,13 +43,13 @@ func InstallChart(actionConfig *action.Configuration, config InstallConfig) erro
 		helmVersion = config.Chart.Version
 	} else if strings.HasPrefix(config.Chart.Source, "http://") || strings.HasPrefix(config.Chart.Source, "https://") {
 		if config.Chart.ChartName == "" {
-			return fmt.Errorf("ChartName is required for repository source: %s", config.Chart.Source)
+			return "", fmt.Errorf("ChartName is required for repository source: %s", config.Chart.Source)
 		}
 		chartRef = config.Chart.ChartName
 		repoURL = config.Chart.Source
 		helmVersion = config.Chart.Version
 	} else {
-		return fmt.Errorf("unsupported chart source format: %s (must be OCI ref 'oci://...', HTTP(S) URL 'http(s)://...', or filesystem path)", config.Chart.Source)
+		return "", fmt.Errorf("unsupported chart source format: %s (must be OCI ref 'oci://...', HTTP(S) URL 'http(s)://...', or filesystem path)", config.Chart.Source)
 	}
 
 	client := action.NewInstall(actionConfig)
@@ -68,20 +68,20 @@ func InstallChart(actionConfig *action.Configuration, config InstallConfig) erro
 	settings := cli.New()
 	chartPath, err := client.LocateChart(chartRef, settings)
 	if err != nil {
-		return fmt.Errorf("failed to locate chart: %w", err)
+		return "", fmt.Errorf("failed to locate chart: %w", err)
 	}
 
 	chart, err := loader.Load(chartPath)
 	if err != nil {
-		return fmt.Errorf("failed to load chart: %w", err)
+		return "", fmt.Errorf("failed to load chart: %w", err)
 	}
 
 	_, err = client.Run(chart, config.Chart.Values)
 	if err != nil {
-		return fmt.Errorf("failed to install chart: %w", err)
+		return "", fmt.Errorf("failed to install chart: %w", err)
 	}
 
-	return nil
+	return chart.Metadata.Version, nil
 }
 
 // UninstallChart uninstalls a Helm release.

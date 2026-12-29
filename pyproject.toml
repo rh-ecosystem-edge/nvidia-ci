@@ -15,11 +15,13 @@ minversion = "8.0"
 pythonpath = [
   ".github/scripts",
   "mcp/prow-analyzer",
+  "scripts",
   "scripts/nno",
 ]
 testpaths = [
   ".github/scripts",
   "mcp/prow-analyzer",
+  "scripts/test_testenv.py",
   "scripts/nno",
 ]
 norecursedirs = [

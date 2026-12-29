@@ -4,12 +4,17 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/golang/glog"
 	ginkgo "github.com/onsi/ginkgo/v2"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/config"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testenv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -42,10 +47,22 @@ func init() {
 
 		glog.Fatalf("can not load ApiClient. Please check your KUBECONFIG env var")
 	}
+
+	if testenv.Wanted(testenv.OCPVersion) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if version, err := getOpenShiftVersion(ctx); err == nil {
+			testenv.Record(testenv.OCPVersion, version)
+		}
+	}
 }
 
 func GetOpenShiftVersion() (string, error) {
-	clusterVersion, err := APIClient.ClusterVersions().Get(context.TODO(), "version", metav1.GetOptions{})
+	return getOpenShiftVersion(context.Background())
+}
+
+func getOpenShiftVersion(ctx context.Context) (string, error) {
+	clusterVersion, err := APIClient.ClusterVersions().Get(ctx, "version", metav1.GetOptions{})
 	if err != nil {
 		return "", err
 	}
@@ -66,4 +83,28 @@ func GetOpenShiftVersion() (string, error) {
 	}
 
 	return "", fmt.Errorf("no completed version found in cluster version history")
+}
+
+// ObserveWorkerKernels records the distinct kernels without recording node names.
+func ObserveWorkerKernels(field string, selector map[string]string) {
+	if !testenv.Wanted(field) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	workers, err := APIClient.K8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{
+		LabelSelector: labels.SelectorFromSet(selector).String(),
+	})
+	if err != nil {
+		glog.Warning("test env: could not observe worker kernels")
+		return
+	}
+	kernels := make([]string, 0, len(workers.Items))
+	for _, node := range workers.Items {
+		if kernel := node.Status.NodeInfo.KernelVersion; kernel != "" {
+			kernels = append(kernels, kernel)
+		}
+	}
+	slices.Sort(kernels)
+	testenv.Record(field, strings.Join(slices.Compact(kernels), ","))
 }

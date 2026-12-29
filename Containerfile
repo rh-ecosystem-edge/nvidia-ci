@@ -44,7 +44,7 @@ COPY --chown=1001:0 versions.env ./
 RUN make install-oc install-operator-sdk install-regctl
 
 # Install dependencies combined into single layer to reduce image size
-RUN dnf install -y jq gettext skopeo && \
+RUN dnf install -y jq gettext skopeo python3 && \
     dnf clean all && \
     rm -rf /var/cache/dnf /var/cache/yum
 

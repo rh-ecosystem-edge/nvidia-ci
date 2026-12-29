@@ -19,6 +19,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidianetworkconfig"
 	rdmatest "github.com/rh-ecosystem-edge/nvidia-ci/internal/rdma"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testenv"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfdcheck"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
@@ -206,6 +207,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			// Preparation needs only the existing NNO, worker inventory and staging
 			// credentials. It must not configure networks or install/clean up NFD.
 			if nvidiaNetworkConfig.PreparePrecompiledOnly {
+				inittools.ObserveWorkerKernels(testenv.NNOKernel, WorkerNodeSelector)
 				sharedDir := os.Getenv("SHARED_DIR")
 				Expect(sharedDir).NotTo(BeEmpty(), "preparation requires SHARED_DIR")
 				for _, name := range []string{"nno-precompiled-pullspec", "skip-nno-precompiled", nnoPrecompiledDigestFile} {
@@ -575,6 +577,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			Expect(err).ToNot(HaveOccurred(), "error getting cluster architecture:  %v ", err)
 
 			clusterArchitecture = clusterArch
+			inittools.ObserveWorkerKernels(testenv.NNOKernel, WorkerNodeSelector)
 			glog.V(networkparams.LogLevel).Infof("cluster architecture for NVIDIA Network enabled worker node "+
 				"is: %s", clusterArchitecture)
 
@@ -640,6 +643,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					currentNNOCSVVersion = csv.Spec.Version.String()
 					return nil
 				}, time.Minute, 5*time.Second).Should(Succeed(), "cannot verify installed NNO before RDMA")
+				testenv.Record(testenv.NNOVersion, currentNNOCSVVersion)
 				break
 			}
 		})
@@ -672,6 +676,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(csv).NotTo(BeNil())
 				Expect(verifyNNOFamily(SubscriptionChannel, csv.Spec.Version.String())).To(Succeed())
+				testenv.Record(testenv.NNOVersion, csv.Spec.Version.String())
 				selected := resolveRequestedPrecompiledDriver(csv.Spec.Version.String())
 				err = os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), "nno-precompiled-pullspec"),
 					[]byte(selected.PullSpec()+"\n"), 0644)
@@ -755,6 +760,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				if SubscriptionChannel == UndefinedValue {
 					SubscriptionChannel = manifest.Object.Status.DefaultChannel
 				}
+				testenv.Record(testenv.NNOChannel, SubscriptionChannel)
 				for _, channel := range manifest.Object.Status.Channels {
 					if channel.Name == SubscriptionChannel {
 						requestedNNOVersion = channel.CurrentCSVDesc.Version.String()
@@ -867,6 +873,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					subscriptionCreated = created
 					Expect(err).ToNot(HaveOccurred(), "cannot create or reconcile NNO subscription")
 					Expect(createdSub).ToNot(BeNil())
+					testenv.Record(testenv.NNOChannel, createdSub.Spec.Channel)
 					glog.V(networkparams.LogLevel).Infof("Using NNO subscription %s on channel %s", createdSub.Name, createdSub.Spec.Channel)
 					defer func() {
 						if cleanupAfterTest && subscriptionCreated {
@@ -925,6 +932,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 			glog.V(networkparams.LogLevel).Infof("Deployed ClusterServiceVersion is: '%s'", nnoCurrentCSV)
 
 			nnoCurrentCSVVersion := installedCSV.Spec.Version.String()
+			testenv.Record(testenv.NNOVersion, nnoCurrentCSVVersion)
 			csvVersionString := nnoCurrentCSVVersion
 			currentNNOCSVVersion = csvVersionString
 
@@ -1983,6 +1991,7 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 	}
 
 	policyVersion := selected.Version
+	var manifestDigest string
 	if nvidiaNetworkConfig.PreparePrecompiledOnly && selected.RequiresManifestDigest() {
 		if err := prepareDailyOFEDDigest(selected.PullSpec(), architecture); err != nil {
 			return nil, err
@@ -1992,14 +2001,19 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
 			return nil, err
 		}
-		manifestDigest, err := explicitOFEDManifestDigest(selected)
-		if err != nil {
-			return nil, err
+		if !nvidiaNetworkConfig.PreparePrecompiledOnly {
+			manifestDigest, err = explicitOFEDManifestDigest(selected)
+			if err != nil {
+				return nil, err
+			}
+			policyVersion, _, err = selected.ExplicitPolicyTarget(manifestDigest)
+			if err != nil {
+				return nil, err
+			}
 		}
-		policyVersion, _, err = selected.ExplicitPolicyTarget(manifestDigest)
-		if err != nil {
-			return nil, err
-		}
+	}
+	if !nvidiaNetworkConfig.PreparePrecompiledOnly || !selected.RequiresManifestDigest() {
+		testenv.RecordOFED(selected.PullSpec(), manifestDigest)
 	}
 
 	precompiledSelectionOutcome = "selected"
@@ -2016,6 +2030,11 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 }
 
 func prepareDailyOFEDDigest(image, architecture string) error {
+	if testenv.IsReplay() {
+		if pinned := os.Getenv(signedDriverManifestDigestEnv); ofedDigestPattern.MatchString(pinned) {
+			return writePreparedOFEDDigest(image, pinned)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -2051,8 +2070,13 @@ func prepareDailyOFEDDigest(image, architecture string) error {
 		return fmt.Errorf("registry returned no valid manifest digest for %s on linux/%s", image, architecture)
 	}
 
+	testenv.RecordOFED(image, info.Digest)
+	return writePreparedOFEDDigest(image, info.Digest)
+}
+
+func writePreparedOFEDDigest(image, digest string) error {
 	return os.WriteFile(filepath.Join(os.Getenv("SHARED_DIR"), nnoPrecompiledDigestFile),
-		[]byte(image+"@"+info.Digest+"\n"), 0644)
+		[]byte(image+"@"+digest+"\n"), 0644)
 }
 
 func explicitOFEDManifestDigest(selected *nvidianetwork.OFEDImage) (string, error) {
