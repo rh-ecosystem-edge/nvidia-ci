@@ -16,7 +16,6 @@ import (
 )
 
 func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled bool) *deploy.OLMInstallResult {
-	GinkgoHelper()
 
 	Expect(cfg).ToNot(BeNil(), "NVIDIA GPU configuration is required")
 
@@ -101,7 +100,6 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled boo
 }
 
 func resolveGPUFallbackCatalogSource(name, indexImage, requestedChannel string) string {
-	GinkgoHelper()
 
 	By("Create the GPU fallback catalogsource")
 	glog.V(gpuparams.GpuLogLevel).Infof("Creating custom GPU catalogsource '%s' with index image '%s'",

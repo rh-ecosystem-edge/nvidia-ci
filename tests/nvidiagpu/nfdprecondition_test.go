@@ -12,14 +12,12 @@ import (
 )
 
 func verifyNFDOperatorInstallation() {
-	GinkgoHelper()
 
 	nfdcheck.CheckNfdInstallation(inittools.APIClient, nfd.OSLabel, nfd.GetAllowedOSLabels(),
 		inittools.GeneralConfig.WorkerLabelMap, gpuparams.GpuLogLevel)
 }
 
 func verifyNVIDIAPCIDevice() bool {
-	GinkgoHelper()
 
 	By("Require an NVIDIA PCI device discovered by NFD")
 	nvidiaPCIDeviceFound, err := check.NodeWithLabel(inittools.APIClient,

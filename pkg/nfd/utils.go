@@ -19,7 +19,6 @@ import (
 // existing NFD CR and never repairs a partial operator installation.
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
 	level glog.Level, installOperator bool) {
-	GinkgoHelper()
 
 	configurationExists, err := ConfigurationExists(apiClient)
 	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
@@ -51,7 +50,6 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 // the configured fallback CatalogSource only when the NFD package or its stable channel cannot
 // be resolved from that source.
 func resolveNFDInstallationSource(apiClient *clients.Settings, nfd *CustomConfig, level glog.Level) {
-	GinkgoHelper()
 
 	channel, err := olm.ResolvePackageChannel(
 		apiClient,

@@ -217,7 +217,6 @@ func gpuClusterFlow() {
 // requireReadyNVIDIADriver requires exactly one NVIDIADriver, waits for it to become ready,
 // and asserts the observed ready state.
 func requireReadyNVIDIADriver() nvidiagpuv1alpha1.NVIDIADriver {
-	GinkgoHelper()
 
 	nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
 	Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)
@@ -240,7 +239,6 @@ func requireReadyNVIDIADriver() nvidiagpuv1alpha1.NVIDIADriver {
 // requireReadyGPUCluster waits for the GPUCluster singleton to become ready and asserts the
 // observed ready state.
 func requireReadyGPUCluster() *nvidiagpu.GPUClusterBuilder {
-	GinkgoHelper()
 
 	gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
 	Expect(err).ToNot(HaveOccurred(), "GPUCluster %q is not available; run the gpu-cluster setup first: %v",

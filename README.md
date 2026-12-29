@@ -195,16 +195,12 @@ The test framework ensures that the GPU Operator deployment tests run before MPS
 
 #### Cleanup:
 
-After completing the MPS tests, you may want to clean up all resources. Re-run the base
-`nvidiagpu` deploy testcase with `NVIDIAGPU_CLEANUP=true`:
-```bash
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci,gpu'
-$ export NVIDIAGPU_CLEANUP=true
-$ make run-tests
-```
-This removes NFD, the GPU Operator (namespace, Subscription, OperatorGroup, CSV,
-ClusterPolicy), and any leftover gpu-burn resources.
+`NVIDIAGPU_CLEANUP=true` cleans resources during the same run that installs the operators.
+A later run is not a cleanup mode. If an operator already exists, set its install flag to
+`false`; that later run reuses the operator and does not uninstall it.
+
+If an earlier run retained an operator, delete that operator manually before you run the
+deployment test again on the same cluster.
 
 ### Testing MIG with GPU Operator
 
@@ -228,7 +224,9 @@ $ export NVIDIAGPU_CLEANUP=false
 $ make run-tests ARGS="-- --single.mig.profile=1 --time.slicing.limit=15 --time.slicing.max-running-slices=9 --time.slicing.instances=3,9 --nvidia-ci.burntime=120 --nvidia-ci.max-gpu=1"
 ```
 
-2. Running only MIG testcases (make run-mig-tests) on an existing cluster which has GPU operator installed,
+2. Running only MIG testcases (make run-mig-tests) on an existing cluster which has GPU operator installed.
+Delete the existing `NodeFeatureDiscovery` CR first. Set `NFD_INSTALL_OPERATOR=false` so the
+test reuses the NFD operator and creates a new CR.
 
 e.g. after executing step 1. MIG testcase(s) can be used from either nvidiagpu or
 mig package. MIG is used in this example. In the other case, use `TEST_FEATURES="nvidiagpu"`
@@ -248,14 +246,16 @@ $ export TEST_FEATURES="mig"
 $ export TEST_LABELS='single-mig,mixed-mig,time-slicing'
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
+$ export NFD_INSTALL_OPERATOR=false
 $ export NVIDIAGPU_CLEANUP=false
 $ make run-mig-tests ARGS="-- --mixed.mig.instances='1,0,1,1' --mixed.mig.pod-delay=35 --time.slicing.max-running-slices=16 --time.slicing.instances=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"
 ```
 
 #### Cleanup:
 
-If the GPU operator and gpu burn pod need to be cleaned up, just set `NVIDIAGPU_CLEANUP=true`
-in the last execution of either steps 1 or 2.
+Set `NVIDIAGPU_CLEANUP=true` in the last MIG execution. This removes the MIG-owned
+`ClusterPolicy` and burn resources. It does not uninstall a GPU Operator that existed before
+the MIG execution.
 
 ### Testing Time-Slicing with GPU Operator
 
@@ -280,13 +280,13 @@ The `dcgm-monitoring` testcase (in the `nvidiagpu` feature/suite, `tests/nvidiag
 bounded end-to-end check of the GPU Operator DCGM path: metrics customization, exposure
 through OpenShift Monitoring (Thanos Querier), and availability of the official NVIDIA DCGM
 console dashboard. It is labeled `nvidia-ci:gpu` and `dcgm-monitoring`, so it runs after
-the Deploy DTK testcase when `TEST_LABELS` includes `gpu` / `nvidia-ci:gpu`, and can also
-be selected standalone with `dcgm-monitoring` when the GPU Operator is already installed.
+the Deploy DTK testcase when `TEST_LABELS` includes `gpu` / `nvidia-ci:gpu`. It must run
+in the same invocation that deploys and configures the GPU Operator.
 
 #### Prerequisites
 
-- GPU Operator installed with a ready `ClusterPolicy` (not the native-DRA `NVIDIADriver` /
-  `GPUCluster` path).
+- The same invocation deploys the GPU Operator and produces a ready `ClusterPolicy`
+  (not the native-DRA `NVIDIADriver` / `GPUCluster` path).
 - `ClusterPolicy.spec.dcgmExporter.enabled=true` and
   `ClusterPolicy.spec.dcgmExporter.serviceMonitor.enabled=true` so Prometheus scrapes the
   exporter.
@@ -327,9 +327,9 @@ $ export NVIDIAGPU_CLEANUP=true
 $ make run-tests ARGS="-- --nvidia-ci.burntime=120"
 ```
 
-`TEST_LABELS='dcgm-monitoring'` alone also selects the testcase when the operator is
-already installed. Increase `--nvidia-ci.burntime` if scrapes need a longer concurrent
-load window (default is 60 seconds).
+Standalone selection is not compatible with the clean-CR preflight. Run DCGM monitoring in
+the same invocation that deploys and configures the GPU Operator. Increase
+`--nvidia-ci.burntime` if scrapes need a longer concurrent load window.
 
 #### Cleanup
 
@@ -473,14 +473,13 @@ fails. Ordinary test runs skip this cleanup spec unless explicitly enabled.
 
 #### Removing the GPU Operator
 
-For the ClusterPolicy flow, re-run the same testcase with `NVIDIAGPU_CLEANUP=true` after a
-run that used `NVIDIAGPU_CLEANUP=false`. If the GPU Operator/NFD are already installed and
-ready, this completes quickly and removes NFD, the GPU Operator (namespace, Subscription,
-OperatorGroup, CSV, and ClusterPolicy), and any leftover gpu-burn resources.
+The test removes operator resources only when the same run installed the operator. Set
+`NVIDIAGPU_INSTALL_OPERATOR=false` or `NFD_INSTALL_OPERATOR=false` to reuse an existing
+operator. A run with an install flag set to `false` does not uninstall that operator.
 
-The GPUCluster flow is not a cleanup-only mode: existing `ClusterPolicy`, `GPUCluster`, or
-`NVIDIADriver` resources fail its clean-configuration preflight. Remove those CRs first, or
-use the original run's cleanup, before running it again.
+The test always removes the custom resources that it created. Existing `ClusterPolicy`,
+`GPUCluster`, `NVIDIADriver`, and `NodeFeatureDiscovery` custom resources are not allowed
+before the test starts. Delete those resources manually before you run the test again.
 
 **Known issue**: `AfterAll`'s automatic cleanup (triggered when `NVIDIAGPU_CLEANUP=true`, the
 default) can occasionally report a spurious failure like `Error cleaning up NFD resources:

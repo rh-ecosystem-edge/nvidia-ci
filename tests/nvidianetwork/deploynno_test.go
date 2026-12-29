@@ -658,7 +658,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 		AfterAll(func() {
 
 			if !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
-				nfdInstance.CleanupAfterInstall && cleanupAfterTest {
+				cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}

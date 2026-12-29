@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	nfdv1 "github.com/openshift/cluster-nfd-operator/api/v1"
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/deployment"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
@@ -123,6 +124,11 @@ func InstalledOperatorCSV(apiClient *clients.Settings) (*olm.ClusterServiceVersi
 	if len(csvs) != 1 {
 		return nil, fmt.Errorf("expected exactly one NFD CSV in namespace %q, found %d",
 			OperatorNamespace, len(csvs))
+	}
+	if csvs[0].Definition.Status.Phase != operatorsv1alpha1.CSVPhaseSucceeded {
+		return nil, fmt.Errorf("NFD CSV %q in namespace %q has phase %q, want %q",
+			csvs[0].Definition.Name, OperatorNamespace,
+			csvs[0].Definition.Status.Phase, operatorsv1alpha1.CSVPhaseSucceeded)
 	}
 
 	operatorDeployment, err := deployment.Pull(apiClient, nfdOperatorDeploymentName, OperatorNamespace)

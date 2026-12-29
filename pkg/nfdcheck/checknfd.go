@@ -17,7 +17,6 @@ import (
 )
 
 func CheckNfdInstallation(apiClient *clients.Settings, label string, allowedLabelValues []string, workerLabelMap map[string]string, logLevel int) {
-	GinkgoHelper()
 
 	By(fmt.Sprintf("Check if NFD is installed using label: %s", label))
 	err := wait.WaitForNodes(apiClient, labels.Set(workerLabelMap),

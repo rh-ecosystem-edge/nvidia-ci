@@ -66,10 +66,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 // prepareNFD installs or validates NFD according to NFD_INSTALL_OPERATOR. It rejects an
 // unclean or partial installation instead of attempting to repair it.
 func prepareNFD(ocpVersion string) {
-	GinkgoHelper()
-
 	DeferCleanup(func() error {
-		if cleanupAfterTest && nfdInstance.CleanupAfterInstall {
+		if cleanupAfterTest {
 			return nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 		}
 		return nil
@@ -82,7 +80,6 @@ func prepareNFD(ocpVersion string) {
 // prepareGPUOperator installs or validates the GPU Operator according to
 // NVIDIAGPU_INSTALL_OPERATOR. CR selection happens only after this common preflight.
 func prepareGPUOperator() {
-	GinkgoHelper()
 
 	ensureNoGPUOperatorConfiguration()
 
@@ -120,7 +117,6 @@ func prepareGPUOperator() {
 // ensureNoGPUOperatorConfiguration rejects any existing GPU Operator configuration CR,
 // regardless of whether the selected flow uses ClusterPolicy or GPUCluster/NVIDIADriver.
 func ensureNoGPUOperatorConfiguration() {
-	GinkgoHelper()
 
 	clusterPolicies := &nvidiagpuv1.ClusterPolicyList{}
 	err := inittools.APIClient.List(context.TODO(), clusterPolicies)
