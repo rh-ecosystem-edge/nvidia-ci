@@ -909,6 +909,43 @@ class TestSiblingLink(TestCase):
         self.assertNotIn("View", result)
         self.assertIn("Driver delivery (VPN)", result)
 
+    def test_generated_dashboard_embeds_index_driven_run_links(self):
+        eligible_url = must_gather.PROW_URL + (
+            "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+            "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+            "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+        ) + "/artifacts/gpu"
+        ineligible_url = "https://storage.googleapis.com/example/older-result/43"
+        ocp_data = {
+            "4.14": {
+                "notes": [],
+                "bundle_tests": [],
+                "release_tests": [
+                    {
+                        OCP_FULL_VERSION: "4.14.1",
+                        GPU_OPERATOR_VERSION: version,
+                        "test_status": STATUS_SUCCESS,
+                        "job_timestamp": timestamp,
+                        "prow_job_url": url,
+                    }
+                    for version, timestamp, url in (
+                        ("26.3.1", "100", eligible_url),
+                        ("26.3.2", "200", ineligible_url),
+                    )
+                ],
+            },
+        }
+
+        html_result = generate_test_matrix(ocp_data)
+
+        self.assertIn('fetch("runs/index.json"', html_result)
+        self.assertIn("showPublishedRunIndex();", html_result)
+        self.assertIn("decoratePublishedRunLinks();", html_result)
+        self.assertIn('data-published-run-id="42"', html_result)
+        self.assertIn('data-published-run-operator="gpu"', html_result)
+        self.assertEqual(html_result.count("data-published-run-id="), 1)
+        self.assertIn('href="runs/" data-operator-runs-index hidden', html_result)
+
     def test_sibling_link_escapes_html(self):
         """Test that sibling link properly escapes HTML special characters."""
         result = build_topbar("file.html", 'Label with "quotes" & <brackets>')

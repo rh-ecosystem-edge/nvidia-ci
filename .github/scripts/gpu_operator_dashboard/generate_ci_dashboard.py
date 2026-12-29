@@ -2,6 +2,7 @@ import html
 import json
 import argparse
 from pathlib import Path
+from textwrap import indent
 import semver
 
 from typing import Any, Dict, List, Optional, Set
@@ -34,6 +35,10 @@ def build_topbar(sibling_url: str, sibling_label: str) -> str:
         links.append(
             f'<a href="{safe_url}" style="color:#009688; text-decoration:underline; text-underline-offset:2px;">'
             f'{safe_label} →</a>')
+    links.append(
+        '<a href="runs/" data-operator-runs-index hidden '
+        'style="color:#009688; text-decoration:underline; text-underline-offset:2px;">All runs</a>'
+    )
     if sibling_url and sibling_label:
         safe_url = html.escape(sibling_url, quote=True)
         safe_label = html.escape(sibling_label)
@@ -133,6 +138,11 @@ def generate_test_matrix(
     footer_template = load_template("footer.html")
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     footer_template = footer_template.replace("{LAST_UPDATED}", now_str)
+    run_links = (Path(__file__).parents[1] / "common" / "run_links.js").read_text()
+    footer_template = footer_template.replace(
+        "__RUN_LINKS__",
+        indent(run_links, "    ") + "\n    showPublishedRunIndex();\n    decoratePublishedRunLinks();"
+    )
     html_content += footer_template
     return html_content
 
@@ -207,14 +217,20 @@ def build_catalog_table_rows(
         # Build clickable links for GPU versions with appropriate styling
         gpu_links = []
         for r in sorted_results:
+            candidate = publication_candidate(r["prow_job_url"])
             if publication_builds is not None:
-                candidate = publication_candidate(r["prow_job_url"])
                 if candidate is not None:
                     publication_builds.add(candidate)
             if r["final_status"] == "SUCCESS":
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="success-link">{r[GPU_OPERATOR_VERSION]}</a>'
             else:
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="failed-link">{r[GPU_OPERATOR_VERSION]} (Failed)</a>'
+            if candidate is not None:
+                build = must_gather.parse_build(candidate, "gpu")
+                link = (
+                    f'<span data-published-run-id="{build.id}" '
+                    f'data-published-run-operator="gpu">{link}</span>'
+                )
             gpu_links.append(link)
 
         gpu_links_html = ", ".join(gpu_links)

@@ -859,7 +859,7 @@ if (displayRun([runs[0], {pair:{status:'failed'}, id:'older failure'}]).id !== '
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise run links")
     def test_published_run_links_follow_index_and_fail_open(self):
-        helper = Path(render.__file__).with_name("run_links.js").read_text()
+        helper = (Path(render.__file__).parents[1] / "common" / "run_links.js").read_text()
         script = helper + """
 const element = () => ({children: [], append(...items) { this.children.push(...items); }});
 let response;
@@ -870,8 +870,11 @@ globalThis.fetch = () => Promise.resolve(response);
 const indexLink = {hidden: true};
 globalThis.document = {
   querySelector: selector => selector === "[data-operator-runs-index]" ? indexLink : null,
+  querySelectorAll: selector => selector === "[data-published-run-id]" ? [decorated] : [],
   createElement: () => element(),
 };
+const decorated = element();
+decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function test() {
@@ -881,20 +884,29 @@ async function test() {
   };
 
   publishedRuns = null;
-  response = {status: 200, ok: true, json: async () => ({123: {operator: "nno"}})};
+  response = {
+    status: 200,
+    ok: true,
+    json: async () => ({123: {operator: "nno"}, 456: {operator: "gpu"}}),
+  };
   const published = element();
   addPublishedRunLink(published, "123");
+  const gpu = element();
+  addPublishedRunLink(gpu, "456", "gpu");
   showPublishedRunIndex();
   await flush();
   assertLink(published, "runs/nno/123/");
+  assertLink(gpu, "runs/gpu/456/");
   if (indexLink.hidden) throw new Error("expected the all-runs link to be visible");
 
   publishedRuns = null;
-  response = {status: 200, ok: true, json: async () => ({123: {operator: "gpu"}})};
+  response = {status: 200, ok: true, json: async () => ({456: {operator: "gpu"}})};
   const otherOperator = element();
   addPublishedRunLink(otherOperator, "123");
+  decoratePublishedRunLinks();
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
+  assertLink(decorated, "runs/gpu/456/");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};
