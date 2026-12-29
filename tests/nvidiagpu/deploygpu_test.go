@@ -1155,6 +1155,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 				nativeDRAChannel = pkgManifest.Object.Status.DefaultChannel
 			}
+			testenv.Record(testenv.GPUChannel, nativeDRAChannel)
 
 			By("Deploy GPU Operator via OLM")
 
@@ -1172,6 +1173,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			})
 			nativeDRAInstallResult = result
 			Expect(err).ToNot(HaveOccurred(), "error installing GPU Operator: %v", err)
+			testenv.Record(testenv.GPUVersion, result.CSVBuilder.Definition.Spec.Version.String())
 
 			By("Verify installed GPU Operator supports native DRA (GPUCluster CRD served)")
 

@@ -140,6 +140,55 @@ def test_literal_values_empty_defaults_and_last_occurrence(run, tmp_path):
     assert "v99.0" not in process.stderr
 
 
+def test_file_ignores_envconfig_aliases(run, tmp_path):
+    invoke, _ = run
+    settings = write_file(tmp_path / "saved.env", "NVIDIANETWORK_CLEANUP=false\n")
+    aliases = {
+        "NVIDIANETWORK_NVIDIANETWORK_CLEANUP": "true",
+        "NFD__NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE": "fixture",
+        "DUMMY__DUMMY_REPORT_SUCCESS": "false",
+    }
+    process, launched = invoke(f"TEST_ENV_FILE={settings}", **aliases)
+    assert process.returncode == 0, process.stderr
+    assert launched[1]["NVIDIANETWORK_CLEANUP"] == "false"
+    assert not aliases.keys() & launched[1].keys()
+    assert all(alias in process.stderr for alias in aliases)
+
+
+def test_capture_preserves_effective_legacy_boolean_flags(run):
+    invoke, artifacts = run
+    process, original = invoke(TEST_FEATURES="nvidiagpu", TEST_TRACE="1", TEST_VERBOSE="true", DUMP_FAILED_TESTS="True")
+    assert process.returncode == 0, process.stderr
+    artifact = artifacts / "01-nvidiagpu.env"
+    settings = testenv.load(artifact)
+    assert settings["TEST_TRACE"] == "false"
+    assert settings["DUMP_FAILED_TESTS"] == "True"
+    process, replay = invoke(f"TEST_ENV_FILE={artifact}")
+    assert process.returncode == 0, process.stderr
+    assert replay[0] == original[0]
+    assert "--trace" not in replay[0]
+    assert "-vv" in replay[0]
+
+
+def test_replay_keeps_discovered_ofed_as_an_observation(run, tmp_path):
+    invoke, _ = run
+    observations = {
+        "OBSERVED_OFED_IMAGE": "registry.stage.redhat.io/nvidia/ofed:fixture",
+        "OBSERVED_OFED_MANIFEST_DIGEST": "sha256:" + "a" * 64,
+    }
+    settings = write_file(
+        tmp_path / "saved.env",
+        "TEST_FEATURES=nvidianetwork\nNVIDIANETWORK_USE_PRECOMPILED_OFED=true\n"
+        + "".join(f"{key}=fixture\n" for key in testenv.NNO_RDMA_REQUIRED)
+        + "".join(f"{key}={value}\n" for key, value in observations.items()),
+    )
+    process, launched = invoke(f"TEST_ENV_FILE={settings}")
+    assert process.returncode == 0, process.stderr
+    assert all(launched[1][key] == value for key, value in observations.items())
+    assert "NVIDIANETWORK_OFED_DRIVER_PULLSPEC" not in launched[1]
+    assert "NNO_SIGNED_DRIVER_MANIFEST_DIGEST" not in launched[1]
+
+
 @pytest.mark.parametrize("body, error", [
     ("TEST_ENV_VERSION=2\n", "expected TEST_ENV_VERSION=1"),
     ("TEST_TRCAE=true\n", "unknown"),
@@ -148,6 +197,9 @@ def test_literal_values_empty_defaults_and_last_occurrence(run, tmp_path):
     ("TEST_ARGS=not-json\n", "JSON array"),
     ('TEST_ARGS=["--focus","fixture"]\n', "suite flag separator"),
     ("TEST_TRACE=invalid\n", "boolean"),
+    ("TEST_TRACE=1\n", "boolean"),
+    ("DUMP_FAILED_TESTS=\n", "boolean"),
+    ("DUMP_FAILED_TESTS=tRuE\n", "boolean"),
     ("NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<set-for-your-cluster>\n", "missing test inputs"),
     ("DRA_CHART_SOURCE=https://user:private@example.com/chart\n", "private or unsupported"),
     ('NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH=[{"op":"add","path":"/spec/env/-","value":{"name":"CI_TOKEN","value":"private"}}]\n',

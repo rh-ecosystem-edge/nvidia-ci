@@ -1990,14 +1990,22 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 		return nil, nil
 	}
 
+	pullSpec := selected.PullSpec()
+	explicit := requestedPullSpec != ""
+	if !explicit {
+		testenv.Record(testenv.OFEDImage, pullSpec)
+	}
+
 	policyVersion := selected.Version
 	var manifestDigest string
-	if nvidiaNetworkConfig.PreparePrecompiledOnly && selected.RequiresManifestDigest() {
-		if err := prepareDailyOFEDDigest(selected.PullSpec(), architecture); err != nil {
+	prepareDigest := nvidiaNetworkConfig.PreparePrecompiledOnly && selected.RequiresManifestDigest()
+	if prepareDigest {
+		manifestDigest, err = resolveDailyOFEDDigest(pullSpec, architecture, explicit)
+		if err != nil {
 			return nil, err
 		}
 	}
-	if requestedPullSpec != "" {
+	if explicit {
 		if err := nvidianetwork.VerifyOFEDReleaseFamily(nnoVersion, selected.Version); err != nil {
 			return nil, err
 		}
@@ -2011,28 +2019,33 @@ func selectPrecompiledOFEDDriver(requestedPullSpec, nnoVersion string) (selected
 				return nil, err
 			}
 		}
+		testenv.RecordOFED(pullSpec, manifestDigest)
+	} else {
+		testenv.Record(testenv.OFEDManifestDigest, manifestDigest)
 	}
-	if !nvidiaNetworkConfig.PreparePrecompiledOnly || !selected.RequiresManifestDigest() {
-		testenv.RecordOFED(selected.PullSpec(), manifestDigest)
+	if prepareDigest {
+		if err := writePreparedOFEDDigest(pullSpec, manifestDigest); err != nil {
+			return nil, err
+		}
 	}
 
 	precompiledSelectionOutcome = "selected"
 	precompiledSelectionVersion = selected.Version
-	precompiledSelectionPullSpec = selected.PullSpec()
+	precompiledSelectionPullSpec = pullSpec
 	ofedDriverRepository = selected.Repository
 	ofedDriverImage = selected.Image
 	ofedDriverVersion = policyVersion
 	glog.V(networkparams.LogLevel).Infof(
 		"Selected precompiled DOCA/OFED image %s (NicClusterPolicy version=%s)",
-		selected.PullSpec(), ofedDriverVersion)
+		pullSpec, ofedDriverVersion)
 
 	return selected, nil
 }
 
-func prepareDailyOFEDDigest(image, architecture string) error {
-	if testenv.IsReplay() {
+func resolveDailyOFEDDigest(image, architecture string, explicit bool) (string, error) {
+	if explicit && testenv.IsReplay() {
 		if pinned := os.Getenv(signedDriverManifestDigestEnv); ofedDigestPattern.MatchString(pinned) {
-			return writePreparedOFEDDigest(image, pinned)
+			return pinned, nil
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -2040,12 +2053,12 @@ func prepareDailyOFEDDigest(image, architecture string) error {
 
 	authDir, err := os.MkdirTemp("", "nno-precompiled-auth-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = os.RemoveAll(authDir) }()
 	if output, err := exec.CommandContext(ctx, "oc", "extract", "secret/pull-secret", "-n", "openshift-config",
 		"--keys=.dockerconfigjson", "--to="+authDir).CombinedOutput(); err != nil {
-		return fmt.Errorf("extract staging credentials: %w: %s", err, output)
+		return "", fmt.Errorf("extract staging credentials: %w: %s", err, output)
 	}
 
 	command := exec.CommandContext(ctx, "oc", "image", "info", image, "-o", "json",
@@ -2054,7 +2067,7 @@ func prepareDailyOFEDDigest(image, architecture string) error {
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		return fmt.Errorf("resolve precompiled image %q: %w: %s", image, err, stderr.String())
+		return "", fmt.Errorf("resolve precompiled image %q: %w: %s", image, err, stderr.String())
 	}
 	var info struct {
 		Digest string `json:"digest"`
@@ -2064,14 +2077,13 @@ func prepareDailyOFEDDigest(image, architecture string) error {
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(output, &info); err != nil {
-		return fmt.Errorf("decode image info for %q: %w", image, err)
+		return "", fmt.Errorf("decode image info for %q: %w", image, err)
 	}
 	if info.Config.OS != "linux" || info.Config.Architecture != architecture || !ofedDigestPattern.MatchString(info.Digest) {
-		return fmt.Errorf("registry returned no valid manifest digest for %s on linux/%s", image, architecture)
+		return "", fmt.Errorf("registry returned no valid manifest digest for %s on linux/%s", image, architecture)
 	}
 
-	testenv.RecordOFED(image, info.Digest)
-	return writePreparedOFEDDigest(image, info.Digest)
+	return info.Digest, nil
 }
 
 func writePreparedOFEDDigest(image, digest string) error {

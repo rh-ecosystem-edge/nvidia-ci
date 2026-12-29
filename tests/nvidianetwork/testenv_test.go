@@ -1,7 +1,9 @@
 package nvidianetwork
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,11 +33,21 @@ func TestReplayOFEDDigestWithoutCIHandoff(t *testing.T) {
 	local := t.TempDir()
 	t.Setenv("SHARED_DIR", local)
 	const pullSpec = "registry.stage.redhat.io/nvidia/ofed:fixture"
-	if err := prepareDailyOFEDDigest(pullSpec, "amd64"); err != nil {
+	prepared, err := resolveDailyOFEDDigest(pullSpec, "amd64", true)
+	if err != nil || prepared != digest {
+		t.Fatalf("prepared digest = %q, %v", prepared, err)
+	}
+	if err := writePreparedOFEDDigest(pullSpec, prepared); err != nil {
 		t.Fatal(err)
 	}
 	handoff, err := os.ReadFile(filepath.Join(local, nnoPrecompiledDigestFile))
 	if err != nil || string(handoff) != pullSpec+"@"+digest+"\n" {
 		t.Fatalf("local handoff = %q, %v", handoff, err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	_, err = resolveDailyOFEDDigest(pullSpec, "amd64", false)
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("automatic selection should look up the digest using oc, got %v", err)
 	}
 }

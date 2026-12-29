@@ -35,6 +35,26 @@ func TestRecordsRuntimeInputsAndObservations(t *testing.T) {
 	}
 }
 
+func TestRecordsDiscoveredOFEDAsObservations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "01-nvidianetwork.env")
+	t.Setenv(artifactEnv, path)
+	t.Setenv(replayEnv, "")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	const pullSpec = "registry.stage.redhat.io/nvidia/ofed:fixture"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	Record(OFEDImage, pullSpec)
+	Record(OFEDManifestDigest, digest)
+
+	contents, err := os.ReadFile(path)
+	want := "OBSERVED_OFED_IMAGE=" + pullSpec + "\nOBSERVED_OFED_MANIFEST_DIGEST=" + digest + "\n"
+	if err != nil || string(contents) != want {
+		t.Fatalf("artifact = %q, want %q, error = %v", contents, want, err)
+	}
+}
+
 func TestInvalidRuntimeValueLeavesCaptureError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "01-nvidiagpu.env")

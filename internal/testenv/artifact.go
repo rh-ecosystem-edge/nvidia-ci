@@ -17,17 +17,19 @@ const (
 	replayEnv   = "TEST_ENV_REPLAY"
 	enabled     = "true"
 
-	OCPVersion      = "OBSERVED_OCP_VERSION"
-	GPUVersion      = "OBSERVED_GPU_OPERATOR_VERSION"
-	NNOVersion      = "OBSERVED_NNO_OPERATOR_VERSION"
-	GPUKernel       = "OBSERVED_GPU_WORKER_KERNEL"
-	NNOKernel       = "OBSERVED_NNO_WORKER_KERNEL"
-	GPUChannel      = "NVIDIAGPU_SUBSCRIPTION_CHANNEL"
-	NNOChannel      = "NVIDIANETWORK_SUBSCRIPTION_CHANNEL"
-	GPUBranches     = "NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH"
-	DRAChartVersion = "DRA_CHART_VERSION"
-	OFEDPullSpec    = "NVIDIANETWORK_OFED_DRIVER_PULLSPEC"
-	OFEDDigest      = "NNO_SIGNED_DRIVER_MANIFEST_DIGEST"
+	OCPVersion         = "OBSERVED_OCP_VERSION"
+	GPUVersion         = "OBSERVED_GPU_OPERATOR_VERSION"
+	NNOVersion         = "OBSERVED_NNO_OPERATOR_VERSION"
+	GPUKernel          = "OBSERVED_GPU_WORKER_KERNEL"
+	NNOKernel          = "OBSERVED_NNO_WORKER_KERNEL"
+	OFEDImage          = "OBSERVED_OFED_IMAGE"
+	OFEDManifestDigest = "OBSERVED_OFED_MANIFEST_DIGEST"
+	GPUChannel         = "NVIDIAGPU_SUBSCRIPTION_CHANNEL"
+	NNOChannel         = "NVIDIANETWORK_SUBSCRIPTION_CHANNEL"
+	GPUBranches        = "NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH"
+	DRAChartVersion    = "DRA_CHART_VERSION"
+	OFEDPullSpec       = "NVIDIANETWORK_OFED_DRIVER_PULLSPEC"
+	OFEDDigest         = "NNO_SIGNED_DRIVER_MANIFEST_DIGEST"
 )
 
 var (
@@ -98,9 +100,9 @@ func record(fields ...field) {
 
 func valid(field field) bool {
 	switch field.Name {
-	case OFEDPullSpec:
+	case OFEDPullSpec, OFEDImage:
 		return image.MatchString(field.Value)
-	case OFEDDigest:
+	case OFEDDigest, OFEDManifestDigest:
 		return digest.MatchString(field.Value)
 	case OCPVersion, GPUVersion, NNOVersion, GPUKernel, NNOKernel, GPUChannel, NNOChannel, GPUBranches, DRAChartVersion:
 		return setting.MatchString(field.Value)

@@ -46,22 +46,36 @@ NNO_RDMA_REQUIRED = (LAB - {
     "NVIDIANETWORK_MELLANOX_ETH_INTERFACE_NAME", "NVIDIANETWORK_MELLANOX_IB_INTERFACE_NAME",
 }) | {"NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE", "NVIDIANETWORK_RDMA_LINK_TYPE"}
 LOCAL_ONLY = LAB | {"KUBECONFIG", "ARTIFACT_DIR", "SHARED_DIR", "REPORTS_DUMP_DIR", "OPENSHIFT_CI"}
+# envconfig tries these prefixed names before the documented names in its tags.
+ENVCONFIG_ALIASES = {
+    f"{prefix}_{key}"
+    for prefix in ("NVIDIANETWORK", "NFD_", "DUMMY_")
+    for key in PUBLISHABLE | LAB
+    if key.startswith(prefix.rstrip("_") + "_")
+}
 EXCLUDED = {
     "NNO_STEP_NAME", "NNO_STEP_ATTEMPT", "PATH_TO_MUST_GATHER_SCRIPT", "BUILD_ID", "JOB_NAME",
     "TEST_ENV_FILE", "TEST_ENV_ARTIFACT", "TEST_ENV_REPLAY", "ARGS",
 }
+OFED_IMAGE_OBSERVATION = "OBSERVED_OFED_IMAGE"
+OFED_DIGEST_OBSERVATION = "OBSERVED_OFED_MANIFEST_DIGEST"
 OBSERVED = {
     "OBSERVED_OCP_VERSION", "OBSERVED_GPU_OPERATOR_VERSION", "OBSERVED_NNO_OPERATOR_VERSION",
     "OBSERVED_GPU_WORKER_KERNEL", "OBSERVED_NNO_WORKER_KERNEL",
+    OFED_IMAGE_OBSERVATION, OFED_DIGEST_OBSERVATION,
 }
 REVISIONS = {"TEST_RUNNER_REVISION", "TEST_RUNNER_BASE_REVISION"}
 METADATA = OBSERVED | REVISIONS | {"TEST_ENV_VERSION", "TEST_ARGS"}
-BOOL_KEYS = {key for key in PUBLISHABLE if key.endswith(("_ONLY", "_CLEANUP"))} | {
-    "TEST_TRACE", "TEST_VERBOSE", "VERBOSE_SCRIPT", "NO_COLOR", "DUMP_FAILED_TESTS", "DRY_RUN",
+EXACT_TRUE_FLAGS = {"TEST_TRACE", "TEST_VERBOSE", "VERBOSE_SCRIPT", "NO_COLOR"}
+GO_BOOL_KEYS = {key for key in PUBLISHABLE if key.endswith(("_ONLY", "_CLEANUP"))} | {
+    "DUMP_FAILED_TESTS", "DRY_RUN",
     "NVIDIAGPU_DEPLOY_FROM_BUNDLE", "NVIDIAGPU_USE_PRECOMPILED_DRIVER",
     "NVIDIANETWORK_REUSE_NNO", "NVIDIANETWORK_DEPLOY_FROM_BUNDLE",
     "NVIDIANETWORK_USE_PRECOMPILED_OFED", "NVIDIANETWORK_RDMA_GPUDIRECT", "DUMMY_REPORT_SUCCESS",
 }
+# Match strconv.ParseBool, which envconfig uses.
+GO_BOOL_TRUE = {"1", "t", "T", "true", "True", "TRUE"}
+GO_BOOL_VALUES = GO_BOOL_TRUE | {"0", "f", "F", "false", "False", "FALSE"}
 LAB_MARKER = "<set-for-your-cluster>"
 LAB_MARKERS = {LAB_MARKER, "<from-lab>"}
 SRIOV_NETWORK_NAME = "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME"
@@ -69,6 +83,7 @@ KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 SUITE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 REVISION = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9._-]+")
 OBSERVATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9,._+\-]*")
 PATCH_OPERATIONS = {"add", "remove", "replace", "move", "copy", "test"}
 URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
@@ -150,13 +165,18 @@ def validate_value(key, value):
         parse_args(value)
     elif key in REVISIONS and not REVISION.fullmatch(value):
         raise InvalidSettings(f"{key} must be a Git SHA")
+    elif key in ("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", "NNO_SIGNED_DRIVER_CONFIG_DIGEST", OFED_DIGEST_OBSERVATION):
+        if (value or key == OFED_DIGEST_OBSERVATION) and not DIGEST.fullmatch(value):
+            raise InvalidSettings(f"{key} must be a digest")
+    elif key == OFED_IMAGE_OBSERVATION:
+        if not IMAGE.fullmatch(value):
+            raise InvalidSettings(f"{key} must be a tagged image")
     elif key in OBSERVED and not OBSERVATION.fullmatch(value):
         raise InvalidSettings(f"{key} has an invalid observation")
-    elif key in BOOL_KEYS and value.lower() not in ("", "true", "false", "1", "0", "t", "f"):
-        raise InvalidSettings(f"{key} must be a boolean or empty")
-    elif key in ("NNO_SIGNED_DRIVER_MANIFEST_DIGEST", "NNO_SIGNED_DRIVER_CONFIG_DIGEST"):
-        if value and not DIGEST.fullmatch(value):
-            raise InvalidSettings(f"{key} must be a digest")
+    elif key in EXACT_TRUE_FLAGS and value not in ("true", "false"):
+        raise InvalidSettings(f"{key} must be a boolean written as true or false")
+    elif key in GO_BOOL_KEYS and value not in GO_BOOL_VALUES:
+        raise InvalidSettings(f"{key} must be a boolean")
     elif key == "NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH" and value:
         try:
             patch = json.loads(value)
@@ -264,8 +284,8 @@ def run_file(path):
         for key in settings.keys() & (PUBLISHABLE | LAB | OBSERVED)
     }
     required = lab_inputs.copy()
-    preparing = settings.get("NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY", "").lower() in ("true", "1", "t")
-    cleanup = settings.get("NVIDIANETWORK_CLEANUP_DRIVERS_ONLY", "").lower() in ("true", "1", "t")
+    preparing = settings.get("NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY") in GO_BOOL_TRUE
+    cleanup = settings.get("NVIDIANETWORK_CLEANUP_DRIVERS_ONLY") in GO_BOOL_TRUE
     if "nvidianetwork" in settings["TEST_FEATURES"].split(",") and not cleanup:
         required.update(NNO_PREPARE_REQUIRED if preparing else NNO_RDMA_REQUIRED)
     missing = sorted(key for key in required if values.get(key, "").strip() in (LAB_MARKERS | {""}))
@@ -275,9 +295,9 @@ def run_file(path):
             missing.append("SHARED_DIR (a local directory)")
     if missing:
         raise InvalidSettings("missing test inputs: " + ", ".join(missing))
-    controlled = PUBLISHABLE | LAB | OBSERVED | REVISIONS | {"TEST_ARGS"} | EXCLUDED
+    controlled = PUBLISHABLE | LAB | METADATA | EXCLUDED | ENVCONFIG_ALIASES
     ignored = sorted(
-        key for key in inherited.keys() & (PUBLISHABLE | LAB | {"TEST_ARGS", "NNO_STEP_NAME"})
+        key for key in inherited.keys() & (PUBLISHABLE | LAB | {"TEST_ARGS", "NNO_STEP_NAME"} | ENVCONFIG_ALIASES)
         if settings.get(key) != inherited[key] and key not in lab_inputs
     )
     if ignored:
@@ -323,6 +343,8 @@ def capture(args, launch_error=False):
                 value = os.environ[key]
                 if key == "TEST_FEATURES":
                     value = ",".join(suites)
+                if key in EXACT_TRUE_FLAGS and value != "true":
+                    value = "false"
                 if key in LAB and value and (key, value) != (SRIOV_NETWORK_NAME, "unused"):
                     value = LAB_MARKER
                 if key == "NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH" and ("\n" in value or "\r" in value):

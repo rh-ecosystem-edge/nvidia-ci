@@ -87,7 +87,7 @@ Add or edit the subscription channel in your copy when a test needs a specific o
 
 - Start with `TEST_ENV_VERSION=1` and a comma-separated `TEST_FEATURES` list.
 - Write one `KEY=VALUE` per line. The value starts after the first `=` and is literal text. Quotes and backslashes are part of the value. Blank lines and whole-line comments are allowed. The runner reads the file as data.
-- An omitted optional setting uses the suite default. `KEY=` passes an empty value to the suite. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
+- An omitted optional setting uses the suite default. Use `true` or `false` for boolean settings. `KEY=` passes an empty value for string settings. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
 - The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. Fill in lab fields in a local copy or leave `<set-for-your-cluster>` to take the value from the shell. The runner lists missing required inputs before launch. Captured artifacts replace private lab values with `<set-for-your-cluster>`. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
 - Suite flags go in `TEST_ARGS` as a JSON argument array starting with `"--"`, for example `TEST_ARGS=["--","--single.mig.profile=1"]`. Use the legacy `ARGS` interface when launching without a file. Ginkgo launcher flags outside the suite argument list stay on the legacy interface.
 
@@ -95,13 +95,15 @@ Add or edit the subscription channel in your copy when a test needs a specific o
 
 Open the Prow step's artifacts and download the numbered file from `test-env/`. The runner writes a separate file for each CI test launch, including launches from `TEST_ENV_FILE`. Use the corresponding `*.capture-error.txt` if capture or a runtime update failed. The test keeps its original exit status.
 
+CI replay files are public. Never pass credentials in ClusterPolicy patches or test arguments. Supply credentials through the cluster or local credential context.
+
 ```sh
 KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./01-nvidiagpu.env
 ```
 
 Replay reruns one stage's recorded settings against a prepared cluster. Use the runner revision recorded in the file when available. For a Prow presubmit, `TEST_RUNNER_REVISION` identifies the tested PR head and `TEST_RUNNER_BASE_REVISION` identifies its base. Prepare the cluster, any prerequisite stages, and any lab settings yourself. An NNO precompiled preparation replay also needs a writable local `SHARED_DIR`.
 
-The runner records selected inputs as they become available, including the DRA chart version, GPU driver branches, and the precompiled OFED request and manifest digest when known. A channel can install a newer operator later. Recorded OpenShift, operator, and worker kernel differences produce warnings. The suites still enforce their normal requirements, including precompiled image compatibility with the worker kernel.
+The runner records selected inputs as they become available, including the DRA chart version, GPU driver branches, and explicit precompiled OFED requests and their manifest digests when known. Replay repeats automatic OFED selection and uses the recorded discovery results to warn about changes. A channel can install a newer operator later. Recorded OpenShift, operator, and worker kernel differences produce warnings. The suites still enforce their normal requirements, including precompiled image compatibility with the worker kernel.
 
 ### Environment variables
 
