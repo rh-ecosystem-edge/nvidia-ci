@@ -141,6 +141,33 @@ class TestBuildBundleInfo(TestCase):
 
         self.assertEqual(publication_builds, {success_build, newer_failed_build})
 
+    def test_rows_include_index_driven_configuration_link_hooks(self):
+        eligible_url = must_gather.PROW_URL + (
+            "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+            "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+            "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+        )
+        ineligible_url = "https://storage.googleapis.com/example/older-result/43"
+        rows = [
+            {
+                OCP_FULL_VERSION: "4.22.1",
+                GPU_OPERATOR_VERSION: version,
+                "test_status": STATUS_SUCCESS,
+                "job_timestamp": timestamp,
+                "prow_job_url": url,
+            }
+            for version, timestamp, url in (
+                ("26.3.1", "100", eligible_url),
+                ("26.3.2", "200", ineligible_url),
+            )
+        ]
+
+        html = build_catalog_table_rows(rows)
+
+        self.assertIn('data-published-run-id="42"', html)
+        self.assertIn('data-published-run-operator="gpu"', html)
+        self.assertEqual(html.count("data-published-run-id="), 1)
+
     def test_publication_manifest_keeps_rendering_ineligible_links(self):
         eligible_url = must_gather.PROW_URL + (
             "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
@@ -908,6 +935,39 @@ class TestSiblingLink(TestCase):
         result = build_topbar("gpu_operator_signed_matrix.html", "")
         self.assertNotIn("View", result)
         self.assertIn("Driver delivery (VPN)", result)
+
+    def test_topbar_includes_hidden_all_runs_link(self):
+        result = build_topbar("", "")
+
+        self.assertIn('href="runs/" data-operator-runs-index hidden', result)
+        self.assertIn("All runs", result)
+
+    def test_generated_dashboard_embeds_index_driven_run_links(self):
+        ocp_data = {
+            "4.14": {
+                "notes": [],
+                "bundle_tests": [],
+                "release_tests": [{
+                    OCP_FULL_VERSION: "4.14.1",
+                    GPU_OPERATOR_VERSION: "26.3.1",
+                    "test_status": STATUS_SUCCESS,
+                    "job_timestamp": "1712345678",
+                    "prow_job_url": must_gather.PROW_URL + (
+                        "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
+                        "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
+                        "nvidia-gpu-operator-e2e-26-3-x-signed/42"
+                    ) + "/artifacts/gpu",
+                }],
+            },
+        }
+
+        html_result = generate_test_matrix(ocp_data)
+
+        self.assertIn('fetch("runs/index.json"', html_result)
+        self.assertIn("showPublishedRunIndex();", html_result)
+        self.assertIn("decoratePublishedRunLinks();", html_result)
+        self.assertIn('data-published-run-id="42"', html_result)
+        self.assertIn('data-published-run-operator="gpu"', html_result)
 
     def test_sibling_link_escapes_html(self):
         """Test that sibling link properly escapes HTML special characters."""

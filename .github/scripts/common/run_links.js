@@ -27,17 +27,29 @@ function showPublishedRunIndex() {
   });
 }
 
-function addPublishedRunLink(parent, buildId) {
+function addPublishedRunLink(parent, buildId, operator = "nno") {
   const id = String(buildId ?? "");
+  const configuredOperator = String(operator || "nno");
   if (!/^[0-9]+$/.test(id)) return;
+  if (!["nno", "gpu"].includes(configuredOperator)) return;
   const container = document.createElement("span");
   parent.append(container);
   loadPublishedRuns().then(runs => {
     const run = runs?.[id];
-    if (run?.operator !== "nno") return;
+    if (run?.operator !== configuredOperator) return;
     const link = document.createElement("a");
-    link.href = `runs/nno/${id}/`;
+    link.href = `runs/${configuredOperator}/${id}/`;
     link.textContent = "View configuration";
     container.append(" · ", link);
+  });
+}
+
+function decoratePublishedRunLinks() {
+  document.querySelectorAll("[data-published-run-id]").forEach(parent => {
+    addPublishedRunLink(
+      parent,
+      parent.dataset.publishedRunId,
+      parent.dataset.publishedRunOperator || "nno"
+    );
   });
 }

@@ -95,8 +95,11 @@ def safe_report_data(data: dict[str, Any]) -> str:
 
 def load_template(name: str) -> str:
     directory = Path(__file__).parent
-    scripts = ("driver_versions.js", "run_links.js")
-    helpers = "\n".join((directory / script).read_text().rstrip() for script in scripts)
+    scripts = (
+        directory / "driver_versions.js",
+        directory.parent / "common" / "run_links.js",
+    )
+    helpers = "\n".join(script.read_text().rstrip() for script in scripts)
     return (directory / name).read_text().replace("__REPORT_HELPERS__", indent(helpers, "    "))
 
 
