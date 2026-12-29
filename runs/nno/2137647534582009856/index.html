@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Operator configuration</title>
+<link rel="stylesheet" href="../../../styles.css">
+<style>
+.report-page{max-width:980px;margin:auto}
+.run-nav,.run-actions,.run-header,.run-label{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.run-nav{font-size:14px;margin-bottom:16px}
+.report-page a{color:#00796b;text-underline-offset:2px}
+.run-header{justify-content:space-between}
+.run-header h1{font-size:inherit;color:inherit;margin:0}
+.run-status{padding:2px 8px;border-radius:4px;background:#eceff1;color:#455a64;font-size:13px;font-weight:600;white-space:nowrap}
+.run-status.success{background:#d9eee7;color:#176a48}
+.run-status.failure{background:#ffebee;color:#b52623}
+.run-context{margin:0 0 7px;font-weight:600;overflow-wrap:anywhere}
+.run-actions{margin:0 0 22px;font-size:14px}
+.run-section{margin-top:22px}
+.run-section .section-label{margin:0 0 9px}
+.run-file{margin:0;border-top:1px solid #d9dfe1}
+.run-file:last-child{border-bottom:1px solid #d9dfe1}
+.run-file summary{cursor:pointer;padding:12px 8px;overflow-wrap:anywhere}
+.run-file summary:hover{background:#f4f7f7}
+.run-label{display:inline-flex;vertical-align:middle;gap:4px 12px;margin-left:6px;width:calc(100% - 1.65em)}
+.run-label small{font-size:13px;color:#52636e}
+.run-toggle{margin-left:auto;color:#00796b;font-size:13px}
+.run-yaml{background:#f4f7f7;border:1px solid #d9dfe1;border-radius:4px;padding:12px;overflow:auto;font:13px/1.5 monospace;tab-size:2;max-height:27rem}
+.run-raw{margin:2px 8px 0;font-size:13px}
+.run-table-wrap{overflow-x:auto}
+.run-table-wrap table{width:100%;margin:0}
+.run-table-wrap td{overflow-wrap:anywhere;vertical-align:top}
+@media(max-width:600px){.report-page .ocp-version-container{padding:14px}.run-table-wrap table{min-width:470px}}
+
+</style>
+<main class="report-page"><nav class="run-nav" aria-label="Reports">
+  <a href="../../../index.html">← Reports</a>
+  <a href="../../">All runs</a>
+</nav>
+<section class="ocp-version-container">
+  <header class="ocp-version-header run-header">
+    <h1>Network Operator configuration</h1>
+    <span class='run-status success'>Passed</span>
+  </header>
+  <p class="run-context">periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e</p>
+  <div class="run-actions">
+    <a href="https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2137647534582009856">Prow build 2137647534582009856</a>
+  </div>
+  <section aria-labelledby="configuration-title">
+    <h2 class="section-label" id="configuration-title">Must-gather YAML</h2>
+    <details class="run-file">
+  <summary>
+    <span class="run-label">
+      <strong>ClusterPolicy</strong>
+      <small>GPU Operator · nno-e2e · gpu-operator-e2e</small>
+      <span class="run-toggle">View YAML</span>
+    </span>
+  </summary>
+  <p class="run-raw"><a href="nno-e2e/gpu-operator-e2e/cluster_policy.yaml">Raw YAML</a></p>
+  <pre class="run-yaml">apiVersion: nvidia.com/v1
+kind: ClusterPolicy
+metadata:
+  creationTimestamp: &quot;2026-12-28T22:38:02Z&quot;
+  generation: 3
+  name: gpu-cluster-policy
+  resourceVersion: &quot;55731&quot;
+  uid: f8c4be47-9529-4b59-aad5-ce1ec6cd6dfd
+spec:
+  ccManager:
+    enabled: true
+  cdi:
+    default: false
+    enabled: true
+    nriPluginEnabled: false
+  daemonsets:
+    rollingUpdate:
+      maxUnavailable: &quot;1&quot;
+    updateStrategy: RollingUpdate
+  dcgm:
+    enabled: true
+  dcgmExporter:
+    config: {}
+    enabled: true
+    serviceMonitor:
+      enabled: true
+  devicePlugin:
+    config: {}
+    enabled: true
+    mps:
+      root: /run/nvidia/mps
+  driver:
+    certConfig: {}
+    enabled: true
+    kernelModuleConfig: {}
+    kernelModuleType: auto
+    licensingConfig:
+      nlsEnabled: true
+    manager: {}
+    rdma:
+      enabled: true
+    repoConfig: {}
+    upgradePolicy:
+      autoUpgrade: true
+      drain:
+        deleteEmptyDir: false
+        enable: false
+        force: false
+        timeoutSeconds: 300
+      maxParallelUpgrades: 1
+      maxUnavailable: 25%
+      podDeletion:
+        deleteEmptyDir: false
+        force: false
+        timeoutSeconds: 300
+      waitForCompletion:
+        timeoutSeconds: 0
+    useNvidiaDriverCRD: false
+    virtualTopology: {}
+  gdrcopy:
+    enabled: false
+  gds:
+    enabled: false
+  gfd:
+    enabled: true
+  hostPaths:
+    kubeletRootDir: /var/lib/kubelet
+  kataManager: {}
+  kataSandboxDevicePlugin:
+    enabled: true
+  mig:
+    strategy: single
+  migManager:
+    enabled: true
+  nodeStatusExporter:
+    enabled: true
+  operator:
+    initContainer: {}
+    metrics: {}
+    runtimeClass: nvidia
+    use_ocp_driver_toolkit: true
+  psa: {}
+  psp: {}
+  sandboxDevicePlugin:
+    enabled: true
+  sandboxWorkloads:
+    defaultWorkload: container
+    enabled: false
+    mode: kubevirt
+  toolkit:
+    enabled: true
+    installDir: /usr/local/nvidia
+  validator:
+    cuda: {}
+    driver: {}
+    plugin: {}
+    toolkit: {}
+    vfioPCI: {}
+    vgpuDevices: {}
+    vgpuManager: {}
+  vfioManager:
+    driverManager: {}
+    enabled: true
+  vgpuDeviceManager:
+    enabled: true
+  vgpuManager:
+    driverManager: {}
+    enabled: false
+status:
+  conditions:
+  - lastTransitionTime: &quot;2026-12-28T22:48:50Z&quot;
+    message: ClusterPolicy is ready as all resources have been successfully reconciled
+    reason: Reconciled
+    status: &quot;True&quot;
+    type: Ready
+  - lastTransitionTime: &quot;2026-12-28T22:48:50Z&quot;
+    message: &quot;&quot;
+    reason: Ready
+    status: &quot;False&quot;
+    type: Error
+  namespace: nvidia-gpu-operator
+  state: ready
+</pre>
+</details>
+<details class="run-file">
+  <summary>
+    <span class="run-label">
+      <strong>NodeFeatureDiscovery</strong>
+      <small>Node Feature Discovery · nno-e2e · gpu-operator-e2e</small>
+      <span class="run-toggle">View YAML</span>
+    </span>
+  </summary>
+  <p class="run-raw"><a href="nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml">Raw YAML</a></p>
+  <pre class="run-yaml">apiVersion: v1
+items:
+- apiVersion: nfd.openshift.io/v1
+  kind: NodeFeatureDiscovery
+  metadata:
+    creationTimestamp: &quot;2026-12-28T22:26:21Z&quot;
+    finalizers:
+    - nfd-finalizer
+    generation: 1
+    name: nfd-instance
+    namespace: openshift-nfd
+    resourceVersion: &quot;46616&quot;
+    uid: 6b54eaae-2e25-4f67-ae4c-395261959bfd
+  spec:
+    enableTaints: false
+    instance: &quot;&quot;
+    operand:
+      imagePullPolicy: IfNotPresent
+      servicePort: 12000
+    prunerOnDelete: false
+    topologyUpdater: false
+    workerConfig:
+      configData: &quot;core:\n#  labelWhiteList:\n#  noPublish: false\n  sleepInterval:
+        60s\n#  sources: [all]\n#  klog:\n#    addDirHeader: false\n#    alsologtostderr:
+        false\n#    logBacktraceAt:\n#    logtostderr: true\n#    skipHeaders: false\n#
+        \   stderrthreshold: 2\n#    v: 0\n#    vmodule:\n##   NOTE: the following
+        options are not dynamically run-time \n##          configurable and require
+        a nfd-worker restart to take effect\n##          after being changed\n#    logDir:\n#
+        \   logFile:\n#    logFileMaxSize: 1800\n#    skipLogHeaders: false\nsources:\n#
+        \ cpu:\n#    cpuid:\n##     NOTE: whitelist has priority over blacklist\n#
+        \     attributeBlacklist:\n#        - \&quot;BMI1\&quot;\n#        - \&quot;BMI2\&quot;\n#        -
+        \&quot;CLMUL\&quot;\n#        - \&quot;CMOV\&quot;\n#        - \&quot;CX16\&quot;\n#        - \&quot;ERMS\&quot;\n#
+        \       - \&quot;F16C\&quot;\n#        - \&quot;HTT\&quot;\n#        - \&quot;LZCNT\&quot;\n#        - \&quot;MMX\&quot;\n#
+        \       - \&quot;MMXEXT\&quot;\n#        - \&quot;NX\&quot;\n#        - \&quot;POPCNT\&quot;\n#        -
+        \&quot;RDRAND\&quot;\n#        - \&quot;RDSEED\&quot;\n#        - \&quot;RDTSCP\&quot;\n#        - \&quot;SGX\&quot;\n#
+        \       - \&quot;SSE\&quot;\n#        - \&quot;SSE2\&quot;\n#        - \&quot;SSE3\&quot;\n#        - \&quot;SSE4.1\&quot;\n#
+        \       - \&quot;SSE4.2\&quot;\n#        - \&quot;SSSE3\&quot;\n#      attributeWhitelist:\n#
+        \ kernel:\n#    kconfigFile: \&quot;/path/to/kconfig\&quot;\n#    configOpts:\n#      -
+        \&quot;NO_HZ\&quot;\n#      - \&quot;X86\&quot;\n#      - \&quot;DMI\&quot;\n  pci:\n    deviceClassWhitelist:\n
+        \     - \&quot;0200\&quot;\n      - \&quot;03\&quot;\n      - \&quot;12\&quot;\n    deviceLabelFields:\n#
+        \     - \&quot;class\&quot;\n      - \&quot;vendor\&quot;\n#      - \&quot;device\&quot;\n#      - \&quot;subsystem_vendor\&quot;\n#
+        \     - \&quot;subsystem_device\&quot;\n#  usb:\n#    deviceClassWhitelist:\n#      -
+        \&quot;0e\&quot;\n#      - \&quot;ef\&quot;\n#      - \&quot;fe\&quot;\n#      - \&quot;ff\&quot;\n#    deviceLabelFields:\n#
+        \     - \&quot;class\&quot;\n#      - \&quot;vendor\&quot;\n#      - \&quot;device\&quot;\n#  custom:\n#
+        \   - name: \&quot;my.kernel.feature\&quot;\n#      matchOn:\n#        - loadedKMod:
+        [\&quot;example_kmod1\&quot;, \&quot;example_kmod2\&quot;]\n#    - name: \&quot;my.pci.feature\&quot;\n#
+        \     matchOn:\n#        - pciId:\n#            class: [\&quot;0200\&quot;]\n#            vendor:
+        [\&quot;15b3\&quot;]\n#            device: [\&quot;1014\&quot;, \&quot;1017\&quot;]\n#        - pciId :\n#
+        \           vendor: [\&quot;8086\&quot;]\n#            device: [\&quot;1000\&quot;, \&quot;1100\&quot;]\n#
+        \   - name: \&quot;my.usb.feature\&quot;\n#      matchOn:\n#        - usbId:\n#          class:
+        [\&quot;ff\&quot;]\n#          vendor: [\&quot;03e7\&quot;]\n#          device: [\&quot;2485\&quot;]\n#
+        \       - usbId:\n#          class: [\&quot;fe\&quot;]\n#          vendor: [\&quot;1a6e\&quot;]\n#
+        \         device: [\&quot;089a\&quot;]\n#    - name: \&quot;my.combined.feature\&quot;\n#      matchOn:\n#
+        \       - pciId:\n#            vendor: [\&quot;15b3\&quot;]\n#            device: [\&quot;1014\&quot;,
+        \&quot;1017\&quot;]\n#          loadedKMod : [\&quot;vendor_kmod1\&quot;, \&quot;vendor_kmod2\&quot;]\n&quot;
+  status:
+    conditions:
+    - lastTransitionTime: &quot;2026-12-28T22:26:43Z&quot;
+      message: &quot;&quot;
+      reason: AllInstanceComponentsAreDeployedSuccessfuly
+      status: &quot;True&quot;
+      type: Available
+    - lastTransitionTime: &quot;2026-12-28T22:26:43Z&quot;
+      message: &quot;&quot;
+      reason: CanBeUpgraded
+      status: &quot;True&quot;
+      type: Upgradeable
+    - lastTransitionTime: &quot;2026-12-28T22:26:43Z&quot;
+      message: &quot;&quot;
+      reason: ConditionNotBeingMetCurrently
+      status: &quot;False&quot;
+      type: Progressing
+    - lastTransitionTime: &quot;2026-12-28T22:26:43Z&quot;
+      message: &quot;&quot;
+      reason: ConditionNotBeingMetCurrently
+      status: &quot;False&quot;
+      type: Degraded
+kind: List
+metadata:
+  resourceVersion: &quot;&quot;
+</pre>
+</details>
+<details class="run-file">
+  <summary>
+    <span class="run-label">
+      <strong>NicClusterPolicy</strong>
+      <small>Network Operator · nno-e2e · network-operator-e2e-precompiled</small>
+      <span class="run-toggle">View YAML</span>
+    </span>
+  </summary>
+  <p class="run-raw"><a href="nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml">Raw YAML</a></p>
+  <pre class="run-yaml">apiVersion: mellanox.com/v1alpha1
+kind: NicClusterPolicy
+metadata:
+  name: nic-cluster-policy
+spec:
+  ofedDriver:
+    env:
+    - name: UNLOAD_STORAGE_MODULES
+      value: &quot;true&quot;
+    - name: RESTORE_DRIVER_ON_POD_TERMINATION
+      value: &quot;true&quot;
+    - name: CREATE_IFNAMES_UDEV
+      value: &quot;true&quot;
+    - name: ENTRYPOINT_DEBUG
+      value: &quot;true&quot;
+    forcePrecompiled: true
+    image: doca-driver-rhel9
+    imagePullSecrets:
+    - &#x27;[redacted]&#x27;
+    livenessProbe:
+      initialDelaySeconds: 30
+      periodSeconds: 30
+    readinessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    repository: registry.stage.redhat.io/nvidia
+    startupProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+    terminationGracePeriodSeconds: 300
+    upgradePolicy: &#x27;[redacted]&#x27;
+    version: sha256:4f6f516ac1586fc64ba13454efddd2edd24474d7efbc30fc43b7823989cfe9af
+  rdmaSharedDevicePlugin:
+    config: &#x27;{&quot;configList&quot;:[{&quot;rdmaHcaMax&quot;:63,&quot;resourceName&quot;:&quot;rdma_shared_device_ib&quot;,&quot;selectors&quot;:{&quot;ifNames&quot;:[&quot;[redacted]&quot;]}},{&quot;rdmaHcaMax&quot;:63,&quot;resourceName&quot;:&quot;rdma_shared_device_eth&quot;,&quot;selectors&quot;:{&quot;ifNames&quot;:[&quot;[redacted]&quot;]}}]}&#x27;
+    image: k8s-rdma-shared-dev-plugin
+    repository: nvcr.io/nvidia/mellanox
+    version: sha256:7a7be1a7a3ad4a57eaa2397ddeec23f9746a0d069fbb4b42772575104b786e11
+</pre>
+</details>
+<details class="run-file">
+  <summary>
+    <span class="run-label">
+      <strong>NicClusterPolicy</strong>
+      <small>Network Operator · nno-e2e · network-operator-e2e-shared-device</small>
+      <span class="run-toggle">View YAML</span>
+    </span>
+  </summary>
+  <p class="run-raw"><a href="nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml">Raw YAML</a></p>
+  <pre class="run-yaml">apiVersion: mellanox.com/v1alpha1
+kind: NicClusterPolicy
+metadata:
+  name: nic-cluster-policy
+spec:
+  ofedDriver:
+    env:
+    - name: UNLOAD_STORAGE_MODULES
+      value: &quot;true&quot;
+    - name: RESTORE_DRIVER_ON_POD_TERMINATION
+      value: &quot;true&quot;
+    - name: CREATE_IFNAMES_UDEV
+      value: &quot;true&quot;
+    - name: ENTRYPOINT_DEBUG
+      value: &quot;true&quot;
+    forcePrecompiled: false
+    image: doca-driver
+    livenessProbe:
+      initialDelaySeconds: 30
+      periodSeconds: 30
+    readinessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    repository: nvcr.io/nvidia/mellanox
+    startupProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+    terminationGracePeriodSeconds: 300
+    upgradePolicy: &#x27;[redacted]&#x27;
+    version: doca3.6.1-26.10-016000-0
+  rdmaSharedDevicePlugin:
+    config: &#x27;{&quot;configList&quot;:[{&quot;rdmaHcaMax&quot;:63,&quot;resourceName&quot;:&quot;rdma_shared_device_ib&quot;,&quot;selectors&quot;:{&quot;ifNames&quot;:[&quot;[redacted]&quot;]}},{&quot;rdmaHcaMax&quot;:63,&quot;resourceName&quot;:&quot;rdma_shared_device_eth&quot;,&quot;selectors&quot;:{&quot;ifNames&quot;:[&quot;[redacted]&quot;]}}]}&#x27;
+    image: k8s-rdma-shared-dev-plugin
+    repository: nvcr.io/nvidia/mellanox
+    version: sha256:7a7be1a7a3ad4a57eaa2397ddeec23f9746a0d069fbb4b42772575104b786e11
+</pre>
+</details>
+
+  </section>
+</section>
+</main>
+</html>
