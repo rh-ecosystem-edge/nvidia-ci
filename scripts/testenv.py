@@ -25,7 +25,7 @@ NVIDIANETWORK_SUBSCRIPTION_CHANNEL NVIDIANETWORK_CLEANUP NVIDIANETWORK_REUSE_NNO
 NVIDIANETWORK_DEPLOY_FROM_BUNDLE NVIDIANETWORK_BUNDLE_IMAGE NVIDIANETWORK_OFED_DRIVER_VERSION
 NVIDIANETWORK_OFED_REPOSITORY NVIDIANETWORK_OFED_DRIVER_PULLSPEC NVIDIANETWORK_USE_PRECOMPILED_OFED
 NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE NVIDIANETWORK_RDMA_LINK_TYPE NVIDIANETWORK_RDMA_TEST_IMAGE
-NVIDIANETWORK_RDMA_NETWORK_TYPE NVIDIANETWORK_RDMA_GPUDIRECT NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME
+NVIDIANETWORK_RDMA_NETWORK_TYPE NVIDIANETWORK_RDMA_GPUDIRECT
 NVIDIANETWORK_MACVLANNETWORK_NAME NVIDIANETWORK_IPOIBNETWORK_NAME
 NVIDIANETWORK_SUBSCRIPTION_UPGRADE_TO_CHANNEL NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
 NNO_SIGNED_DRIVER_MANIFEST_DIGEST NNO_SIGNED_DRIVER_CONFIG_DIGEST
@@ -37,7 +37,14 @@ NVIDIANETWORK_MELLANOX_ETH_INTERFACE_NAME NVIDIANETWORK_MELLANOX_IB_INTERFACE_NA
 NVIDIANETWORK_MACVLANNETWORK_IPAM_RANGE NVIDIANETWORK_MACVLANNETWORK_IPAM_GATEWAY
 NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE NVIDIANETWORK_IPOIBNETWORK_IPAM_EXCLUDEIP1
 NVIDIANETWORK_IPOIBNETWORK_IPAM_EXCLUDEIP2
+NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME
 """.split())
+NNO_PREPARE_REQUIRED = {"NVIDIANETWORK_RDMA_CLIENT_HOSTNAME", "NVIDIANETWORK_RDMA_SERVER_HOSTNAME"}
+# The suite setup checks these before dispatching to either RDMA network type,
+# including the deploy-only spec and Ethernet runs.
+NNO_RDMA_REQUIRED = (LAB - {
+    "NVIDIANETWORK_MELLANOX_ETH_INTERFACE_NAME", "NVIDIANETWORK_MELLANOX_IB_INTERFACE_NAME",
+}) | {"NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE", "NVIDIANETWORK_RDMA_LINK_TYPE"}
 LOCAL_ONLY = LAB | {"KUBECONFIG", "ARTIFACT_DIR", "SHARED_DIR", "REPORTS_DUMP_DIR", "OPENSHIFT_CI"}
 EXCLUDED = {
     "NNO_STEP_NAME", "NNO_STEP_ATTEMPT", "PATH_TO_MUST_GATHER_SCRIPT", "BUILD_ID", "JOB_NAME",
@@ -135,10 +142,6 @@ def parse_args(value):
 
 
 def validate_value(key, value):
-    if key in LAB:
-        if value not in ("", LAB_MARKER):
-            raise InvalidSettings(f"{key} must be empty or {LAB_MARKER}")
-        return
     if not safe_text(value):
         raise InvalidSettings(f"{key} contains a private or unsupported value")
     if key == "TEST_ARGS":
@@ -253,13 +256,23 @@ def run_file(path):
     settings = load(path)
     args = parse_args(settings.get("TEST_ARGS", "[]"))
     inherited = os.environ
-    missing = sorted(key for key in LAB if settings.get(key) == LAB_MARKER and not inherited.get(key, "").strip())
-    if settings.get("NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY", "").lower() in ("true", "1", "t"):
+    lab_inputs = {key for key in LAB if settings.get(key) == LAB_MARKER}
+    values = {
+        key: inherited.get(key, "") if key in lab_inputs else settings[key]
+        for key in settings.keys() & (PUBLISHABLE | LAB | OBSERVED)
+    }
+    required = lab_inputs.copy()
+    preparing = settings.get("NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY", "").lower() in ("true", "1", "t")
+    cleanup = settings.get("NVIDIANETWORK_CLEANUP_DRIVERS_ONLY", "").lower() in ("true", "1", "t")
+    if "nvidianetwork" in settings["TEST_FEATURES"].split(",") and not cleanup:
+        required.update(NNO_PREPARE_REQUIRED if preparing else NNO_RDMA_REQUIRED)
+    missing = sorted(key for key in required if values.get(key, "").strip() in ("", LAB_MARKER))
+    if preparing:
         shared_dir = inherited.get("SHARED_DIR")
         if not shared_dir or not Path(shared_dir).is_dir():
             missing.append("SHARED_DIR (a local directory)")
     if missing:
-        raise InvalidSettings("missing local inputs: " + ", ".join(missing))
+        raise InvalidSettings("missing test inputs: " + ", ".join(missing))
     controlled = PUBLISHABLE | LAB | OBSERVED | REVISIONS | {"TEST_ARGS"} | EXCLUDED
     ignored = sorted(
         key for key in inherited.keys() & (PUBLISHABLE | LAB | {"TEST_ARGS", "NNO_STEP_NAME"})
@@ -268,8 +281,7 @@ def run_file(path):
     if ignored:
         print("test env: ignoring shell settings: " + ", ".join(ignored), file=sys.stderr)
     env = {key: value for key, value in inherited.items() if key not in controlled}
-    for key in settings.keys() & (PUBLISHABLE | LAB | OBSERVED):
-        env[key] = inherited[key] if key in LAB and settings[key] == LAB_MARKER else settings[key]
+    env.update(values)
     if "TEST_RUNNER_REVISION" in settings:
         try:
             current = subprocess.run(

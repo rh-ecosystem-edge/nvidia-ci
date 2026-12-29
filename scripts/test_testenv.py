@@ -57,6 +57,7 @@ def write_file(path, body):
         ("dra-dra-gpu", {"TEST_FEATURES": "dra", "TEST_LABELS": "dra-gpu", "DRA_CHART_VERSION": "26.3.1"}),
         ("nvidianetwork", {
             "TEST_FEATURES": "nvidianetwork", "TEST_LABELS": "deploy || rdma-shared-dev",
+            **dict.fromkeys(testenv.NNO_RDMA_REQUIRED, "lab-fixture"),
             "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME": "private-worker",
             "NVIDIANETWORK_RDMA_SERVER_HOSTNAME": "another-private-worker",
             "NVIDIANETWORK_USE_PRECOMPILED_OFED": "true",
@@ -147,7 +148,7 @@ def test_literal_values_empty_defaults_and_last_occurrence(run, tmp_path):
     ("TEST_ARGS=not-json\n", "JSON array"),
     ('TEST_ARGS=["--focus","fixture"]\n', "suite flag separator"),
     ("TEST_TRACE=invalid\n", "boolean"),
-    ("NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>\n", "missing local inputs"),
+    ("NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>\n", "missing test inputs"),
     ("DRA_CHART_SOURCE=https://user:private@example.com/chart\n", "private or unsupported"),
     ('NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH=[{"op":"add","path":"/spec/env/-","value":{"name":"CI_TOKEN","value":"private"}}]\n',
      "without credentials"),
@@ -203,6 +204,55 @@ def test_publishes_only_test_repo_provenance(run):
     assert saved["TEST_RUNNER_BASE_REVISION"] == "a" * 40
 
 
+def test_nno_preset_lists_all_missing_inputs(run):
+    invoke, _ = run
+    nno_suite = (REPO / "tests/nvidianetwork/deploynno_test.go").read_text()
+    required = set(re.findall(r'Skip\("env variable ([A-Z0-9_]+) is not set"\)', nno_suite))
+    assert len(required) == 11
+    assert required == testenv.NNO_RDMA_REQUIRED
+
+    preset = REPO / "configs/nno/shared-rdma.env"
+    process, launched = invoke(f"TEST_ENV_FILE={preset}")
+    assert process.returncode != 0
+    assert launched is None
+    assert "missing test inputs" in process.stderr
+    assert all(key in process.stderr for key in required & testenv.LAB)
+
+
+def test_nno_accepts_local_file_values_but_redacts_them_in_capture(run, tmp_path):
+    invoke, artifacts = run
+    preset = REPO / "configs/nno/shared-rdma.env"
+    local_copy = tmp_path / "shared-rdma.env"
+    local_copy.write_text(preset.read_text().replace(testenv.LAB_MARKER, "private-lab-value"))
+    process, launched = invoke(f"TEST_ENV_FILE={local_copy}", OPENSHIFT_CI="true",
+                               NVIDIANETWORK_RDMA_CLIENT_HOSTNAME="ignored-shell-host")
+    assert process.returncode == 0, process.stderr
+    assert launched[1]["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"] == "private-lab-value"
+    captured = (artifacts / "01-nvidianetwork.env").read_text()
+    assert "private-lab-value" not in captured
+    assert "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>" in captured
+    assert "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME=<from-lab>" in captured
+
+    local_copy.write_text(local_copy.read_text().replace("NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE=private-lab-value\n", ""))
+    process, launched = invoke(f"TEST_ENV_FILE={local_copy}")
+    assert process.returncode != 0
+    assert launched is None
+    assert "NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE" in process.stderr
+
+
+@pytest.mark.parametrize("preset", sorted((REPO / "configs").glob("*/*.env")), ids=lambda path: f"{path.parent.name}/{path.stem}")
+def test_preset_launches_its_configured_suite(run, preset):
+    invoke, _ = run
+    settings = testenv.load(preset)
+    local = {key: "lab-fixture" for key, value in settings.items() if value == testenv.LAB_MARKER}
+    process, launched = invoke(f"TEST_ENV_FILE={preset}", **local)
+    assert process.returncode == 0, process.stderr
+    argv, env = launched
+    assert f"./tests/{settings['TEST_FEATURES']}" in argv
+    assert f"--label-filter={settings['TEST_LABELS']}" in argv
+    assert env["KUBECONFIG"] == "/local/kubeconfig"
+
+
 def test_all_suite_variables_are_classified():
     tags = re.compile(r'envconfig:"([A-Z0-9_]+)"')
     reads = re.compile(r'\bos\.(?:Getenv|LookupEnv)\(("[A-Z0-9_]+"|[\w.]+)\)')
@@ -230,5 +280,3 @@ def test_all_suite_variables_are_classified():
     assert names <= testenv.PUBLISHABLE | testenv.LOCAL_ONLY | testenv.EXCLUDED
     assert not (testenv.PUBLISHABLE & testenv.LOCAL_ONLY)
     assert not (testenv.PUBLISHABLE & testenv.EXCLUDED)
-    for path in (REPO / "configs/examples").glob("*.env"):
-        testenv.load(path)

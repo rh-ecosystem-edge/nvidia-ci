@@ -73,16 +73,22 @@ The test-runner [script](scripts/test-runner.sh) is the recommended way for exec
 
 ### Run from an env file
 
-Use Python 3.9 or later and the normal test-runner prerequisites. Copy a file from [configs/examples](configs/examples) and run it against an existing OpenShift cluster.
+Use Python 3.9 or later and the normal test-runner prerequisites. Pick a preset and run it against an existing OpenShift cluster.
 
 ```sh
-KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/examples/gpu-26.3.env
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/gpu/deploy.env
 ```
+
+- **GPU** has presets for [deployment](configs/gpu/deploy.env), [signed drivers](configs/gpu/signed-driver.env), [MIG](configs/gpu/mig.env), [MPS](configs/gpu/mps.env), [time-slicing](configs/gpu/time-slicing.env), and [native DRA](configs/gpu/native-dra.env). The deploy preset leaves the GPU Operator installed for the separate workload tests.
+- **DRA** has [IMEX](configs/dra/imex.env) and [GPU allocation](configs/dra/gpu.env) presets. Deploy the GPU Operator first. Set the same `DRA_CHART_VERSION` in both files when you need to test a specific chart across both stages.
+- **Network Operator** has [deployment](configs/nno/deploy.env), [shared RDMA](configs/nno/shared-rdma.env), [GPUDirect](configs/nno/gpudirect.env), and [SR-IOV](configs/nno/sriov.env) presets. Fill in the lab fields in a local copy. GPUDirect uses an existing Network Operator shared-device deployment and a GPU Operator configured for GPUDirect.
+
+Add or edit the subscription channel in your copy when a test needs a specific operator release.
 
 - Start with `TEST_ENV_VERSION=1` and a comma-separated `TEST_FEATURES` list.
 - Write one `KEY=VALUE` per line. The value starts after the first `=` and is literal text. Quotes and backslashes are part of the value. Blank lines and whole-line comments are allowed. The runner reads the file as data.
-- An omitted test setting uses the suite default. `KEY=` passes an empty value to the suite. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
-- The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. A lab field set to `<from-lab>` takes its value from the shell, and missing lab settings are reported together before launch. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
+- An omitted optional setting uses the suite default. `KEY=` passes an empty value to the suite. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
+- The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. Fill in lab fields in a local copy or leave `<from-lab>` to take the value from the shell. The runner lists missing required inputs before launch. Captured artifacts replace private lab values with `<from-lab>`. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
 - Suite flags go in `TEST_ARGS` as a JSON argument array starting with `"--"`, for example `TEST_ARGS=["--","--single.mig.profile=1"]`. Use the legacy `ARGS` interface when launching without a file. Ginkgo launcher flags outside the suite argument list stay on the legacy interface.
 
 ### Replay a CI stage
@@ -155,7 +161,8 @@ NVIDIA Network Operator-specific (NNO) parameters for the script are controlled 
 - `NVIDIANETWORK_RDMA_SERVER_HOSTNAME`: RDMA Server hostname of second worker node for ib_write_bw test - *required when running the RDMA testcase*
 - `NVIDIANETWORK_RDMA_NETWORK_TYPE`: RDMA network type, e.g. sriov, shared-device.  Defaults to shared-device if not specified - *required when running the RDMA testcase*
 - `NVIDIANETWORK_RDMA_TEST_IMAGE`: RDMA Test Container Image that runs the entrypoint.sh script with optional arguments specified in the pod spec.  This container will clone the "[https://github.com/linux-rdma/perftest](https://github.com/linux-rdma/perftest)" repo and builds the ib_write_bw binaries with or without cuda headers.  It will also run the ib_write_bw command with arguments either in CLient or Server mode.  Defaults to "quay.io/wabouham/ecosys-nvidia/rdma-tools:0.0.3" - *optional*
-- `NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME`: sriovnetwork resource name  -  *required when running the Legacy SRIOV RDMA testcase*
+- `NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME`: SriovNetwork resource name. The suite setup requires this field even for shared-device tests.
+- `NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE`, `NVIDIANETWORK_IPOIBNETWORK_IPAM_EXCLUDEIP1`, and `NVIDIANETWORK_IPOIBNETWORK_IPAM_EXCLUDEIP2`: IPoIB range and excluded IPs. The suite setup checks all three even on Ethernet.
 - `NVIDIANETWORK_MELLANOX_ETH_INTERFACE_NAME`: Mellanox Ethernet Interface Name - Defaults to "ens8f0np0" if not specified - *optional*
 - `NVIDIANETWORK_MELLANOX_IB_INTERFACE_NAME`:  Mellanox Infiniband Interface Name - Defaults to "ens8f0np0" if not specified - *optional*
 - `NVIDIANETWORK_MACVLANNETWORK_NAME`: MacvlanNetwork Custom Resource instance name  - Defaults to name from Cluster Service Version alm-examples section if not specified  - *optional*
@@ -573,49 +580,24 @@ $ export NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE="registry.redhat.io/redhat/redha
 $ make run-tests
 ```
 
-### Example for end-to-end Network Operator testcase with Legacy SRIOV RDMA testcase
+### Run Network Operator RDMA tests
 
-Example running the end-to-end Network Operator test case, with the Legacy SRIOV RDMA testcase.  
-Note: both TEST_LABELS "deploy || rdma-legacy-sriov' are specified in examples below:
+Copy the [shared RDMA preset](configs/nno/shared-rdma.env) and replace its `<from-lab>`
+values with the worker names, interface, device, and network settings for your cluster.
+The current suite also requires the SR-IOV network name and the IPoIB range and exclusions
+when running shared-device RDMA over Ethernet.
 
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-nno-ci-logs-dir
-$ export TEST_FEATURES="nvidianetwork"
-# To run the NNO deploy testcase followed by RDMA Shared Device testcase,
-# set: export TEST_LABELS="deploy || rdma-shared-dev"
-$ export TEST_LABELS="deploy || rdma-legacy-sriov"
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIANETWORK_CATALOGSOURCE="certified-operators"
-$ export NVIDIANETWORK_SUBSCRIPTION_CHANNEL="v24.7"
-$ export NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE="registry.redhat.io/redhat/certified-operator-index:v4.17"
-$ export NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE="registry.redhat.io/redhat/redhat-operator-index:v4.17"
-$ export NVIDIANETWORK_OFED_DRIVER_VERSION="25.01-0.6.0.0-0"
-$ export NVIDIANETWORK_OFED_REPOSITORY="quay.io/wabouham/ecosys-nvidia"
-$ export NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=nvd-srv-3.nvidia.eng.redhat.com
-$ export NVIDIANETWORK_RDMA_SERVER_HOSTNAME=nvd-srv-2.nvidia.eng.redhat.com
-$ export NVIDIANETWORK_MACVLANNETWORK_IPAM_RANGE=192.168.2.0/24
-$ export NVIDIANETWORK_MACVLANNETWORK_IPAM_GATEWAY=192.168.2.1
-$ export NVIDIANETWORK_DEPLOY_FROM_BUNDLE=true
-$ export NVIDIANETWORK_BUNDLE_IMAGE="nvcr.io/.../network-operator-bundle:v25.1.0-rc.2"
-$ export NVIDIANETWORK_MELLANOX_ETH_INTERFACE_NAME="ens8f0np0"
-$ export NVIDIANETWORK_MELLANOX_IB_INTERFACE_NAME="ibs2f0"
-$ export NVIDIANETWORK_MACVLANNETWORK_NAME="rdmashared-net"
-$ export NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE="default"
-$ export NVIDIANETWORK_RDMA_LINK_TYPE="ethernet"
-$ export NVIDIANETWORK_RDMA_MLX_DEVICE="mlx5_2"
-$ export NVIDIANETWORK_RDMA_GPUDIRECT=true
-# NVIDIANETWORK_RDMA_NETWORK_TYPE supported values are: "sriov", "shared-device"
-$ export NVIDIANETWORK_RDMA_NETWORK_TYPE=sriov
-
-
-$ make run-tests
-Executing nvidiagpu test-runner script
-scripts/test-runner.sh
-ginkgo -timeout=24h --keep-going --require-suite -r -vv --trace --label-filter="deploy || rdma-legacy-sriov" ./tests/nvidianetwork
+```sh
+cp configs/nno/shared-rdma.env /tmp/shared-rdma.env
+# Fill in the lab values in /tmp/shared-rdma.env before running.
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=/tmp/shared-rdma.env
 ```
+
+Use the [SR-IOV preset](configs/nno/sriov.env) for the legacy SR-IOV workload. Set up
+the SR-IOV network on both workers before starting it.
+Use the [GPUDirect preset](configs/nno/gpudirect.env) after deploying the Network
+Operator with a shared-device network and enabling GPUDirect on the GPU Operator.
+
 ## Applying day-2 manifests to an existing cluster
 
 Separate from the Ginkgo test suites above, [`scripts/apply-manifests.sh`](scripts/apply-manifests.sh)

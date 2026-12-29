@@ -75,6 +75,7 @@ COPY --chown=1001:0 go.mod go.sum ./
 COPY --chown=1001:0 Makefile ./
 COPY --chown=1001:0 versions.env ./
 COPY --chown=1001:0 internal/ ./internal/
+COPY --chown=1001:0 configs/ ./configs/
 COPY --chown=1001:0 scripts/ ./scripts/
 COPY --chown=1001:0 pkg/ ./pkg/
 COPY --chown=1001:0 --chmod=775 tests/ ./tests/
