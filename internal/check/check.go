@@ -71,8 +71,8 @@ func AllNodeLabel(apiClient *clients.Settings, nodeLabel string, nodeLabelValues
 func NodeWithLabel(apiClient *clients.Settings, nodeLabel string, nodeSelector map[string]string) (bool, error) {
 	nodeBuilder, err := nodes.List(apiClient, v1.ListOptions{LabelSelector: labels.Set(nodeSelector).String()})
 
-	// Check if at least one node matching the nodeSelector has the specific nodeLabel label set to true
-	// For example, look in all the worker nodes for specific label
+	// Check if at least one node matching the nodeSelector has the specific nodeLabel key.
+	// A false result with a nil error means the query succeeded and no node has the label.
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("could not discover %v nodes", nodeSelector)
 
@@ -90,9 +90,7 @@ func NodeWithLabel(apiClient *clients.Settings, nodeLabel string, nodeSelector m
 		}
 	}
 
-	err = fmt.Errorf("could not find one node with label '%s' set to true", nodeLabel)
-
-	return false, err
+	return false, nil
 }
 
 // NFDDeploymentsReady verifies if NFD Operator and Operand deployments are ready in the openshift-nfd namespace.

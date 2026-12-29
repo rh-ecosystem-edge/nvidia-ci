@@ -620,7 +620,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 					Skip(nnoDeploymentSkipReason)
 				}
 				found, err := check.NodeWithLabel(inittools.APIClient, nvidiaNetworkLabel, inittools.GeneralConfig.WorkerLabelMap)
-				Expect(err).ToNot(HaveOccurred(), "cannot inspect Mellanox worker labels")
+				Expect(err).ToNot(HaveOccurred(), "cannot inspect Mellanox worker labels: %v", err)
 				if !found {
 					Skip("No Nvidia Network labeled worker nodes in this cluster")
 				}
@@ -700,8 +700,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				inittools.GeneralConfig.WorkerLabelMap, networkparams.LogLevel)
 
 			By("Check if at least one worker node is has label for Mellanox cards enabled")
-			networkNodeFound, _ := check.NodeWithLabel(inittools.APIClient, nvidiaNetworkLabel,
+			networkNodeFound, networkNodeErr := check.NodeWithLabel(inittools.APIClient, nvidiaNetworkLabel,
 				inittools.GeneralConfig.WorkerLabelMap)
+			Expect(networkNodeErr).ToNot(HaveOccurred(), "cannot inspect Mellanox worker labels: %v", networkNodeErr)
 
 			glog.V(networkparams.LogLevel).Infof("The check for Nvidia Network label returned: %v",
 				networkNodeFound)

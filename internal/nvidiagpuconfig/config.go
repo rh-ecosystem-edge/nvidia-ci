@@ -11,6 +11,7 @@ type NvidiaGPUConfig struct {
 	CatalogSource                      string `envconfig:"NVIDIAGPU_CATALOGSOURCE"`
 	SubscriptionChannel                string `envconfig:"NVIDIAGPU_SUBSCRIPTION_CHANNEL"`
 	CleanupAfterTest                   bool   `envconfig:"NVIDIAGPU_CLEANUP" default:"true"`
+	UseGPUCluster                      bool   `envconfig:"NVIDIAGPU_USE_GPU_CLUSTER" default:"false"`
 	DeployFromBundle                   bool   `envconfig:"NVIDIAGPU_DEPLOY_FROM_BUNDLE" default:"false"`
 	BundleImage                        string `envconfig:"NVIDIAGPU_BUNDLE_IMAGE"`
 	OperatorUpgradeToChannel           string `envconfig:"NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL"`

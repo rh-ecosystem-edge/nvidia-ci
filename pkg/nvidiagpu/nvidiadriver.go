@@ -113,29 +113,24 @@ func PullNVIDIADriver(apiClient *clients.Settings, name string) (*NVIDIADriverBu
 		},
 	}
 
-	if !builder.Exists() {
-		return nil, fmt.Errorf("NVIDIADriver object %s doesn't exist", name)
+	nvidiaDriver, err := builder.Get()
+	if err != nil {
+		return nil, fmt.Errorf("failed to pull NVIDIADriver %q: %w", name, err)
 	}
 
-	builder.Definition = builder.Object
+	builder.Object = nvidiaDriver
+	builder.Definition = nvidiaDriver
 
 	return builder, nil
 }
 
-// ListNVIDIADriversByLabel returns every NVIDIADriver object in the cluster matching the given
-// label selector. NVIDIADriver has no enforced/well-known name (it comes from whatever name
-// the CSV's alm-example sample used), so cleanup code that doesn't have that name on hand (e.g.
-// a standalone cleanup run in a separate process) must discover instances this way instead of
-// Pull-ing a specific name. Callers must always pass a selector that scopes the query to
-// objects they actually own (e.g. an ownership label applied at creation time): an unfiltered,
-// cluster-wide list would also match - and risk deleting - a pre-existing NVIDIADriver
-// installation that this suite never created.
-func ListNVIDIADriversByLabel(apiClient *clients.Settings, labelSelector map[string]string) ([]nvidiagpuv1alpha1.NVIDIADriver, error) {
-	glog.V(100).Infof("Listing NVIDIADriver objects matching labels %v", labelSelector)
+// ListNVIDIADrivers returns every NVIDIADriver object in the cluster.
+func ListNVIDIADrivers(apiClient *clients.Settings) ([]nvidiagpuv1alpha1.NVIDIADriver, error) {
+	glog.V(100).Info("Listing NVIDIADriver objects")
 
 	nvidiaDriverList := &nvidiagpuv1alpha1.NVIDIADriverList{}
-	if err := apiClient.List(context.TODO(), nvidiaDriverList, goclient.MatchingLabels(labelSelector)); err != nil {
-		return nil, fmt.Errorf("failed to list NVIDIADriver objects matching labels %v: %w", labelSelector, err)
+	if err := apiClient.List(context.TODO(), nvidiaDriverList); err != nil {
+		return nil, fmt.Errorf("failed to list NVIDIADriver objects: %w", err)
 	}
 
 	return nvidiaDriverList.Items, nil
