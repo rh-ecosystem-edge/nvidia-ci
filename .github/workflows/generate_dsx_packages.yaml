@@ -68,9 +68,15 @@ jobs:
             updated_at=""
             [ -n "$raw_date" ] && updated_at=$(date -u -d "$raw_date" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
 
-            # Get component-group label via skopeo
-            group=$(skopeo inspect "docker://quay.io/${QUAY_NS}/${QUAY_TENANT}/${repo}:${QUAY_TAG}" 2>/dev/null \
+            # Get component-group: try Docker-style labels first (containers),
+            # fall back to OCI manifest annotations (helm charts)
+            ref="docker://quay.io/${QUAY_NS}/${QUAY_TENANT}/${repo}:${QUAY_TAG}"
+            group=$(skopeo inspect "$ref" 2>/dev/null \
               | jq -r '.Labels["com.redhat.component-group"] // ""') || group=""
+            if [ -z "$group" ]; then
+              group=$(skopeo inspect --raw "$ref" 2>/dev/null \
+                | jq -r '.annotations["com.redhat.component-group"] // ""') || group=""
+            fi
 
             # Classify as chart or container image
             type="container"
