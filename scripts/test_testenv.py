@@ -12,7 +12,7 @@ import pytest
 import testenv
 
 REPO = Path(__file__).resolve().parents[1]
-MAKE = ["make", "-o", "get-gpu-operator-must-gather", "-o", "get-nfd-must-gather", "run-tests"]
+MAKE = ["make", "-o", "get-gpu-operator-must-gather", "-o", "get-nfd-must-gather"]
 
 
 @pytest.fixture
@@ -35,9 +35,9 @@ def run(tmp_path):
         "KUBECONFIG": "/local/kubeconfig"
     }
 
-    def invoke(*args, **settings):
+    def invoke(*args, target="run-tests", **settings):
         result.unlink(missing_ok=True)
-        process = subprocess.run(MAKE + list(args), cwd=REPO, env=env | settings, capture_output=True, text=True)
+        process = subprocess.run(MAKE + [target, *args], cwd=REPO, env=env | settings, capture_output=True, text=True)
         launched = json.loads(result.read_text()) if result.exists() else None
         return process, launched
 
@@ -173,6 +173,44 @@ def test_make_rejects_args_before_expanding_them(run, tmp_path):
     assert launched is None
 
 
+@pytest.mark.parametrize("from_shell", [False, True])
+def test_cleanup_always_invokes_nno_cleanup(run, from_shell):
+    invoke, _ = run
+    preset = REPO / "configs/gpu/deploy.env"
+    args = ["MAKE=" + " ".join(MAKE)]
+    env = {}
+    if from_shell:
+        env["TEST_ENV_FILE"] = str(preset)
+    else:
+        args.append(f"TEST_ENV_FILE={preset}")
+    process, launched = invoke(*args, target="cleanup-nno-drivers", **env)
+    assert process.returncode == 0, process.stderr
+    argv, settings = launched
+    assert "--label-filter=cleanup-nno-drivers" in argv
+    assert "./tests/nvidianetwork" in argv
+    assert "./tests/nvidiagpu" not in argv
+    assert settings["NVIDIANETWORK_CLEANUP_DRIVERS_ONLY"] == "true"
+
+
+def test_legacy_mig_target_rejects_env_file(run):
+    invoke, _ = run
+    process, launched = invoke("TEST_ENV_FILE=configs/gpu/mig.env", target="run-mig-tests")
+    assert process.returncode != 0
+    assert launched is None
+    assert "TEST_ENV_FILE requires make run-tests" in process.stderr
+
+
+def test_capture_normalizes_legacy_suite_lists(run):
+    invoke, artifacts = run
+    process, original = invoke(TEST_FEATURES="mps mig")
+    assert process.returncode == 0, process.stderr
+    artifact = artifacts / "01-mps-mig.env"
+    assert testenv.load(artifact)["TEST_FEATURES"] == "mps,mig"
+    process, replay = invoke(f"TEST_ENV_FILE={artifact}")
+    assert process.returncode == 0, process.stderr
+    assert replay[0] == original[0]
+
+
 def test_ordinals_and_nonfatal_invocation_error(run):
     invoke, artifacts = run
     for feature, label in (("nvidiagpu", ""), ("dra", "dra-imex"), ("dra", "dra-gpu")):
@@ -216,13 +254,15 @@ def test_nno_preset_lists_all_missing_inputs(run):
     assert process.returncode != 0
     assert launched is None
     assert "missing test inputs" in process.stderr
-    assert all(key in process.stderr for key in required & testenv.LAB)
+    assert all(key in process.stderr for key in (required & testenv.LAB) - {testenv.SRIOV_NETWORK_NAME})
+    assert testenv.SRIOV_NETWORK_NAME not in process.stderr
 
 
-def test_nno_accepts_local_file_values_but_redacts_them_in_capture(run, tmp_path):
+@pytest.mark.parametrize("name, sriov", [("shared-rdma", "unused"), ("sriov", testenv.LAB_MARKER)])
+def test_nno_accepts_local_file_values_but_redacts_them_in_capture(run, tmp_path, name, sriov):
     invoke, artifacts = run
-    preset = REPO / "configs/nno/shared-rdma.env"
-    local_copy = tmp_path / "shared-rdma.env"
+    preset = REPO / f"configs/nno/{name}.env"
+    local_copy = tmp_path / preset.name
     local_copy.write_text(preset.read_text().replace(testenv.LAB_MARKER, "private-lab-value"))
     process, launched = invoke(f"TEST_ENV_FILE={local_copy}", OPENSHIFT_CI="true",
                                NVIDIANETWORK_RDMA_CLIENT_HOSTNAME="ignored-shell-host")
@@ -231,7 +271,7 @@ def test_nno_accepts_local_file_values_but_redacts_them_in_capture(run, tmp_path
     captured = (artifacts / "01-nvidianetwork.env").read_text()
     assert "private-lab-value" not in captured
     assert "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<set-for-your-cluster>" in captured
-    assert "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME=<set-for-your-cluster>" in captured
+    assert f"NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME={sriov}" in captured
 
     local_copy.write_text(local_copy.read_text().replace("NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE=private-lab-value\n", ""))
     process, launched = invoke(f"TEST_ENV_FILE={local_copy}")

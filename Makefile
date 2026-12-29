@@ -92,8 +92,11 @@ get-nfd-must-gather: ## Download NFD must-gather script
 		chmod +x scripts/nfd-must-gather.sh \
 	)
 
-ifneq ($(and $(strip $(value TEST_ENV_FILE)),$(filter run-tests cleanup-nno-drivers,$(MAKECMDGOALS))),)
-ifneq ($(strip $(value ARGS)),)
+ifneq ($(strip $(value TEST_ENV_FILE)),)
+ifneq ($(filter run-mig-tests,$(MAKECMDGOALS)),)
+$(error TEST_ENV_FILE requires make run-tests. Use TEST_FEATURES=mig in the file)
+endif
+ifneq ($(and $(filter run-tests,$(MAKECMDGOALS)),$(strip $(value ARGS))),)
 $(error ARGS cannot be used with TEST_ENV_FILE. Put suite flags in TEST_ARGS in the file)
 endif
 endif
@@ -108,7 +111,7 @@ endif
 
 .PHONY: cleanup-nno-drivers
 cleanup-nno-drivers: ## Remove RDMA workloads and stop GPU/OFED drivers before switching driver images (requires KUBECONFIG)
-	$(MAKE) run-tests TEST_FEATURES=nvidianetwork TEST_LABELS=cleanup-nno-drivers \
+	$(MAKE) run-tests TEST_ENV_FILE= TEST_FEATURES=nvidianetwork TEST_LABELS=cleanup-nno-drivers \
 		NVIDIANETWORK_CLEANUP_DRIVERS_ONLY=true NVIDIANETWORK_SUBSCRIPTION_CHANNEL=
 
 run-mig-tests: get-gpu-operator-must-gather get-nfd-must-gather

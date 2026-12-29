@@ -64,6 +64,7 @@ BOOL_KEYS = {key for key in PUBLISHABLE if key.endswith(("_ONLY", "_CLEANUP"))} 
 }
 LAB_MARKER = "<set-for-your-cluster>"
 LAB_MARKERS = {LAB_MARKER, "<from-lab>"}
+SRIOV_NETWORK_NAME = "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME"
 KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 SUITE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 REVISION = re.compile(r"[a-f0-9]{40}")
@@ -306,11 +307,12 @@ def capture(args, launch_error=False):
             (int(match[1]) for path in root.iterdir() if (match := re.match(r"^(\d+)-", path.name))),
             default=0,
         )
-        feature = os.environ.get("TEST_FEATURES", "")
-        suites = feature.split(",")
-        slug = "-".join(suites)[:80] if all(SUITE.fullmatch(suite) for suite in suites) else "tests"
+        # Match the runner's comma replacement and Bash read of the first line.
+        feature_line = os.environ.get("TEST_FEATURES", "").partition("\n")[0]
+        suites = re.findall(r"[^ \t,]+", feature_line)
+        slug = "-".join(suites)[:80] if suites and all(SUITE.fullmatch(suite) for suite in suites) else "tests"
         label = os.environ.get("TEST_LABELS")
-        if feature == "dra" and label in ("dra-imex", "dra-gpu"):
+        if suites == ["dra"] and label in ("dra-imex", "dra-gpu"):
             slug += "-" + label
         path = root / f"{sequence:02d}-{slug}.env"
         try:
@@ -319,7 +321,9 @@ def capture(args, launch_error=False):
             settings = {"TEST_ENV_VERSION": "1"}
             for key in sorted(os.environ.keys() & (PUBLISHABLE | LAB)):
                 value = os.environ[key]
-                if key in LAB and value:
+                if key == "TEST_FEATURES":
+                    value = ",".join(suites)
+                if key in LAB and value and (key, value) != (SRIOV_NETWORK_NAME, "unused"):
                     value = LAB_MARKER
                 if key == "NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH" and ("\n" in value or "\r" in value):
                     try:

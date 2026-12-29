@@ -79,7 +79,7 @@ Use Python 3.9 or later and the normal test-runner prerequisites. Pick a preset 
 KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/gpu/deploy.env
 ```
 
-- **GPU** has presets for [deployment](configs/gpu/deploy.env), [signed drivers](configs/gpu/signed-driver.env), [MIG](configs/gpu/mig.env), [MPS](configs/gpu/mps.env), [time-slicing](configs/gpu/time-slicing.env), and [native DRA](configs/gpu/native-dra.env). The deploy preset leaves the GPU Operator installed for the separate workload tests.
+- **GPU** has presets for [deployment](configs/gpu/deploy.env), [signed drivers](configs/gpu/signed-driver.env), [GPUDirect deployment](configs/gpu/deploy-gpudirect.env), [MIG](configs/gpu/mig.env), [MPS](configs/gpu/mps.env), [time-slicing](configs/gpu/time-slicing.env), and [native DRA](configs/gpu/native-dra.env). The deploy preset leaves the GPU Operator installed for the separate workload tests.
 - **DRA** has [IMEX](configs/dra/imex.env) and [GPU allocation](configs/dra/gpu.env) presets. Deploy the GPU Operator first. Set the same `DRA_CHART_VERSION` in both files when you need to test a specific chart across both stages.
 - **Network Operator** has [deployment](configs/nno/deploy.env), [shared RDMA](configs/nno/shared-rdma.env), [GPUDirect](configs/nno/gpudirect.env), and [SR-IOV](configs/nno/sriov.env) presets. Fill in the lab fields in a local copy. GPUDirect uses an existing Network Operator shared-device deployment and a GPU Operator configured for GPUDirect.
 
@@ -186,122 +186,51 @@ CLI parameters for the script are controlled by the following ginkgo parameters 
 
 ### Testing MPS with GPU Operator
 
-To test the Multi-Process Service (MPS) functionality, you need to first deploy the GPU Operator and then run the MPS tests without cleaning up the GPU Operator deployment between test suites.
+Deploy the GPU Operator with the [deployment preset](configs/gpu/deploy.env), which
+leaves it installed for the [MPS suite](configs/gpu/mps.env).
 
-It is recommended to execute the runner script through the `make run-tests` make target.
-
-#### Steps to run MPS tests:
-
-1. First, deploy the GPU Operator with cleanup disabled for example:
-
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci,gpu'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE="g4dn.xlarge"
-$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
-$ export NVIDIAGPU_SUBSCRIPTION_CHANNEL="v23.9"
-$ export NVIDIAGPU_CLEANUP=false  # Important: don't clean up after deployment
-$ make run-tests
+```sh
+export KUBECONFIG=/path/to/kubeconfig
+make run-tests TEST_ENV_FILE=./configs/gpu/deploy.env
+make run-tests TEST_ENV_FILE=./configs/gpu/mps.env
 ```
 
-2. After the GPU Operator deployment completes successfully, run the MPS tests:
-
-```bash
-$ export TEST_FEATURES="mps"
-$ export TEST_LABELS='nvidia-ci,mps'  # Run MPS-specific tests
-$ make run-tests
-```
-
-The MPS tests will use the existing GPU Operator deployment that was left in place from the previous test run. This ensures that the MPS tests can properly validate MPS functionality on an already configured GPU environment.
-
-#### Test Suite Ordering:
-
-The test framework ensures that the GPU Operator deployment tests run before MPS tests through Ginkgo's ordering mechanisms. If you need to add new MPS tests, make sure they are organized to run after the GPU Operator deployment by using proper labeling and ordering in your test files.
-
-#### Cleanup:
-
-After completing the MPS tests, you may want to clean up all resources. Re-run the base
-`nvidiagpu` deploy testcase with `NVIDIAGPU_CLEANUP=true`:
-```bash
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci,gpu'
-$ export NVIDIAGPU_CLEANUP=true
-$ make run-tests
-```
-This removes NFD, the GPU Operator (namespace, Subscription, OperatorGroup, CSV,
-ClusterPolicy), and any leftover gpu-burn resources.
+For a cloud cluster without a GPU worker, set `NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE`
+in your copy of the deployment preset. To clean up afterward, rerun deployment with
+`NVIDIAGPU_CLEANUP=true` in that copy.
 
 ### Testing MIG with GPU Operator
 
-To test the Multi-Instance GPU (MIG) functionality, you need to first deploy the GPU Operator and then run the MIG tests without cleaning up the GPU Operator deployment between test suites.
+Deploy the GPU Operator first with the [deployment preset](configs/gpu/deploy.env).
+Then run the [MIG preset](configs/gpu/mig.env) on MIG-capable workers.
 
-It is recommended to execute the runner script through the `make run-tests` make target.
-
-#### Steps to run MIG tests:
-
-1. Run mig testcases (single-mig, mixed-mig and time-slicing) after nvidia-ci on any cluster, while selecting single.mig.profile=1 and 2 time-slicing pods, which do not run at the same time because their sum would exceed the maximum number of simultaneous time-slices (9). Without any mixed-mig arguments, it will run as default. As an example, limit and max-running-slices are set to non default values. In this case 2 pods are launched, first one with 3 timeslices run and consume 3 out of 9 timeslices, blocking the second pod from running because it requires all 9 timeslices. The second pod gets into running state only after the first pod has been completed. time.slicing.limit would restrict the total number of slices to 15, allowing only 3 more slices to be used. It is relevant in cases where more than default limit timeslices are requested. nvidia-ci.burntime controls the workload duration. nvidia-ci.max-gpu controls the amount of GPU's the testcase can request and how the logging success criteria is defined. If more than 1 GPU's are requested, the total pool of GPU resources are multiplied by the GPU amount, and allowing use of more than max-running-slices in the time.slicing.instances parameter.
-
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci,gpu,single-mig,mixed-mig,time-slicing'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_CLEANUP=false
-$ make run-tests ARGS="-- --single.mig.profile=1 --time.slicing.limit=15 --time.slicing.max-running-slices=9 --time.slicing.instances=3,9 --nvidia-ci.burntime=120 --nvidia-ci.max-gpu=1"
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/gpu/mig.env
 ```
 
-2. Running only MIG testcases (make run-mig-tests) on an existing cluster which has GPU operator installed,
+To select a profile or tune the workload, add the suite flags to a local copy.
+For example, this selects single-MIG profile 1 and runs the burn workload for
+120 seconds.
 
-e.g. after executing step 1. MIG testcase(s) can be used from either nvidiagpu or
-mig package. MIG is used in this example. In the other case, use `TEST_FEATURES="nvidiagpu"`
-to execute the testcase from nvidiagpu package.
-With these MIG parameters single-mig testcase would choose a random MIG profile (as the single.mig.profile is not
-included) , mixed-mig testcase would use 1 instance amount for A100 GPU (1x 1g.5gb, 1x 2g.10gb and 1x 3g.20gb,
-leaving the second profile 1g.10gb unused).
-mixed-mig testcase would wait 35 seconds between the pods launching with mixed.mig.pod-delay parameter
-time-slicing testcase would launch 16 pods, with 1 time-slice each, allowing them to be executed at the same time, as the max-running-slices is set to 16.
-You can deliver the ginkgo cli parameter using ARGS after the "make run-mig-tests"
-
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="mig"
-$ export TEST_LABELS='single-mig,mixed-mig,time-slicing'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_CLEANUP=false
-$ make run-mig-tests ARGS="-- --mixed.mig.instances='1,0,1,1' --mixed.mig.pod-delay=35 --time.slicing.max-running-slices=16 --time.slicing.instances=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"
+```dotenv
+TEST_ARGS=["--","--single.mig.profile=1","--nvidia-ci.burntime=120"]
 ```
 
-#### Cleanup:
-
-If the GPU operator and gpu burn pod need to be cleaned up, just set `NVIDIAGPU_CLEANUP=true`
-in the last execution of either steps 1 or 2.
+To run the combined GPU and MIG path in the `nvidiagpu` suite, copy the
+deployment preset and use `TEST_LABELS=nvidia-ci:gpu || single-mig || mixed-mig || time-slicing`.
+Keep cleanup disabled if another test will reuse the GPU Operator. The legacy
+`make run-mig-tests` target takes environment variables and `ARGS`.
+Use `make run-tests` for env files.
 
 ### Testing Time-Slicing with GPU Operator
 
-To test GPU time-slicing, deploy the GPU Operator first, then run the time-slicing tests.
+After deploying the GPU Operator, run the [time-slicing preset](configs/gpu/time-slicing.env).
 The test creates a device plugin ConfigMap with time-slicing configuration, deploys a
 ClusterPolicy referencing it, and validates that multiple CUDA workloads run concurrently
 on a single time-sliced GPU.
 
-#### Steps to run time-slicing tests:
-
-1. Deploy the GPU Operator with cleanup disabled (same as MPS step 1 above)
-2. Run the time-slicing tests:
-```bash
-$ export TEST_FEATURES="timeslicing"
-$ export TEST_LABELS='nvidia-ci,timeslicing'
-$ make run-tests
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/gpu/time-slicing.env
 ```
 
 ### Testing DCGM metrics via OpenShift Monitoring
@@ -339,22 +268,15 @@ be selected standalone with `dcgm-monitoring` when the GPU Operator is already i
 4. Restores the previous exporter metrics ConfigMap setting and cleans up RBAC / sanity
    ConfigMap changes created by the test.
 
-#### Steps to run with Deploy + DCGM (recommended)
+#### Run deployment and DCGM together
 
-Shares the Deploy DTK Ordered path; keep the operator until DCGM finishes (cleanup is
-deferred when the label filter selects the DCGM spec):
+Copy the [deployment preset](configs/gpu/deploy.env) and set `TEST_LABELS=nvidia-ci:gpu`
+to include the DCGM spec. To remove the operator after both specs finish, set
+`NVIDIAGPU_CLEANUP=true` in the copy. Append
+`TEST_ARGS=["--","--nvidia-ci.burntime=120"]` to run the GPU load for 120 seconds.
 
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci,gpu'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
-$ export NVIDIAGPU_CLEANUP=true
-$ make run-tests ARGS="-- --nvidia-ci.burntime=120"
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=/path/to/gpu-dcgm.env
 ```
 
 `TEST_LABELS='dcgm-monitoring'` alone also selects the testcase when the operator is
@@ -399,20 +321,10 @@ DRA suites (`tests/dra/gpuallocation`, `tests/dra/computedomain`), which assume 
 5. Validates GPU functionality by executing `nvidia-smi` inside the driver pod(s) rendered by
    `NVIDIADriver`.
 
-#### Steps to run the native DRA testcase:
+#### Run native DRA
 
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='native-dra'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
-$ export NVIDIAGPU_SUBSCRIPTION_CHANNEL="v26.7"  # must resolve to GPU Operator >= 26.7.0
-$ export NVIDIAGPU_CLEANUP=false
-$ make run-tests
+```sh
+KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/gpu/native-dra.env
 ```
 
 #### Cleanup:
@@ -452,22 +364,9 @@ fail when a prerequisite isn't met:
 - `DynamicMIG` is mutually exclusive with the driver's `MPSSupport`, `PassthroughSupport` and
   `NVMLDeviceHealthCheck` feature gates.
 
-Must be run together with `native-dra` in the same invocation, since it reuses the GPUCluster
-that testcase creates:
-
-```bash
-$ export KUBECONFIG=/path/to/kubeconfig
-$ export DUMP_FAILED_TESTS=true
-$ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
-$ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='native-dra,native-dra-mig'
-$ export TEST_TRACE=true
-$ export VERBOSE_LEVEL=100
-$ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
-$ export NVIDIAGPU_SUBSCRIPTION_CHANNEL="v26.7"  # must resolve to GPU Operator >= 26.7.0
-$ export NVIDIAGPU_CLEANUP=false
-$ make run-tests
-```
+Copy [native-dra.env](configs/gpu/native-dra.env) and set
+`TEST_LABELS=native-dra || native-dra-mig`. Run both specs in one invocation so
+the dynamic MIG spec can reuse the GPUCluster created by the native DRA spec.
 
 ### Cleaning up leftover resources
 
@@ -584,8 +483,8 @@ $ make run-tests
 
 Copy the [shared RDMA preset](configs/nno/shared-rdma.env) and replace its `<set-for-your-cluster>`
 values with the worker names, interface, device, and network settings for your cluster.
-The current suite also requires the SR-IOV network name and the IPoIB range and exclusions
-when running shared-device RDMA over Ethernet.
+The suite uses the IPoIB range and exclusions during deployment, including on Ethernet.
+The shared-device preset supplies `unused` for the SR-IOV name required by suite setup.
 
 ```sh
 cp configs/nno/shared-rdma.env /tmp/shared-rdma.env
@@ -595,8 +494,16 @@ KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=/tmp/shared-rdma.env
 
 Use the [SR-IOV preset](configs/nno/sriov.env) for the legacy SR-IOV workload. Set up
 the SR-IOV network on both workers before starting it.
-Use the [GPUDirect preset](configs/nno/gpudirect.env) after deploying the Network
-Operator with a shared-device network and enabling GPUDirect on the GPU Operator.
+For GPUDirect, deploy the Network Operator with the [shared-device deployment preset](configs/nno/deploy.env).
+Then run [deploy-gpudirect.env](configs/gpu/deploy-gpudirect.env) to install the GPU
+Operator with `ClusterPolicy.spec.driver.rdma.enabled=true`. Once both operators are ready,
+run a copy of the [GPUDirect workload preset](configs/nno/gpudirect.env) with your lab settings.
+
+```sh
+export KUBECONFIG=/path/to/kubeconfig
+make run-tests TEST_ENV_FILE=./configs/gpu/deploy-gpudirect.env
+make run-tests TEST_ENV_FILE=/tmp/gpudirect.env
+```
 
 ## Applying day-2 manifests to an existing cluster
 
