@@ -19,8 +19,13 @@ if [[ "${1:-}" == "--test-env-replay" ]]; then
     shift
 fi
 
+capture_settings=false
+if [[ -n "${ARTIFACT_DIR:-}" && ( -z "${TEST_ENV_REPLAY:-}" || "${OPENSHIFT_CI:-}" == true ) ]]; then
+    capture_settings=true
+fi
+
 capture_launch_error() {
-    if [[ -n "${ARTIFACT_DIR:-}" && -z "${TEST_ENV_REPLAY:-}" ]]; then
+    if [[ "$capture_settings" == true ]]; then
         python3 "$testenv" capture-error || true
     fi
 }
@@ -125,7 +130,7 @@ if [[ -n "$TEST_LABELS" ]]; then
     ginkgo_args+=("--label-filter=$TEST_LABELS")
 fi
 
-if [[ -n "${ARTIFACT_DIR:-}" && -z "${TEST_ENV_REPLAY:-}" ]]; then
+if [[ "$capture_settings" == true ]]; then
     if capture_path=$(python3 "$testenv" capture -- "$@"); then
         export TEST_ENV_ARTIFACT="$capture_path"
         printf 'Replay settings: %s\n' "$capture_path"

@@ -100,6 +100,23 @@ def test_signed_gpu_replay_does_not_reapply_handoff(run, tmp_path):
     assert replay[1]["NVIDIAGPU_USE_PRECOMPILED_DRIVER"] == "true"
 
 
+def test_ci_file_invocation_publishes_effective_settings(run, tmp_path):
+    invoke, artifacts = run
+    preset = write_file(tmp_path / "job.env", 'NVIDIAGPU_SUBSCRIPTION_CHANNEL=v26.3\n')
+    process, original = invoke(f"TEST_ENV_FILE={preset}", OPENSHIFT_CI="true",
+                               NVIDIAGPU_SUBSCRIPTION_CHANNEL="v99.0")
+    assert process.returncode == 0, process.stderr
+    saved = artifacts / "01-nvidiagpu.env"
+    assert original[1]["TEST_ENV_ARTIFACT"] == str(saved)
+    assert testenv.load(saved)["NVIDIAGPU_SUBSCRIPTION_CHANNEL"] == "v26.3"
+
+    process, replay = invoke(f"TEST_ENV_FILE={saved}")
+    assert process.returncode == 0, process.stderr
+    assert replay[0] == original[0]
+    assert "TEST_ENV_ARTIFACT" not in replay[1]
+    assert list(artifacts.glob("*.env")) == [saved]
+
+
 def test_literal_values_empty_defaults_and_last_occurrence(run, tmp_path):
     invoke, _ = run
     label = 'deploy || "$(printf fixture)"'

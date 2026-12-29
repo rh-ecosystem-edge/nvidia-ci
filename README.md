@@ -87,7 +87,7 @@ KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./configs/examples/g
 
 ### Replay a CI stage
 
-Open the Prow step's artifacts and download the numbered file from `test-env/`. Each invocation reaching the runner gets a separate file under its artifact root. Use the corresponding `*.capture-error.txt` if capture or a runtime update failed. The test keeps its original exit status.
+Open the Prow step's artifacts and download the numbered file from `test-env/`. The runner writes a separate file for each CI test launch, including launches from `TEST_ENV_FILE`. Use the corresponding `*.capture-error.txt` if capture or a runtime update failed. The test keeps its original exit status.
 
 ```sh
 KUBECONFIG=/path/to/kubeconfig make run-tests TEST_ENV_FILE=./01-nvidiagpu.env
