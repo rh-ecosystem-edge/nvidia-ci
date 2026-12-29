@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -258,37 +259,46 @@ func waitForCatalogCSV(apiClient *clients.Settings, subscriptionName, subscripti
 // integration signal.
 func waitForBundleCSV(apiClient *clients.Settings, bundleImage, packageName, namespace string,
 	pollInterval, timeout time.Duration) (*olm.ClusterServiceVersionBuilder, error) {
-	deadline := time.Now().Add(timeout)
-	var lastErr error
+	var (
+		csvBuilder *olm.ClusterServiceVersionBuilder
+		lastErr    error
+	)
 
-	for {
-		csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
-		if err != nil {
-			lastErr = err
-		} else {
+	err := apiwait.PollUntilContextTimeout(
+		context.TODO(), pollInterval, timeout, true, func(context.Context) (bool, error) {
+			csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+			if err != nil {
+				lastErr = err
+				return false, nil
+			}
+
 			lastErr = nil
 			switch len(csvBuilders) {
 			case 1:
-				return csvBuilders[0], nil
+				csvBuilder = csvBuilders[0]
+				return true, nil
 			case 0:
+				return false, nil
 			default:
-				return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d",
+				return false, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d",
 					packageName, namespace, len(csvBuilders))
 			}
+		})
+	if err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
 		}
 
-		if time.Now().After(deadline) {
-			lastErrText := "none"
-			if lastErr != nil {
-				lastErrText = lastErr.Error()
-			}
-
-			return nil, fmt.Errorf("timed out waiting for a %q CSV in namespace %q after installing bundle %q: "+
-				"last CSV list error: %s", packageName, namespace, bundleImage, lastErrText)
+		lastErrText := "none"
+		if lastErr != nil {
+			lastErrText = lastErr.Error()
 		}
 
-		time.Sleep(pollInterval)
+		return nil, fmt.Errorf("timed out waiting for a %q CSV in namespace %q after installing bundle %q: "+
+			"last CSV list error: %s", packageName, namespace, bundleImage, lastErrText)
 	}
+
+	return csvBuilder, nil
 }
 
 func subscriptionDiagnostics(subscription *operatorsv1alpha1.Subscription) string {
