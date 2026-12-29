@@ -86,11 +86,12 @@ NVIDIA GPU Operator-specific parameters for the script are controlled by the fol
 
 - `NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE`: Use only when OCP is on a public cloud, and when you need to scale the cluster to add a GPU-enabled compute node. If cluster already has a GPU enabled worker node, this variable should be unset.
   - Example instance type: "g4dn.xlarge" in AWS, or "a2-highgpu-1g" in GCP, or "Standard_NC4as_T4_v3" in Azure - _required when need to scale cluster to add GPU node_
+- `NVIDIAGPU_INSTALL_OPERATOR`: whether the test installs the GPU Operator - Default value is `true`. When `true`, the cluster must contain no existing GPU Operator installation artifacts. When `false`, a complete GPU Operator must already exist and the test reuses it without uninstalling it - _optional_
 - `NVIDIAGPU_CATALOGSOURCE`: custom catalogsource to be used.  If not specified, the default "certified-operators" catalog is used - _optional_
 - `NVIDIAGPU_SUBSCRIPTION_CHANNEL`: specific subscription channel to be used.  If not specified, the latest channel is used - _optional_
 - `NVIDIAGPU_BUNDLE_IMAGE`: GPU Operator bundle image to deploy with operator-sdk when `NVIDIAGPU_DEPLOY_FROM_BUNDLE=true`. If not set, the default is `ghcr.io/nvidia/gpu-operator/gpu-operator-bundle:main-latest` - _optional when deploying from bundle_
 - `NVIDIAGPU_DEPLOY_FROM_BUNDLE`: boolean flag to deploy GPU operator from bundle image with operator-sdk - Default value is false - _required when deploying from bundle_
-- `NVIDIAGPU_USE_GPU_CLUSTER`: boolean flag that selects the `NVIDIADriver` and `GPUCluster` flow instead of `ClusterPolicy` - Default value is `false`
+- `NVIDIAGPU_USE_GPUCLUSTER_CRD`: boolean flag that selects the `NVIDIADriver` and `GPUCluster` flow instead of `ClusterPolicy` - Default value is `false`
 - `NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL`: specific subscription channel to upgrade to from previous version.  _required when running operator-upgrade testcase_
 - `NVIDIAGPU_CLEANUP`: boolean flag to cleanup up resources created by testcase after testcase execution - Default value is true - _required only when cleanup is not needed_. See the known issue note in [Cleaning up leftover resources](#cleaning-up-leftover-resources) about automatic cleanup occasionally reporting a spurious NFD-related failure.
 - `NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE`: custom certified-operators catalogsource index image for GPU package - _required when deploying fallback custom GPU catalogsource_
@@ -98,6 +99,7 @@ NVIDIA GPU Operator-specific parameters for the script are controlled by the fol
    [RFC 6902](http://tools.ietf.org/html/rfc6902) (also see [kubectl patch](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_patch/)) - _optional_
 - `NVIDIAGPU_USE_PRECOMPILED_DRIVER`: boolean flag to enable precompiled/signed driver testing. When set to `true`, the test discovers the latest precompiled driver version from `registry.redhat.io/nvidia/gpu-driver-rhel9` and patches the ClusterPolicy to use it - Default value is `false` - _optional_
 - `NVIDIAGPU_PRECOMPILED_DRIVER_BRANCH`: controls which precompiled driver branch(es) to test (only applies when `NVIDIAGPU_USE_PRECOMPILED_DRIVER=true`). When empty (default), tests the first discovered branch. Set to `all` to test all discovered branches (deduplicated by major version). Set to a comma-separated list (e.g. `580.178.04,595.91.07`) to test specific branches. Each branch runs a full GPU burn validation - _optional_
+- `NFD_INSTALL_OPERATOR`: whether the test installs NFD - Default value is `true`. When `true`, the cluster must contain no existing NFD operator installation artifacts. When `false`, a complete NFD operator installation without a `NodeFeatureDiscovery` CR must already exist; the test creates the CR and does not uninstall the operator - _optional_
 - `NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE`:  custom redhat-operators catalogsource index image for NFD package - _required when deploying fallback custom NFD catalogsource_
 
 See the [Testing the GPUCluster flow](#testing-the-gpucluster-flow) section below for the
@@ -344,21 +346,25 @@ Starting with GPU Operator **26.7.0**, GPU enablement can be managed through two
 resources, `NVIDIADriver` and `GPUCluster`, instead of `ClusterPolicy`. The `gpu-cluster`
 testcase in `tests/nvidiagpu` deploys the GPU Operator and validates this stack.
 
-It is a self-contained alternative to the base `"Deploy NVIDIA GPU Operator with DTK"`
-testcase above — the two are mutually exclusive ways of installing/configuring the same GPU
-Operator (`ClusterPolicy` is never created by `gpu-cluster`, and vice versa) — run it with the
-existing `nvidia-ci:gpu` label. The extra `gpu-cluster` label is available for a targeted
-setup-only manual run.
+It is an alternative configuration flow to the base `"Deploy NVIDIA GPU Operator with DTK"`
+testcase above. A common preflight first installs or validates the GPU Operator; only then does
+the suite select `ClusterPolicy` or `NVIDIADriver`/`GPUCluster`.
 
-A GPU Operator may already be installed in `nvidia-gpu-operator`; the test reuses it and does
-not remove it. The cluster must not already contain a `ClusterPolicy`, `GPUCluster`, or
-`NVIDIADriver`, because those resources configure the behavior under test.
+Set `NVIDIAGPU_INSTALL_OPERATOR=false` to reuse a complete, pre-installed GPU Operator. The
+test then does not install or uninstall that operator. With the default
+`NVIDIAGPU_INSTALL_OPERATOR=true`, any existing GPU Operator installation artifact is treated as
+an unclean setup and the test fails instead of repairing it.
+
+The cluster must not already contain a `ClusterPolicy`, `GPUCluster`, or `NVIDIADriver`,
+regardless of which configuration flow is selected. Missing CRDs are treated as absent CRs.
 
 #### What it does
 
-1. Installs NFD, the same way the base testcase does.
-2. Installs the GPU Operator from a catalog or exact bundle image, or reuses the operator
-   already installed in `nvidia-gpu-operator`, then waits for its Deployment and CSV to succeed.
+1. Runs the common NFD and GPU Operator preflight.
+2. Installs NFD and the GPU Operator when their install flags are true, or validates complete
+   pre-installed operators and creates only the required test-owned CRs when their install flags
+   are false.
+3. Selects `NVIDIADriver`/`GPUCluster` for this flow after operator setup is complete.
 3. Fails if the installed GPU Operator does not serve the `GPUCluster` CRD.
 4. Creates a minimal `NVIDIADriver` and a minimal `GPUCluster` custom resource, built directly
    from the CSV's `alm-examples` (the operator's own suggested minimal samples), and waits for
@@ -374,7 +380,7 @@ $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
 $ export TEST_LABELS='nvidia-ci:gpu'
-$ export NVIDIAGPU_USE_GPU_CLUSTER=true
+$ export NVIDIAGPU_USE_GPUCLUSTER_CRD=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
 $ export NVIDIAGPU_CATALOGSOURCE="certified-operators"
@@ -385,12 +391,10 @@ $ make run-tests
 
 #### Cleanup:
 
-By default (`NVIDIAGPU_CLEANUP=true`), the test removes the `GPUCluster` and `NVIDIADriver`
-it created. If the test installed the GPU Operator, it also removes the CSV, Subscription,
-OperatorGroup, and GPU Operator namespace. A pre-installed GPU Operator is borrowed and remains
-installed. NFD is removed only when this run installed it. To leave the resources in place for
-inspection (e.g. to manually inspect the rendered DRA driver pods, or debug a failure), set
-`NVIDIAGPU_CLEANUP=false` (same variable used by the base testcase). See
+By default (`NVIDIAGPU_CLEANUP=true`), the test removes custom resources it created. It also
+removes an operator only when the corresponding install flag was true and the test therefore
+owned that operator. A pre-installed operator is borrowed and remains installed. To leave the
+resources in place for inspection, set `NVIDIAGPU_CLEANUP=false`. See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) below.
 
 #### Testing dynamic MIG allocation with GPUCluster (`gpu-cluster-mig`)
@@ -431,7 +435,7 @@ $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
 $ export TEST_LABELS='nvidia-ci:gpu,gpu-cluster-mig'
-$ export NVIDIAGPU_USE_GPU_CLUSTER=true
+$ export NVIDIAGPU_USE_GPUCLUSTER_CRD=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100
 $ export NVIDIAGPU_CATALOGSOURCE="certified-operators"

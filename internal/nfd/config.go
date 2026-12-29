@@ -10,6 +10,7 @@ import (
 // NFDConfig contains only the fallback catalog source index image for NFD.
 type NFDConfig struct {
 	FallbackCatalogSourceIndexImage string `envconfig:"NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE"`
+	InstallOperator                 bool   `envconfig:"INSTALL_OPERATOR" default:"true"`
 }
 
 // NewNFDConfig attempts to load NFDConfig from the environment.

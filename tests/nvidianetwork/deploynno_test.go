@@ -565,7 +565,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 			}
 
-			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, networkparams.LogLevel)
+			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, networkparams.LogLevel, nfdConfig.InstallOperator)
 
 			// After NFD is installed, we can network operator enabled worker node architecture
 			By("Get Cluster Architecture from first NVIDIA Network enabled worker node")
@@ -659,7 +659,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 			if !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
 				nfdInstance.CleanupAfterInstall && cleanupAfterTest {
-				err := nfd.Cleanup(inittools.APIClient)
+				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
 

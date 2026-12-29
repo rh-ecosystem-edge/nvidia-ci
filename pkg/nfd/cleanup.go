@@ -8,12 +8,21 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 )
 
-func Cleanup(apiClient *clients.Settings) error {
+func Cleanup(apiClient *clients.Settings, cleanupOperator bool) error {
 	var errs []error
 
 	By("Deleting NFD CR instance")
-	if err := NFDCRDeleteAndWait(apiClient); err != nil {
-		errs = append(errs, fmt.Errorf("failed to delete NFD CR: %w", err))
+	configurationExists, err := ConfigurationExists(apiClient)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("failed to inspect the NFD CR before cleanup: %w", err))
+	} else if configurationExists {
+		if err := NFDCRDeleteAndWait(apiClient); err != nil {
+			errs = append(errs, fmt.Errorf("failed to delete NFD CR: %w", err))
+		}
+	}
+
+	if !cleanupOperator {
+		return errors.Join(errs...)
 	}
 
 	By("Deleting NFD CSV")

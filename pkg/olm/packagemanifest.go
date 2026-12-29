@@ -139,38 +139,28 @@ func PullPackageManifestByCatalogWithTimeout(apiClient *clients.Settings, name, 
 // ErrPackageManifestNotFound or ErrPackageChannelNotFound when the installation source cannot be
 // resolved from that catalog.
 func ResolvePackageChannel(apiClient *clients.Settings, packageName, packageNamespace,
-	catalogSource, requestedChannel string) (*PackageManifestBuilder, string, error) {
+	catalogSource, requestedChannel string) (string, error) {
 	packageManifest, err := PullPackageManifestByCatalog(apiClient, packageName,
 		packageNamespace, catalogSource)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 
-	channel, err := resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return packageManifest, channel, nil
+	return resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
 }
 
 // ResolvePackageChannelWithTimeout resolves a package and its requested channel while allowing a
 // newly created catalog source time to publish its PackageManifest. An empty requestedChannel
 // selects the package manifest's default channel.
 func ResolvePackageChannelWithTimeout(apiClient *clients.Settings, packageName, packageNamespace,
-	catalogSource, requestedChannel string, pollInterval, timeout time.Duration) (*PackageManifestBuilder, string, error) {
+	catalogSource, requestedChannel string, pollInterval, timeout time.Duration) (string, error) {
 	packageManifest, err := PullPackageManifestByCatalogWithTimeout(apiClient, packageName,
 		packageNamespace, catalogSource, pollInterval, timeout)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 
-	channel, err := resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return packageManifest, channel, nil
+	return resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
 }
 
 // resolvePackageManifestChannel validates that the requested or default channel is present in the

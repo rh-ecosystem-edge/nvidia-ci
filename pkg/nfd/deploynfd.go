@@ -227,9 +227,8 @@ func CheckNFDOperatorDeployed(apiClient *clients.Settings, waitTime time.Duratio
 	return true, nil
 }
 
-// DeployCRInstance deploys NodeFeatureDiscovery instance from current CSV almExamples.
+// DeployCRInstance deploys NodeFeatureDiscovery instance from the Subscription's current CSV.
 func DeployCRInstance(apiClient *clients.Settings) error {
-	glog.V(gpuparams.GpuLogLevel).Infof("Get ALM examples block form NFD CSV")
 	glog.V(gpuparams.GpuLogLevel).Infof("Get currentCSV from NFD subscription")
 
 	nfdCurrentCSVFromSub, err := get.CurrentCSVFromSubscription(apiClient, nfdSubscriptionName,
@@ -241,9 +240,15 @@ func DeployCRInstance(apiClient *clients.Settings) error {
 		return err
 	}
 
+	return DeployCRInstanceFromCSV(apiClient, nfdCurrentCSVFromSub)
+}
+
+// DeployCRInstanceFromCSV deploys a test-owned NodeFeatureDiscovery CR from the named CSV.
+func DeployCRInstanceFromCSV(apiClient *clients.Settings, csvName string) error {
+	glog.V(gpuparams.GpuLogLevel).Infof("Get ALM examples block form NFD CSV")
 	glog.V(gpuparams.GpuLogLevel).Infof("Pull existing CSV in NFD Operator Namespace")
 
-	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, nfdCurrentCSVFromSub, nfdOperatorNamespace)
+	clusterNfdCSV, err := olm.PullClusterServiceVersion(apiClient, csvName, nfdOperatorNamespace)
 
 	if err != nil {
 		glog.V(gpuparams.GpuLogLevel).Infof("Error from PullClusterServiceVersion:  %v ", err)

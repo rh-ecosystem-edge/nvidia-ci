@@ -2,7 +2,6 @@ package nvidiagpu
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -37,7 +36,7 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled boo
 		By("Resolve GPU Operator installation source")
 		glog.V(gpuparams.GpuLogLevel).Infof("Using GPU catalogsource '%s'", catalogSource)
 
-		_, channel, err = olm.ResolvePackageChannel(
+		channel, err = olm.ResolvePackageChannel(
 			inittools.APIClient,
 			nvidiagpu.Package,
 			nvidiagpu.CatalogSourceNamespace,
@@ -127,7 +126,7 @@ func resolveGPUFallbackCatalogSource(name, indexImage, requestedChannel string) 
 	Expect(createdCatalogSource.IsReady(nvidiagpu.CatalogSourceReadyTimeout)).To(BeTrue(),
 		"Custom GPU catalogsource %q did not become ready", name)
 
-	_, channel, err := olm.ResolvePackageChannelWithTimeout(
+	channel, err := olm.ResolvePackageChannelWithTimeout(
 		inittools.APIClient,
 		nvidiagpu.Package,
 		nvidiagpu.CatalogSourceNamespace,
@@ -140,40 +139,4 @@ func resolveGPUFallbackCatalogSource(name, indexImage, requestedChannel string) 
 		nvidiagpu.Package, name, err)
 
 	return channel
-}
-
-// gpuOperatorInstalled reports whether one GPU Operator CSV is already installed. The CSV must
-// be in the namespace used by this suite; an operator installed elsewhere is an ambiguous setup
-// and fails rather than causing a second installation.
-func gpuOperatorInstalled() bool {
-	GinkgoHelper()
-
-	csvBuilders, err := olm.ListClusterServiceVersionInAllNamespaces(inittools.APIClient)
-	Expect(err).ToNot(HaveOccurred(), "Failed to list installed GPU Operator CSVs: %v", err)
-
-	var gpuOperatorCSVs []*olm.ClusterServiceVersionBuilder
-	for _, csvBuilder := range csvBuilders {
-		if strings.Contains(csvBuilder.Definition.Name, nvidiagpu.Package) {
-			gpuOperatorCSVs = append(gpuOperatorCSVs, csvBuilder)
-		}
-	}
-
-	switch len(gpuOperatorCSVs) {
-	case 0:
-		return false
-	case 1:
-		if gpuOperatorCSVs[0].Definition.Namespace != nvidiagpu.NvidiaGPUNamespace {
-			Fail(fmt.Sprintf("A GPU Operator CSV is installed in unexpected namespace %q; this suite requires it in %q",
-				gpuOperatorCSVs[0].Definition.Namespace, nvidiagpu.NvidiaGPUNamespace))
-		}
-		return true
-	default:
-		names := make([]string, 0, len(gpuOperatorCSVs))
-		for _, csvBuilder := range gpuOperatorCSVs {
-			names = append(names, fmt.Sprintf("%s/%s",
-				csvBuilder.Definition.Namespace, csvBuilder.Definition.Name))
-		}
-		Fail(fmt.Sprintf("Expected at most one GPU Operator CSV, found %d: %v", len(gpuOperatorCSVs), names))
-		return false
-	}
 }

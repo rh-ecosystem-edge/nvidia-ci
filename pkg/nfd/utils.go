@@ -7,8 +7,6 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
 	. "github.com/onsi/gomega"    //nolint:staticcheck
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
@@ -17,25 +15,36 @@ import (
 	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
 )
 
-// EnsureNFDIsInstalled ensures that the Node Feature Discovery (NFD) operator
-// is installed on the cluster. If not, it attempts to deploy the operator and,
-// if necessary, creates a custom CatalogSource to make NFD available.
-func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string, level glog.Level) {
-	By("Check if NFD is installed")
-	nfdInstalled, err := check.NFDDeploymentsReady(apiClient)
+// EnsureNFDIsInstalled installs or validates NFD according to installOperator. It rejects an
+// existing NFD CR and never repairs a partial operator installation.
+func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
+	level glog.Level, installOperator bool) {
+	GinkgoHelper()
 
-	if nfdInstalled && err == nil {
-		glog.V(gpuparams.GpuLogLevel).Infof("The check for ready NFD deployments is: %v", nfdInstalled)
-		glog.V(gpuparams.GpuLogLevel).Infof("NFD operators and operands are already installed on " +
-			"this cluster")
-	} else {
-		glog.V(level).Infof("NFD is not currently installed on this cluster")
-		glog.V(level).Infof("Deploying NFD Operator and CR instance on this cluster")
+	configurationExists, err := ConfigurationExists(apiClient)
+	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
+	Expect(configurationExists).To(BeFalse(), "An NFD custom resource already exists")
+
+	artifactsExist, err := InstallationArtifactsExist(apiClient)
+	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD operator installation: %v", err)
+
+	if installOperator {
+		Expect(artifactsExist).To(BeFalse(),
+			"NFD_INSTALL_OPERATOR is true, but an existing NFD operator installation was found; the setup is not clean")
 
 		nfd.CleanupAfterInstall = true
 		resolveNFDInstallationSource(apiClient, nfd, level)
-		DeployNFDOperatorWithRetries(inittools.APIClient, nfd, level, ocpVersion)
+		DeployNFDOperatorWithRetries(apiClient, nfd, level, ocpVersion)
+		return
 	}
+
+	Expect(artifactsExist).To(BeTrue(),
+		"NFD_INSTALL_OPERATOR is false, but no existing NFD operator installation was found")
+	installedCSV, err := InstalledOperatorCSV(apiClient)
+	Expect(err).ToNot(HaveOccurred(), "The existing NFD operator is not ready: %v", err)
+	nfd.CleanupAfterInstall = false
+	Expect(DeployCRInstanceFromCSV(apiClient, installedCSV.Definition.Name)).To(Succeed(),
+		"Failed to configure the existing NFD operator with a test-owned custom resource")
 }
 
 // resolveNFDInstallationSource resolves the built-in redhat-operators source first. It creates
@@ -44,7 +53,7 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 func resolveNFDInstallationSource(apiClient *clients.Settings, nfd *CustomConfig, level glog.Level) {
 	GinkgoHelper()
 
-	_, channel, err := olm.ResolvePackageChannel(
+	channel, err := olm.ResolvePackageChannel(
 		apiClient,
 		Package,
 		CatalogSourceNamespace,
@@ -71,7 +80,7 @@ func resolveNFDInstallationSource(apiClient *clients.Settings, nfd *CustomConfig
 
 	createNFDCustomCatalogSource(nfd.CustomCatalogSource, nfd.CustomCatalogSourceIndexImage, level)
 
-	_, channel, err = olm.ResolvePackageChannelWithTimeout(
+	channel, err = olm.ResolvePackageChannelWithTimeout(
 		apiClient,
 		Package,
 		CatalogSourceNamespace,
