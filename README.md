@@ -350,11 +350,15 @@ Operator (`ClusterPolicy` is never created by `gpu-cluster`, and vice versa) —
 existing `nvidia-ci:gpu` label. The extra `gpu-cluster` label is available for a targeted
 setup-only manual run.
 
+A GPU Operator may already be installed in `nvidia-gpu-operator`; the test reuses it and does
+not remove it. The cluster must not already contain a `ClusterPolicy`, `GPUCluster`, or
+`NVIDIADriver`, because those resources configure the behavior under test.
+
 #### What it does
 
 1. Installs NFD, the same way the base testcase does.
-2. Installs the GPU Operator from a catalog or exact bundle image, then waits for its
-   Deployment and CSV to succeed.
+2. Installs the GPU Operator from a catalog or exact bundle image, or reuses the operator
+   already installed in `nvidia-gpu-operator`, then waits for its Deployment and CSV to succeed.
 3. Fails if the installed GPU Operator does not serve the `GPUCluster` CRD.
 4. Creates a minimal `NVIDIADriver` and a minimal `GPUCluster` custom resource, built directly
    from the CSV's `alm-examples` (the operator's own suggested minimal samples), and waits for
@@ -381,10 +385,12 @@ $ make run-tests
 
 #### Cleanup:
 
-By default (`NVIDIAGPU_CLEANUP=true`), the GPUCluster, NVIDIADriver, CSV, Subscription,
-OperatorGroup, GPU Operator namespace and NFD are all removed at the end of the run. To leave
-them in place for inspection (e.g. to manually inspect the rendered DRA driver pods, or debug
-a failure), set `NVIDIAGPU_CLEANUP=false` (same variable used by the base testcase). See
+By default (`NVIDIAGPU_CLEANUP=true`), the test removes the `GPUCluster` and `NVIDIADriver`
+it created. If the test installed the GPU Operator, it also removes the CSV, Subscription,
+OperatorGroup, and GPU Operator namespace. A pre-installed GPU Operator is borrowed and remains
+installed. NFD is removed only when this run installed it. To leave the resources in place for
+inspection (e.g. to manually inspect the rendered DRA driver pods, or debug a failure), set
+`NVIDIAGPU_CLEANUP=false` (same variable used by the base testcase). See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) below.
 
 #### Testing dynamic MIG allocation with GPUCluster (`gpu-cluster-mig`)
@@ -463,13 +469,14 @@ fails. Ordinary test runs skip this cleanup spec unless explicitly enabled.
 
 #### Removing the GPU Operator
 
-If you ran any `nvidiagpu` testcase with `NVIDIAGPU_CLEANUP=false` (e.g. to chain into MPS/MIG/
-time-slicing, or to leave resources in place for debugging) and now want to remove everything,
-re-run the same testcase with `NVIDIAGPU_CLEANUP=true`. If the GPU Operator/NFD are already
-installed and ready, this completes quickly (no full redeployment) and then runs the same
-`AfterAll` cleanup a normal run performs, removing NFD, the GPU Operator (namespace,
-Subscription, OperatorGroup, CSV, ClusterPolicy and/or NVIDIADriver/GPUCluster, whichever was
-deployed), and any leftover gpu-burn resources.
+For the ClusterPolicy flow, re-run the same testcase with `NVIDIAGPU_CLEANUP=true` after a
+run that used `NVIDIAGPU_CLEANUP=false`. If the GPU Operator/NFD are already installed and
+ready, this completes quickly and removes NFD, the GPU Operator (namespace, Subscription,
+OperatorGroup, CSV, and ClusterPolicy), and any leftover gpu-burn resources.
+
+The GPUCluster flow is not a cleanup-only mode: existing `ClusterPolicy`, `GPUCluster`, or
+`NVIDIADriver` resources fail its clean-configuration preflight. Remove those CRs first, or
+use the original run's cleanup, before running it again.
 
 **Known issue**: `AfterAll`'s automatic cleanup (triggered when `NVIDIAGPU_CLEANUP=true`, the
 default) can occasionally report a spurious failure like `Error cleaning up NFD resources:

@@ -2,12 +2,13 @@ package nvidiagpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
+	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/check"
@@ -21,7 +22,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -55,6 +55,7 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 
 	var installResult *deploy.OLMInstallResult
 	gpuClusterStateOwned := false
+	operatorPreinstalled := false
 
 	BeforeAll(func() {
 		if nvidiaGPUConfig == nil {
@@ -82,10 +83,11 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 			return nil
 		})
 
-		DeferCleanup(func() {
+		DeferCleanup(func() error {
 			if nvidiaGPUConfig.CleanupAfterTest && gpuClusterStateOwned {
-				cleanupGPUClusterFlow()
+				return cleanupGPUClusterFlow(!operatorPreinstalled)
 			}
+			return nil
 		})
 
 		By("Ensure NFD is installed")
@@ -95,12 +97,14 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 	})
 
 	It("Deploy NVIDIA GPU Operator with GPUCluster", Label("nvidia-ci:gpu", "gpu-cluster"), func() {
-		By("Require a clean GPU Operator state")
-		ensureCleanGPUClusterState()
+		operatorPreinstalled = gpuOperatorInstalled()
+
+		By("Require an unconfigured GPUCluster state")
+		ensureNoGPUClusterConfiguration()
 		gpuClusterStateOwned = true
 
-		By("Install GPU Operator")
-		installResult = installGPUOperator(nvidiaGPUConfig)
+		By("Install or reuse the GPU Operator")
+		installResult = installGPUOperator(nvidiaGPUConfig, operatorPreinstalled)
 
 		By("Verify the installed GPU Operator serves the GPUCluster CRD")
 		gpuClusterCRDServed, err := nvidiagpu.IsGPUClusterCRDServed(inittools.APIClient)
@@ -112,15 +116,11 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		nvidiaDriverBuilder := nvidiagpu.NewNVIDIADriverBuilderFromObjectString(inittools.APIClient,
 			installResult.AlmExamples)
 		Expect(nvidiaDriverBuilder.Definition).ToNot(BeNil())
-		createdNVIDIADriverBuilder, err := nvidiaDriverBuilder.Create()
+		_, err = nvidiaDriverBuilder.Create()
 		Expect(err).ToNot(HaveOccurred(), "Failed to create NVIDIADriver: %v", err)
-		nvidiaDriverName := createdNVIDIADriverBuilder.Definition.Name
 
 		By("Wait for NVIDIADriver to become ready")
-		err = wait.NVIDIADriverReady(inittools.APIClient, nvidiaDriverName,
-			nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Failed waiting for NVIDIADriver %q to become ready: %v",
-			nvidiaDriverName, err)
+		_ = requireReadyNVIDIADriver()
 
 		By("Deploy GPUCluster")
 		gpuClusterBuilder := nvidiagpu.NewGPUClusterBuilderFromObjectString(inittools.APIClient,
@@ -130,9 +130,7 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred(), "Failed to create GPUCluster: %v", err)
 
 		By("Wait for GPUCluster to become ready")
-		err = gpuClusterBuilder.WaitUntilReady(nvidiagpu.ClusterPolicyReadyCheckInterval,
-			nvidiagpu.ClusterPolicyReadyTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Failed waiting for GPUCluster to become ready: %v", err)
+		_ = requireReadyGPUCluster()
 
 		By("Verify the whole-GPU DRA DeviceClass is served")
 		Eventually(func() (bool, error) {
@@ -176,17 +174,8 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 
 	It("Allocate a dynamically-partitioned MIG device with GPUCluster", Label("gpu-cluster-mig"), func() {
 		By("Require ready NVIDIADriver and GPUCluster resources")
-		nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
-		Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)
-		Expect(nvidiaDrivers).To(HaveLen(1), "Expected exactly one NVIDIADriver after gpu-cluster setup")
-		Expect(string(nvidiaDrivers[0].Status.State)).To(Equal("ready"),
-			"NVIDIADriver %q is not ready", nvidiaDrivers[0].Name)
-
-		gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
-		Expect(err).ToNot(HaveOccurred(), "GPUCluster %q is not available; run the gpu-cluster setup first: %v",
-			nvidiagpu.GPUClusterName, err)
-		Expect(string(gpuClusterBuilder.Object.Status.State)).To(Equal("ready"),
-			"GPUCluster %q is not ready", nvidiagpu.GPUClusterName)
+		_ = requireReadyNVIDIADriver()
+		gpuClusterBuilder := requireReadyGPUCluster()
 
 		By("Verify the Kubernetes version supports DynamicMIG")
 		versionOK, serverVersion, err := check.KubernetesVersionAtLeast(inittools.APIClient,
@@ -220,9 +209,7 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		})
 
 		By("Wait for GPUCluster to become ready after DynamicMIG is enabled")
-		err = gpuClusterBuilder.WaitUntilReady(nvidiagpu.ClusterPolicyReadyCheckInterval,
-			nvidiagpu.ClusterPolicyReadyTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Failed waiting for GPUCluster after enabling DynamicMIG: %v", err)
+		requireReadyGPUCluster()
 
 		By("Verify the mig.nvidia.com DeviceClass is served")
 		migDeviceClassServed, err := check.DeviceClassServed(inittools.APIClient, nvidiagpu.MIGDeviceClassName)
@@ -268,7 +255,9 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 	})
 })
 
-func ensureCleanGPUClusterState() {
+func ensureNoGPUClusterConfiguration() {
+	GinkgoHelper()
+
 	clusterPolicies := &nvidiagpuv1.ClusterPolicyList{}
 	err := inittools.APIClient.List(context.TODO(), clusterPolicies)
 	if err != nil && !missingKind(err) {
@@ -294,61 +283,114 @@ func ensureCleanGPUClusterState() {
 	if err == nil {
 		Expect(nvidiaDrivers).To(BeEmpty(), "NVIDIADriver objects already exist")
 	}
-
-	nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.NvidiaGPUNamespace)
-	Expect(nsBuilder.Exists()).To(BeFalse(), "GPU Operator namespace %q already exists", nvidiagpu.NvidiaGPUNamespace)
-
-	csvBuilders, err := olm.ListClusterServiceVersionInAllNamespaces(inittools.APIClient)
-	Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterServiceVersions: %v", err)
-	var gpuOperatorCSVs []string
-	for _, csvBuilder := range csvBuilders {
-		if strings.Contains(csvBuilder.Definition.Name, nvidiagpu.Package) {
-			gpuOperatorCSVs = append(gpuOperatorCSVs, csvBuilder.Definition.Name)
-		}
-	}
-	Expect(gpuOperatorCSVs).To(BeEmpty(), "GPU Operator ClusterServiceVersions already exist: %v", gpuOperatorCSVs)
 }
 
-func cleanupGPUClusterFlow() {
+// requireReadyNVIDIADriver requires exactly one NVIDIADriver, waits for it to become ready,
+// and asserts the observed ready state.
+func requireReadyNVIDIADriver() nvidiagpuv1alpha1.NVIDIADriver {
+	GinkgoHelper()
+
+	nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
+	Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)
+	Expect(nvidiaDrivers).To(HaveLen(1), "Expected exactly one NVIDIADriver after gpu-cluster setup")
+
+	nvidiaDriver := nvidiaDrivers[0]
+	err = wait.NVIDIADriverReady(inittools.APIClient, nvidiaDriver.Name,
+		nvidiagpu.ClusterPolicyReadyCheckInterval, nvidiagpu.ClusterPolicyReadyTimeout)
+	Expect(err).ToNot(HaveOccurred(), "Failed waiting for NVIDIADriver %q to become ready: %v",
+		nvidiaDriver.Name, err)
+
+	nvidiaDriverBuilder, err := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
+	Expect(err).ToNot(HaveOccurred(), "Failed to pull ready NVIDIADriver %q: %v", nvidiaDriver.Name, err)
+	Expect(nvidiaDriverBuilder.Object.Status.State).To(Equal(nvidiagpuv1alpha1.Ready),
+		"NVIDIADriver %q is not ready", nvidiaDriver.Name)
+
+	return *nvidiaDriverBuilder.Object
+}
+
+// requireReadyGPUCluster waits for the GPUCluster singleton to become ready and asserts the
+// observed ready state.
+func requireReadyGPUCluster() *nvidiagpu.GPUClusterBuilder {
+	GinkgoHelper()
+
+	gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
+	Expect(err).ToNot(HaveOccurred(), "GPUCluster %q is not available; run the gpu-cluster setup first: %v",
+		nvidiagpu.GPUClusterName, err)
+
+	err = gpuClusterBuilder.WaitUntilReady(nvidiagpu.ClusterPolicyReadyCheckInterval,
+		nvidiagpu.ClusterPolicyReadyTimeout)
+	Expect(err).ToNot(HaveOccurred(), "Failed waiting for GPUCluster %q to become ready: %v",
+		nvidiagpu.GPUClusterName, err)
+	Expect(gpuClusterBuilder.Object.Status.State).To(Equal(nvidiagpuv1alpha1.Ready),
+		"GPUCluster %q is not ready", nvidiagpu.GPUClusterName)
+
+	return gpuClusterBuilder
+}
+
+// cleanupGPUClusterFlow removes CRs created by this run. It removes the operator only when this
+// run installed it; a pre-installed operator is borrowed and remains in place. OLM teardown is
+// reached only after CR cleanup succeeds so the operator can clear CR finalizers.
+func cleanupGPUClusterFlow(operatorOwned bool) error {
+	if err := cleanupGPUClusterResources(); err != nil {
+		return fmt.Errorf("failed to clean up GPUCluster resources: %w", err)
+	}
+
+	if !operatorOwned {
+		glog.V(gpuparams.GpuLogLevel).Info("GPU Operator was pre-installed; skipping operator cleanup")
+		return nil
+	}
+
+	return cleanupOLMResources()
+}
+
+// cleanupGPUClusterResources attempts deletion of both required CRs and joins their errors.
+func cleanupGPUClusterResources() error {
 	const deleteTimeout = 3 * time.Minute
+	var errs []error
 
 	By("Delete GPUCluster")
 	gpuCluster := &nvidiagpuv1alpha1.GPUCluster{}
 	err := inittools.APIClient.Get(context.TODO(),
 		types.NamespacedName{Name: nvidiagpu.GPUClusterName}, gpuCluster)
 	if err != nil && !missingKind(err) {
-		Expect(err).ToNot(HaveOccurred(), "Failed to get GPUCluster %q during cleanup: %v",
-			nvidiagpu.GPUClusterName, err)
+		errs = append(errs, fmt.Errorf("failed to get GPUCluster %q during cleanup: %w",
+			nvidiagpu.GPUClusterName, err))
 	}
 	if err == nil {
-		gpuClusterBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
-		Expect(err).ToNot(HaveOccurred(), "Failed to pull GPUCluster %q during cleanup: %v",
-			nvidiagpu.GPUClusterName, err)
-		Expect(gpuClusterBuilder.DeleteAndWait(deleteTimeout)).To(Succeed(),
-			"Failed to delete GPUCluster %q", nvidiagpu.GPUClusterName)
+		gpuClusterBuilder, pullErr := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
+		if pullErr != nil {
+			errs = append(errs, fmt.Errorf("failed to pull GPUCluster %q during cleanup: %w",
+				nvidiagpu.GPUClusterName, pullErr))
+		} else if deleteErr := gpuClusterBuilder.DeleteAndWait(deleteTimeout); deleteErr != nil {
+			errs = append(errs, fmt.Errorf("failed to delete GPUCluster %q: %w",
+				nvidiagpu.GPUClusterName, deleteErr))
+		}
 	}
 
 	By("Delete NVIDIADriver")
 	nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
 	if err != nil && !missingKind(err) {
-		Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects during cleanup: %v", err)
+		errs = append(errs, fmt.Errorf("failed to list NVIDIADriver objects during cleanup: %w", err))
 	}
-	for _, nvidiaDriver := range nvidiaDrivers {
-		nvidiaDriverBuilder, err := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
+	if err == nil {
+		for _, nvidiaDriver := range nvidiaDrivers {
+			nvidiaDriverBuilder, pullErr := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
+			if apierrors.IsNotFound(pullErr) {
 				continue
 			}
-			Expect(err).ToNot(HaveOccurred(), "Failed to pull NVIDIADriver %q during cleanup: %v",
-				nvidiaDriver.Name, err)
+			if pullErr != nil {
+				errs = append(errs, fmt.Errorf("failed to pull NVIDIADriver %q during cleanup: %w",
+					nvidiaDriver.Name, pullErr))
+				continue
+			}
+			if deleteErr := nvidiaDriverBuilder.DeleteAndWait(deleteTimeout); deleteErr != nil {
+				errs = append(errs, fmt.Errorf("failed to delete NVIDIADriver %q: %w",
+					nvidiaDriver.Name, deleteErr))
+			}
 		}
-		Expect(nvidiaDriverBuilder.DeleteAndWait(deleteTimeout)).To(Succeed(),
-			"Failed to delete NVIDIADriver %q", nvidiaDriver.Name)
 	}
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
+
+	return errors.Join(errs...)
 }
 
 func createGPUClusterResourceClaimTemplate(namespaceName, name, requestName, deviceClassName string) error {

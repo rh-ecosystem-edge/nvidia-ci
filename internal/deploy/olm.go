@@ -60,7 +60,7 @@ type OLMInstallConfig struct {
 	CSVSucceededTimeout             time.Duration
 }
 
-// OLMInstallResult captures the objects created or observed by InstallOperator.
+// OLMInstallResult captures objects created or observed by the operator installation helpers.
 type OLMInstallResult struct {
 	NamespaceBuilder     *namespace.Builder
 	OperatorGroupBuilder *olm.OperatorGroupBuilder
@@ -182,9 +182,13 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 		if err != nil {
 			return result, err
 		}
-		csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+		csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 		if err != nil {
-			return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
+			return result, err
+		}
+		if csvBuilder.Definition.Name != csvName {
+			return result, fmt.Errorf("subscription %q reports CSV %q, but the unique %q CSV is %q",
+				cfg.SubscriptionName, csvName, cfg.PackageName, csvBuilder.Definition.Name)
 		}
 	}
 
@@ -196,9 +200,13 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	}
 
 	csvName := csvBuilder.Definition.Name
-	csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+	csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 	if err != nil {
-		return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
+		return result, err
+	}
+	if csvBuilder.Definition.Name != csvName {
+		return result, fmt.Errorf("expected the unique %q CSV to remain %q, but it is now %q",
+			cfg.PackageName, csvName, csvBuilder.Definition.Name)
 	}
 	result.CSVBuilder = csvBuilder
 
@@ -209,6 +217,83 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	result.AlmExamples = almExamples
 
 	return result, nil
+}
+
+// ReuseInstalledOperator validates and returns an already installed operator. It does not
+// create or mutate OLM resources, so callers can preserve a pre-installed operator at cleanup.
+func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
+	cfg OLMInstallConfig) (*OLMInstallResult, error) {
+	result := &OLMInstallResult{}
+
+	csvBuilder, err := uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	if err != nil {
+		return result, err
+	}
+
+	deploymentCreationCheckInterval := durationOrDefault(cfg.DeploymentCreationCheckInterval, defaultDeploymentCreationCheckInterval)
+	deploymentCreationTimeout := durationOrDefault(cfg.DeploymentCreationTimeout, defaultDeploymentCreationTimeout)
+	deploymentReadyTimeout := durationOrDefault(cfg.DeploymentReadyTimeout, defaultDeploymentReadyTimeout)
+	csvCheckInterval := durationOrDefault(cfg.CSVSucceededCheckInterval, defaultCSVSucceededCheckInterval)
+	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
+
+	glog.V(logLevel).Infof("Waiting up to %s for installed Deployment %q in namespace %q",
+		deploymentCreationTimeout, cfg.DeploymentName, cfg.Namespace)
+	if !wait.DeploymentCreated(apiClient, cfg.DeploymentName, cfg.Namespace,
+		deploymentCreationCheckInterval, deploymentCreationTimeout) {
+		return result, fmt.Errorf("timed out waiting for installed Deployment %q in namespace %q",
+			cfg.DeploymentName, cfg.Namespace)
+	}
+
+	operatorDeployment, err := deployment.Pull(apiClient, cfg.DeploymentName, cfg.Namespace)
+	if err != nil {
+		return result, fmt.Errorf("failed to pull Deployment %q in namespace %q: %w",
+			cfg.DeploymentName, cfg.Namespace, err)
+	}
+	if !operatorDeployment.IsReady(deploymentReadyTimeout) {
+		return result, fmt.Errorf("installed deployment %q in namespace %q did not become ready within %s",
+			cfg.DeploymentName, cfg.Namespace, deploymentReadyTimeout)
+	}
+
+	glog.V(logLevel).Infof("Waiting up to %s for installed CSV %q to reach the Succeeded phase",
+		csvTimeout, csvBuilder.Definition.Name)
+	if err := wait.CSVSucceeded(apiClient, csvBuilder.Definition.Name, cfg.Namespace, csvCheckInterval, csvTimeout); err != nil {
+		return result, fmt.Errorf("installed CSV %q in namespace %q did not succeed: %w",
+			csvBuilder.Definition.Name, cfg.Namespace, err)
+	}
+
+	csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	if err != nil {
+		return result, err
+	}
+	result.CSVBuilder = csvBuilder
+
+	almExamples, err := csvBuilder.GetAlmExamples()
+	if err != nil {
+		return result, fmt.Errorf("failed to get alm-examples from installed CSV %q: %w",
+			csvBuilder.Definition.Name, err)
+	}
+	result.AlmExamples = almExamples
+
+	return result, nil
+}
+
+// uniquePackageCSV requires exactly one CSV matching packageName in namespace and returns it.
+// Multiple matching CSVs make the installed state ambiguous and are reported as an error.
+func uniquePackageCSV(apiClient *clients.Settings, packageName, namespace string) (*olm.ClusterServiceVersionBuilder, error) {
+	csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %q CSVs in namespace %q: %w", packageName, namespace, err)
+	}
+	if len(csvBuilders) != 1 {
+		names := make([]string, 0, len(csvBuilders))
+		for _, csvBuilder := range csvBuilders {
+			names = append(names, csvBuilder.Definition.Name)
+		}
+		return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d (%v)",
+			packageName, namespace, len(csvBuilders), names)
+	}
+
+	return csvBuilders[0], nil
 }
 
 // waitForCatalogCSV polls the Subscription until OLM reports the CSV it installed.

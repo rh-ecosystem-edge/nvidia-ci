@@ -3,6 +3,7 @@ package nvidiagpu
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -16,7 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 )
 
-func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstallResult {
+func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled bool) *deploy.OLMInstallResult {
 	GinkgoHelper()
 
 	Expect(cfg).ToNot(BeNil(), "NVIDIA GPU configuration is required")
@@ -32,7 +33,7 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 	}
 
 	channel := ""
-	if !cfg.DeployFromBundle {
+	if !reuseInstalled && !cfg.DeployFromBundle {
 		By("Resolve GPU Operator installation source")
 		glog.V(gpuparams.GpuLogLevel).Infof("Using GPU catalogsource '%s'", catalogSource)
 
@@ -68,33 +69,38 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 		}
 	}
 
-	installResult, err := deploy.InstallOperator(
-		inittools.APIClient,
-		gpuparams.GpuLogLevel,
-		deploy.OLMInstallConfig{
-			Namespace:                       nvidiagpu.NvidiaGPUNamespace,
-			NamespaceLabels:                 commonNamespaceLabels,
-			OperatorGroupName:               nvidiagpu.OperatorGroupName,
-			SubscriptionName:                nvidiagpu.SubscriptionName,
-			PackageName:                     nvidiagpu.Package,
-			CatalogSource:                   catalogSource,
-			CatalogSourceNamespace:          nvidiagpu.CatalogSourceNamespace,
-			Channel:                         channel,
-			InstallPlanApproval:             InstallPlanApproval,
-			DeploymentName:                  nvidiagpu.OperatorDeployment,
-			DeployFromBundle:                cfg.DeployFromBundle,
-			BundleImage:                     bundleImage,
-			BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
-			DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
-			DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,
-			DeploymentReadyTimeout:          nvidiagpu.OperatorDeploymentReadyTimeout,
-			InstalledCSVCheckInterval:       nvidiagpu.PackageManifestCheckInterval,
-			InstalledCSVTimeout:             nvidiagpu.PackageManifestTimeout,
-			CSVSucceededCheckInterval:       nvidiagpu.CsvSucceededCheckInterval,
-			CSVSucceededTimeout:             nvidiagpu.CsvSucceededTimeout,
-		},
-	)
-	Expect(err).ToNot(HaveOccurred(), "Failed to install GPU Operator: %v", err)
+	installConfig := deploy.OLMInstallConfig{
+		Namespace:                       nvidiagpu.NvidiaGPUNamespace,
+		NamespaceLabels:                 commonNamespaceLabels,
+		OperatorGroupName:               nvidiagpu.OperatorGroupName,
+		SubscriptionName:                nvidiagpu.SubscriptionName,
+		PackageName:                     nvidiagpu.Package,
+		CatalogSource:                   catalogSource,
+		CatalogSourceNamespace:          nvidiagpu.CatalogSourceNamespace,
+		Channel:                         channel,
+		InstallPlanApproval:             InstallPlanApproval,
+		DeploymentName:                  nvidiagpu.OperatorDeployment,
+		DeployFromBundle:                cfg.DeployFromBundle,
+		BundleImage:                     bundleImage,
+		BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
+		DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
+		DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,
+		DeploymentReadyTimeout:          nvidiagpu.OperatorDeploymentReadyTimeout,
+		InstalledCSVCheckInterval:       nvidiagpu.PackageManifestCheckInterval,
+		InstalledCSVTimeout:             nvidiagpu.PackageManifestTimeout,
+		CSVSucceededCheckInterval:       nvidiagpu.CsvSucceededCheckInterval,
+		CSVSucceededTimeout:             nvidiagpu.CsvSucceededTimeout,
+	}
+
+	var installResult *deploy.OLMInstallResult
+	var err error
+	if reuseInstalled {
+		By("Reuse the installed GPU Operator")
+		installResult, err = deploy.ReuseInstalledOperator(inittools.APIClient, gpuparams.GpuLogLevel, installConfig)
+	} else {
+		installResult, err = deploy.InstallOperator(inittools.APIClient, gpuparams.GpuLogLevel, installConfig)
+	}
+	Expect(err).ToNot(HaveOccurred(), "Failed to install or reuse GPU Operator: %v", err)
 	Expect(installResult).ToNot(BeNil())
 	Expect(installResult.CSVBuilder).ToNot(BeNil())
 
@@ -140,4 +146,40 @@ func createGPUFallbackCatalogSource(name, indexImage string) *olm.PackageManifes
 	Expect(packageManifest).ToNot(BeNil())
 
 	return packageManifest
+}
+
+// gpuOperatorInstalled reports whether one GPU Operator CSV is already installed. The CSV must
+// be in the namespace used by this suite; an operator installed elsewhere is an ambiguous setup
+// and fails rather than causing a second installation.
+func gpuOperatorInstalled() bool {
+	GinkgoHelper()
+
+	csvBuilders, err := olm.ListClusterServiceVersionInAllNamespaces(inittools.APIClient)
+	Expect(err).ToNot(HaveOccurred(), "Failed to list installed GPU Operator CSVs: %v", err)
+
+	var gpuOperatorCSVs []*olm.ClusterServiceVersionBuilder
+	for _, csvBuilder := range csvBuilders {
+		if strings.Contains(csvBuilder.Definition.Name, nvidiagpu.Package) {
+			gpuOperatorCSVs = append(gpuOperatorCSVs, csvBuilder)
+		}
+	}
+
+	switch len(gpuOperatorCSVs) {
+	case 0:
+		return false
+	case 1:
+		if gpuOperatorCSVs[0].Definition.Namespace != nvidiagpu.NvidiaGPUNamespace {
+			Fail(fmt.Sprintf("A GPU Operator CSV is installed in unexpected namespace %q; this suite requires it in %q",
+				gpuOperatorCSVs[0].Definition.Namespace, nvidiagpu.NvidiaGPUNamespace))
+		}
+		return true
+	default:
+		names := make([]string, 0, len(gpuOperatorCSVs))
+		for _, csvBuilder := range gpuOperatorCSVs {
+			names = append(names, fmt.Sprintf("%s/%s",
+				csvBuilder.Definition.Namespace, csvBuilder.Definition.Name))
+		}
+		Fail(fmt.Sprintf("Expected at most one GPU Operator CSV, found %d: %v", len(gpuOperatorCSVs), names))
+		return false
+	}
 }
