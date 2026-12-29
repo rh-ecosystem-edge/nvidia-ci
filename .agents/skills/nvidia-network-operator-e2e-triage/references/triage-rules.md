@@ -50,13 +50,13 @@ Check NNO deployment, GPU Operator setup, and GPUDirect separately. The precompi
 
 - Manual. Check `nno-doca2-signed-request.json` for the OCP release and requested OFED image. An invalid request stops the job before lab setup. If the artifact is absent, check the `nno-read-signed-target` log. Use the [manual workflow](https://github.com/openshift/release/blob/main/ci-operator/step-registry/nno/signed-e2e/nno-signed-e2e-workflow.yaml).
 - Automatic. Check `nno-discovery-result.json`. Report `no_work` with its reason and zero validation coverage. Check for `no_eligible_image` or `unfinished_signed_build`. Report `failed` as a discovery failure. Follow `selected` to the signed request. Use the [automatic workflow](https://github.com/openshift/release/blob/main/ci-operator/step-registry/nno/signed-periodic/nno-signed-periodic-workflow.yaml).
-- Both. Check cluster setup, Secure Boot, and worker recovery before driver installation. Compare the requested OCP release and kernel with the observed values. Check the requested image against the policy and `nno-signed-driver-images.json` for both workers. Check GPU Operator setup and GPUDirect separately. Check the step result for wrapper checks after Ginkgo. If an earlier step stops the run, report later steps as not run.
+- Both. Check cluster setup, Secure Boot, and worker recovery before driver installation. Compare the requested OCP release and kernel with the observed values. Check the requested image against the policy and `nno-signed-driver-images.json` for both workers. Check GPU Operator setup and GPUDirect separately. If Ginkgo passes, read the signed verifier output in the step log. Use the step's `finished.json` for the Prow step outcome. If an earlier step stops the run, report later steps as not run.
 
 ## Compare runs and recommend an action
 
 Use the [NNO and DOCA matrix](https://rh-ecosystem-edge.github.io/nvidia-ci/nno_doca2_matrix.html) to find comparable runs. Match the validation type. Check the OCP release, NNO version, OFED image, kernel, and lab when they can explain a difference.
 
-Before you suggest a rerun, check for a newer run of the same job and target. Report a newer result or wait for a pending run. Suggest a human rerun only when evidence shows a transient infrastructure failure and a rerun can test the same target. A new signed periodic can select a different target. Escalate repeated failures to the component owner.
+Before you suggest a rerun, check for a newer run of the same job and target. For a presubmit, use `prowjob.json` to match the PR number and tested head SHA. If a newer run matches, report its result. If the matching run is pending, tell the user to wait. Suggest a human rerun only when evidence shows a transient infrastructure failure and a rerun can test the same target. A new signed periodic can select a different target. Escalate repeated failures to the component owner.
 
 If a post step fails, check which tests passed. Report collection or cleanup failures separately. If cleanup fails, identify the possible effect on the lab.
 
