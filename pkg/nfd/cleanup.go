@@ -12,7 +12,7 @@ func Cleanup(apiClient *clients.Settings, cleanupOperator bool) error {
 	var errs []error
 
 	By("Deleting NFD CR instance")
-	configurationExists, err := ConfigurationExists(apiClient)
+	configurationExists, err := ConfigurationExists(apiClient, true)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("failed to inspect the NFD CR before cleanup: %w", err))
 	} else if configurationExists {

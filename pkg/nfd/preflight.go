@@ -12,14 +12,22 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	corev1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	goclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ConfigurationExists reports whether an NFD NodeFeatureDiscovery CR already exists.
-func ConfigurationExists(apiClient *clients.Settings) (bool, error) {
+// ConfigurationExists reports whether an NFD NodeFeatureDiscovery CR already exists. When
+// missingCRDMeansNoConfiguration is true, a missing CRD is treated as no configuration. A
+// pre-installed operator must provide the CRD, so its caller must pass false.
+func ConfigurationExists(
+	apiClient *clients.Settings, missingCRDMeansNoConfiguration bool) (bool, error) {
 	configurations := &nfdv1.NodeFeatureDiscoveryList{}
 	if err := apiClient.List(context.TODO(), configurations); err != nil {
+		if missingCRDMeansNoConfiguration &&
+			(apierrors.IsNotFound(err) || meta.IsNoMatchError(err)) {
+			return false, nil
+		}
 		return false, fmt.Errorf("failed to list NFD custom resources: %w", err)
 	}
 	return len(configurations.Items) > 0, nil

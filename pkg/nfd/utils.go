@@ -20,7 +20,7 @@ import (
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
 	level glog.Level, installOperator bool) {
 
-	configurationExists, err := ConfigurationExists(apiClient)
+	configurationExists, err := ConfigurationExists(apiClient, installOperator)
 	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
 	Expect(configurationExists).To(BeFalse(), "An NFD custom resource already exists")
 
