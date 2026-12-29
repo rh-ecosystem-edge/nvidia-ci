@@ -26,6 +26,11 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 		catalogSource = cfg.CatalogSource
 	}
 
+	bundleImage := cfg.BundleImage
+	if cfg.DeployFromBundle && bundleImage == "" {
+		bundleImage = nvidiagpu.OperatorDefaultMasterBundleImage
+	}
+
 	channel := ""
 	if !cfg.DeployFromBundle {
 		By("Resolve GPU Operator installation source")
@@ -78,7 +83,7 @@ func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig) *deploy.OLMInstall
 			InstallPlanApproval:             InstallPlanApproval,
 			DeploymentName:                  nvidiagpu.OperatorDeployment,
 			DeployFromBundle:                cfg.DeployFromBundle,
-			BundleImage:                     cfg.BundleImage,
+			BundleImage:                     bundleImage,
 			BundleDeploymentTimeout:         nvidiagpu.GpuBundleDeploymentTimeout,
 			DeploymentCreationCheckInterval: nvidiagpu.DeploymentCreationCheckInterval,
 			DeploymentCreationTimeout:       nvidiagpu.DeploymentCreationTimeout,

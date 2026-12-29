@@ -19,6 +19,8 @@ const (
 	Package                      = "gpu-operator-certified"
 	ClusterPolicyName            = "gpu-cluster-policy"
 
+	OperatorDefaultMasterBundleImage = "ghcr.io/nvidia/gpu-operator/gpu-operator-bundle:main-latest"
+
 	// GPUClusterName is the required metadata.name of the singleton GPUCluster CR (the
 	// GPU Operator's DRA-based software-enablement stack, introduced in GPU Operator
 	// 26.7.0). Upstream enforces this exact name via CRD validation.

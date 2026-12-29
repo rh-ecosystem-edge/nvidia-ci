@@ -161,11 +161,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				glog.V(gpuparams.GpuLogLevel).Infof("... or labels prevent immediate cleanup")
 			}
 
-			if nvidiaGPUConfig.DeployFromBundle {
-				Expect(nvidiaGPUConfig.BundleImage).ToNot(BeEmpty(),
-					"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
-			}
-
 			if nvidiaGPUConfig.OperatorUpgradeToChannel == "" {
 				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL" +
 					" is not set, will not run the Upgrade Testcase")

@@ -63,10 +63,6 @@ var _ = Describe("GPU Cluster", Ordered, func() {
 		if !nvidiaGPUConfig.UseGPUCluster {
 			Skip("NVIDIAGPU_USE_GPU_CLUSTER is false; using the ClusterPolicy flow")
 		}
-		if nvidiaGPUConfig.DeployFromBundle {
-			Expect(nvidiaGPUConfig.BundleImage).ToNot(BeEmpty(),
-				"NVIDIAGPU_BUNDLE_IMAGE must be set when NVIDIAGPU_DEPLOY_FROM_BUNDLE=true")
-		}
 		Expect(nfdConfigErr).ToNot(HaveOccurred(), "Failed to load NFD configuration: %v", nfdConfigErr)
 
 		if nfdConfig.FallbackCatalogSourceIndexImage != "" {
