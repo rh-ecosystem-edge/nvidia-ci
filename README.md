@@ -88,7 +88,7 @@ Add or edit the subscription channel in your copy when a test needs a specific o
 - Start with `TEST_ENV_VERSION=1` and a comma-separated `TEST_FEATURES` list.
 - Write one `KEY=VALUE` per line. The value starts after the first `=` and is literal text. Quotes and backslashes are part of the value. Blank lines and whole-line comments are allowed. The runner reads the file as data.
 - An omitted optional setting uses the suite default. `KEY=` passes an empty value to the suite. When a name repeats, the last value is used. Unknown names, invalid settings, and unsupported versions fail before Ginkgo starts.
-- The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. Fill in lab fields in a local copy or leave `<from-lab>` to take the value from the shell. The runner lists missing required inputs before launch. Captured artifacts replace private lab values with `<from-lab>`. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
+- The file controls test settings. The runner reports conflicting and extra shell test variables by name and ignores them. Fill in lab fields in a local copy or leave `<set-for-your-cluster>` to take the value from the shell. The runner lists missing required inputs before launch. Captured artifacts replace private lab values with `<set-for-your-cluster>`. Supply `KUBECONFIG`, `ARTIFACT_DIR`, `SHARED_DIR`, and credential context separately as needed.
 - Suite flags go in `TEST_ARGS` as a JSON argument array starting with `"--"`, for example `TEST_ARGS=["--","--single.mig.profile=1"]`. Use the legacy `ARGS` interface when launching without a file. Ginkgo launcher flags outside the suite argument list stay on the legacy interface.
 
 ### Replay a CI stage
@@ -582,7 +582,7 @@ $ make run-tests
 
 ### Run Network Operator RDMA tests
 
-Copy the [shared RDMA preset](configs/nno/shared-rdma.env) and replace its `<from-lab>`
+Copy the [shared RDMA preset](configs/nno/shared-rdma.env) and replace its `<set-for-your-cluster>`
 values with the worker names, interface, device, and network settings for your cluster.
 The current suite also requires the SR-IOV network name and the IPoIB range and exclusions
 when running shared-device RDMA over Ethernet.

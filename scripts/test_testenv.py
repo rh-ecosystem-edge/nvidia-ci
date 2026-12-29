@@ -148,7 +148,7 @@ def test_literal_values_empty_defaults_and_last_occurrence(run, tmp_path):
     ("TEST_ARGS=not-json\n", "JSON array"),
     ('TEST_ARGS=["--focus","fixture"]\n', "suite flag separator"),
     ("TEST_TRACE=invalid\n", "boolean"),
-    ("NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>\n", "missing test inputs"),
+    ("NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<set-for-your-cluster>\n", "missing test inputs"),
     ("DRA_CHART_SOURCE=https://user:private@example.com/chart\n", "private or unsupported"),
     ('NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH=[{"op":"add","path":"/spec/env/-","value":{"name":"CI_TOKEN","value":"private"}}]\n',
      "without credentials"),
@@ -230,14 +230,22 @@ def test_nno_accepts_local_file_values_but_redacts_them_in_capture(run, tmp_path
     assert launched[1]["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"] == "private-lab-value"
     captured = (artifacts / "01-nvidianetwork.env").read_text()
     assert "private-lab-value" not in captured
-    assert "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>" in captured
-    assert "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME=<from-lab>" in captured
+    assert "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<set-for-your-cluster>" in captured
+    assert "NVIDIANETWORK_RDMA_SRIOV_NETWORK_NAME=<set-for-your-cluster>" in captured
 
     local_copy.write_text(local_copy.read_text().replace("NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE=private-lab-value\n", ""))
     process, launched = invoke(f"TEST_ENV_FILE={local_copy}")
     assert process.returncode != 0
     assert launched is None
     assert "NVIDIANETWORK_IPOIBNETWORK_IPAM_RANGE" in process.stderr
+
+
+def test_older_artifact_reads_cluster_values_from_shell(run, tmp_path):
+    invoke, _ = run
+    older = write_file(tmp_path / "older.env", "NVIDIANETWORK_RDMA_CLIENT_HOSTNAME=<from-lab>\n")
+    process, launched = invoke(f"TEST_ENV_FILE={older}", NVIDIANETWORK_RDMA_CLIENT_HOSTNAME="local-worker")
+    assert process.returncode == 0, process.stderr
+    assert launched[1]["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"] == "local-worker"
 
 
 @pytest.mark.parametrize("preset", sorted((REPO / "configs").glob("*/*.env")), ids=lambda path: f"{path.parent.name}/{path.stem}")
