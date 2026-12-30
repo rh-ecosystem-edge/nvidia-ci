@@ -71,16 +71,6 @@ func gpuClusterFlow() {
 			Expect(gpuClusterCRDServed).To(BeTrue(),
 				"The installed GPU Operator does not serve the GPUCluster CRD; GPU Operator 26.7 or newer is required")
 
-			By("Deploy NVIDIADriver")
-			nvidiaDriverBuilder := nvidiagpu.NewNVIDIADriverBuilderFromObjectString(inittools.APIClient,
-				installResult.AlmExamples)
-			Expect(nvidiaDriverBuilder.Definition).ToNot(BeNil())
-			_, err = nvidiaDriverBuilder.Create()
-			Expect(err).ToNot(HaveOccurred(), "Failed to create NVIDIADriver: %v", err)
-
-			By("Wait for NVIDIADriver to become ready")
-			_ = requireReadyNVIDIADriver()
-
 			By("Deploy GPUCluster")
 			gpuClusterBuilder := nvidiagpu.NewGPUClusterBuilderFromObjectString(inittools.APIClient,
 				installResult.AlmExamples)
@@ -88,8 +78,18 @@ func gpuClusterFlow() {
 			_, err = gpuClusterBuilder.Create()
 			Expect(err).ToNot(HaveOccurred(), "Failed to create GPUCluster: %v", err)
 
+			By("Deploy NVIDIADriver")
+			nvidiaDriverBuilder := nvidiagpu.NewNVIDIADriverBuilderFromObjectString(inittools.APIClient,
+				installResult.AlmExamples)
+			Expect(nvidiaDriverBuilder.Definition).ToNot(BeNil())
+			_, err = nvidiaDriverBuilder.Create()
+			Expect(err).ToNot(HaveOccurred(), "Failed to create NVIDIADriver: %v", err)
+
 			By("Wait for GPUCluster to become ready")
 			_ = requireReadyGPUCluster()
+
+			By("Wait for NVIDIADriver to become ready")
+			_ = requireReadyNVIDIADriver()
 
 			By("Verify the whole-GPU DRA DeviceClass is served")
 			Eventually(func() (bool, error) {
