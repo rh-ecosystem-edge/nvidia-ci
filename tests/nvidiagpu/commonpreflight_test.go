@@ -11,6 +11,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 )
@@ -41,6 +42,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 		By("Report OpenShift version")
 		ocpVersion, err := inittools.GetOpenShiftVersion()
 		Expect(err).ToNot(HaveOccurred(), "Failed to get OpenShift version: %v", err)
+		Expect(inittools.GeneralConfig.WriteReport(global.OpenShiftVersionFile, []byte(ocpVersion))).
+			To(Succeed(), "Failed to write OpenShift version report")
 
 		prepareNFD(ocpVersion)
 		prepareGPUOperator()
