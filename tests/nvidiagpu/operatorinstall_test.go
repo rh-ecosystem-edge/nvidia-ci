@@ -2,7 +2,6 @@ package nvidiagpu
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
@@ -119,8 +118,7 @@ func resolveGPUFallbackCatalogSource(name, indexImage, requestedChannel string) 
 	Expect(err).ToNot(HaveOccurred(), "Failed to create custom GPU catalogsource %q: %v", name, err)
 	Expect(createdCatalogSource).ToNot(BeNil())
 
-	By("Wait for the GPU fallback catalogsource to become ready")
-	time.Sleep(nvidiagpu.CatalogSourceCreationDelay)
+	By("Wait for the GPU fallback catalogsource to be created and become ready")
 	Expect(createdCatalogSource.IsReady(nvidiagpu.CatalogSourceReadyTimeout)).To(BeTrue(),
 		"Custom GPU catalogsource %q did not become ready", name)
 

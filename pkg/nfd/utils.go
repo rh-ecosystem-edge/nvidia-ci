@@ -112,8 +112,7 @@ func createNFDCustomCatalogSource(name, indexImage string, level glog.Level) {
 	Expect(createdNFDCustomCatalogSource).ToNot(BeNil(),
 		"Failed to create custom NFD catalogsource %q", name)
 
-	By(fmt.Sprintf("Sleep for %s to allow the NFD custom catalogsource to be created", nvidiagpu.SleepDuration.String()))
-	time.Sleep(nvidiagpu.SleepDuration)
+	By("Wait for the NFD fallback catalogsource to be created and become ready")
 
 	glog.V(level).Infof("Wait up to %s for custom NFD catalogsource '%s' to be ready",
 		nvidiagpu.WaitDuration.String(), createdNFDCustomCatalogSource.Definition.Name)
