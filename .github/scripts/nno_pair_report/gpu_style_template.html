@@ -119,7 +119,6 @@ __REPORT_HELPERS__
     const checkName = key => names[key] || key.replaceAll("_"," ");
     Object.assign(names,{requested_driver_policy:"Requested driver policy",requested_driver_running:"Requested driver running",requested_target:"Exact requested OCP and image",driver_worker_images:"Driver image on both RDMA workers",deploy_step:"Signed deployment step",gpu_step:"GPU installation step",gpudirect_step:"GPUDirect step",deploy_result:"Deployment test result",gpudirect_result:"GPUDirect test result",discovery_target:"Discovered target matches request",driver_image_id:"Running driver digest"});
     Object.assign(names,{requested_driver_tag:"Requested driver tag",artifact_consistency:"Artifact consistency"});
-    const validationLabel = value => value==="signed" ? "Signed driver + GPUDirect" : value==="precompiled" ? "Precompiled deployment only" : "Dynamic driver + GPUDirect";
     const safeUrl = url => typeof url === "string" && /^https:\/\//.test(url) ? url : null;
     const resultTime = item => item.pair.completed_at || item.build.run.started_at;
     function displayRun(runs) { return runs.find(item=>item.pair.status==="passed") || runs[0]; }
@@ -153,18 +152,18 @@ __REPORT_HELPERS__
     }
     const byPatch=new Map();
     for(const [key,entries] of grouped) {
-      const [ocp,nno,driver,validation]=JSON.parse(key);
+      const [ocp,nno,driver]=JSON.parse(key);
       const runs=[...entries];
       runs.sort((a,b)=>resultTime(b).localeCompare(resultTime(a))||b.build.run.build_id.localeCompare(a.build.run.build_id));
       if(!byPatch.has(ocp)) byPatch.set(ocp,[]);
       const chosen=displayRun(runs);
-      byPatch.get(ocp).push({nno,driver,validation,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen});
+      byPatch.get(ocp).push({nno,driver,imageTarget:entries[0].pair.image_target||"",docaVersion:entries[0].pair.driver_requested.doca_version||"",runs,chosen});
     }
     function pairLabel(pair) {
       const parts=driverTagParts(pair.driver);
       const doca=pair.docaVersion||parts?.doca;
       const nnoDoca=nnoDocaVersion(report.mode,pair.chosen?.pair);
-      return `NNO ${pair.nno||"not observed"} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${validationLabel(pair.validation)}`:""}`;
+      return `NNO ${pair.nno||"not observed"} · ${nnoDoca?`NNO DOCA ${nnoDoca} · `:""}${doca?`DOCA ${doca} · driver ${parts?.driver||pair.driver}`:`driver image ${pair.driver}`}${pair.imageTarget?` · ${pair.imageTarget}`:""}${report.mode==="signed"?` · ${pair.chosen.pair.validation_label}`:""}`;
     }
     function pairDetails(parent,pair) {
       const item=add(parent,"li","","detail-item");
@@ -211,9 +210,7 @@ __REPORT_HELPERS__
         if(metrics[key]==null) { missingMeasurement=true; value.title="Not recorded in this execution"; value.setAttribute("aria-label",`${label}: not recorded in this execution`); }
         if(minKey && metrics[minKey]!=null) add(measurement,"small",`Minimum ${metrics[minKey]} ${unit}`);
       }
-      if(chosen.validation==="precompiled" || chosen.id.startsWith("doca2-precompiled-")) {
-        add(results,"p","This step validates precompiled image selection and deployment; RDMA and signature checks are outside its scope.","metric-note");
-      } else if(missingMeasurement) {
+      if(missingMeasurement) {
         add(results,"p","— Not recorded in this execution.","metric-note");
       }
       const disclosures=add(item,"div","","detail-disclosures");
@@ -249,7 +246,7 @@ __REPORT_HELPERS__
         const context=add(row,"div","");
         link(context,`${execution.build.run.kind} build ${execution.build.run.build_id}`,execution.build.run.prow_url);
         addPublishedRunLink(context,execution.build.run.build_id);
-        add(context,"small",`${resultTime(execution)}${execution===pair.chosen?" · Displayed result":""}`);
+        add(context,"small",`${resultTime(execution)}${report.mode==="signed"?` · ${execution.pair.validation_label}`:""}${execution===pair.chosen?" · Displayed result":""}`);
         add(row,"span",titleCase(execution.pair.status),`status-${execution.pair.status}`);
       }
       const entries=Object.entries(chosen.artifacts||{});
@@ -314,7 +311,7 @@ __REPORT_HELPERS__
         container.id=`ocp-${encodeURIComponent(minor)}`;
         add(container,"div",`OpenShift ${minor}`,"ocp-version-header");
         add(container,"div","From PR and scheduled Prow builds","section-label");
-        add(container,"p",`A pair is green if any recorded execution passed; otherwise its newest failed execution is red. ${report.mode==="standard"?"A dynamic OFED execution requires GPUDirect RDMA to pass.":"Signed flows require the requested driver on both workers and GPUDirect RDMA. Precompiled deployment-only results are listed separately. No cryptographic signature or Secure Boot check is recorded."} A newer failure after a pass is called out separately.`,"scope-note");
+        add(container,"p",`A pair is green if any recorded execution passed; otherwise its newest failed execution is red. ${report.mode==="standard"?"A dynamic OFED execution requires GPUDirect RDMA to pass.":"Signed flows require the requested driver on both workers and GPUDirect RDMA. Precompiled results show recorded deployment and standard RDMA coverage. No cryptographic signature or Secure Boot check is recorded."} A newer failure after a pass is called out separately.`,"scope-note");
         const table=add(container,"table","");
         const thead=add(table,"thead",""); const header=add(thead,"tr","");
         add(header,"th","OpenShift"); add(header,"th","NNO × DOCA/OFED combinations");

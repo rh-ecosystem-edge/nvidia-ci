@@ -171,7 +171,6 @@ __REPORT_HELPERS__
     const name = value => label[value] || value.replaceAll("_", " ").replace(/\b\w/g, char => char.toUpperCase());
     Object.assign(label,{requested_driver_policy:"Requested driver policy",requested_driver_running:"Requested driver running",requested_target:"Exact requested OCP and image",driver_worker_images:"Driver image on both RDMA workers",deploy_step:"Signed deployment step",gpu_step:"GPU installation step",gpudirect_step:"GPUDirect step",deploy_result:"Deployment test result",gpudirect_result:"GPUDirect test result",discovery_target:"Discovered target matches request",driver_image_id:"Running driver digest"});
     Object.assign(label,{requested_driver_tag:"Requested driver tag",artifact_consistency:"Artifact consistency"});
-    const validationLabel = value => value==="signed" ? "Signed driver + GPUDirect" : value==="precompiled" ? "Precompiled deployment only" : "Dynamic driver + GPUDirect";
     const statusText = value => value === "passed" ? "Passed" : value === "failed" ? "Failed" : name(value);
     const safeUrl = value => typeof value === "string" && /^https:\/\//.test(value) ? value : null;
     const versionParts = value => (value.match(/\d+|[^\d]+/g) || []).map(part => /^\d+$/.test(part) ? Number(part) : part);
@@ -281,7 +280,7 @@ __REPORT_HELPERS__
         addLink(recency,`${latest.build.run.kind} build ${latest.build.run.build_id}`,latest.build.run.prow_url);
         addText(recency,"span",` · ${resultTime(latest)}`);
       }
-      $("detail-context").textContent=`${validationLabel(pair.validation)}${pair.image_target?` · ${pair.image_target}`:""} · OpenShift ${run.ocp_version||"unknown"}${pair.note?` · ${pair.note}`:""}`;
+      $("detail-context").textContent=`${pair.validation_label}${pair.image_target?` · ${pair.image_target}`:""} · OpenShift ${run.ocp_version||"unknown"}${pair.note?` · ${pair.note}`:""}`;
       $("detail-status").textContent=statusText(pair.status);
       $("detail-status").className=`result-label ${pair.status==="passed"?"good-text":pair.status==="failed"?"bad-text":"muted"}`;
       const checks=$("checks"); checks.replaceChildren();
@@ -317,7 +316,7 @@ __REPORT_HELPERS__
         const li=addText(history,"li",""); const context=addText(li,"span","");
         addLink(context,`${item.build.run.kind} build ${item.build.run.build_id}`,item.build.run.prow_url);
         addPublishedRunLink(context,item.build.run.build_id);
-        addText(context,"small",`${item.pair.completed_at||item.build.run.started_at} · attempt ${item.pair.id}`);
+        addText(context,"small",`${item.pair.completed_at||item.build.run.started_at}${mode==="signed"?` · ${item.pair.validation_label}`:""} · attempt ${item.pair.id}`);
         addText(li,"span",statusText(item.pair.status),item.pair.status==="passed"?"good-text":item.pair.status==="failed"?"bad-text":"muted");
       }
       const artifacts=$("artifacts"); artifacts.replaceChildren();
@@ -391,7 +390,7 @@ __REPORT_HELPERS__
             const nnoValue=addText(row,"span",nno||"Not observed"); nnoValue.dataset.label="NNO";
             const docaValue=addText(row,"span",doca||(nnoDoca?`NNO ${nnoDoca}`:"")); docaValue.dataset.label="DOCA";
             const driverValue=addText(row,"span",tag?.driver||driver,"driver-tag"); driverValue.dataset.label="Driver image version"; driverValue.title=configured.get(key)[0].pair.driver_requested.image||driver;
-            if(mode==="signed") addText(driverValue,"small",validationLabel(configured.get(key)[0].pair.validation));
+            if(mode==="signed") addText(driverValue,"small",(chosen?.pair||configured.get(key)[0].pair).validation_label);
             if(configured.get(key)[0].pair.image_target) addText(driverValue,"small",configured.get(key)[0].pair.image_target);
             const status=chosen?.pair.status;
             const result=addText(row,"span","",`pair-result ${status==="passed"?"good":status==="failed"?"bad":"pending"}`);

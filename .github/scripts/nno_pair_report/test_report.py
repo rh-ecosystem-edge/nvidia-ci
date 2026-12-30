@@ -520,6 +520,29 @@ class StepResultTests(unittest.TestCase):
         self.assertEqual(len(signed), 1)
         self.assertEqual(signed[0]["pairs"][0]["id"], precompiled_pair["id"])
 
+    def test_precompiled_pair_keeps_standard_rdma_result_without_metrics(self):
+        precompiled = make_step_result(
+            "network-operator-e2e-precompiled",
+            checks={"nno_deployment": "passed", "nic_cluster_policy_ready": "passed",
+                    "precompiled_selection": "passed"},
+            precompiled_selection={"outcome": "selected", "version": STEP_OFED_VERSION},
+        )
+        for status in ("passed", "failed"):
+            with self.subTest(status=status):
+                rdma = make_step_result(
+                    "network-operator-e2e-precompiled-rdma",
+                    status=status,
+                    checks={"rdma_shared_device": status},
+                )
+                build = collect.normalize_step_results([
+                    ("local/precompiled.json", precompiled),
+                    ("local/precompiled-rdma.json", rdma),
+                ], "local/precompiled.json")
+                pair = build["pairs"][0]
+                self.assertEqual(pair["status"], status)
+                self.assertEqual(pair["checks"]["rdma_shared_device"], status)
+                self.assertNotIn("rdma_gpudirect", pair["checks"])
+
     def test_missing_deployment_step_is_blocked(self):
         gpudirect = make_step_result(
             "network-operator-e2e-gpudirect",
@@ -820,6 +843,34 @@ class RenderTests(unittest.TestCase):
 
         self.assertEqual(displayed["status"], "blocked")
         self.assertEqual(displayed["checks"]["rdma_gpudirect"], "blocked")
+
+    def test_precompiled_label_uses_coverage_from_each_attempt(self):
+        build = self.history["builds"][0]
+        pair = build["pairs"][0]
+        cases = [
+            ({"nno_deployment": "passed"}, {}, "Precompiled deployment"),
+            ({"nno_deployment": "passed", "rdma_shared_device": "skipped"}, {},
+             "Precompiled deployment"),
+            ({"nno_deployment": "passed", "rdma_shared_device": "failed"}, {},
+             "Precompiled deployment + standard RDMA"),
+            ({"nno_deployment": "passed", "rdma_shared_device": "passed"}, {},
+             "Precompiled deployment + standard RDMA"),
+            ({"nno_deployment": "passed"}, {"standard_bandwidth_gbps": 369.99},
+             "Precompiled deployment + standard RDMA"),
+            ({"precompiled_selection": "passed"}, {}, "Precompiled driver"),
+        ]
+        build["pairs"] = [
+            {**pair, "id": f"doca2-precompiled-{index}", "validation": "precompiled",
+             "checks": checks, "metrics": metrics}
+            for index, (checks, metrics, _) in enumerate(cases)
+        ]
+
+        [displayed] = render.mode_data(self.history, "signed")["builds"]
+
+        self.assertEqual(
+            [pair["validation_label"] for pair in displayed["pairs"]],
+            [label for _, _, label in cases],
+        )
 
     def test_old_signed_history_does_not_need_a_signature_check(self):
         history = copy.deepcopy(self.history)
