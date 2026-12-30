@@ -953,11 +953,7 @@ func clusterPolicyFlow() {
 		// and can be split into separate Its later via the exported helpers.
 		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
 			burnTimeSec := mig.ReadBurnTime()
-			DeferCleanup(func() {
-				if cleanupAfterTest {
-					stopDCGMGPUBurn()
-				}
-			})
+			DeferCleanup(stopDCGMGPUBurn)
 			dcgm.RunDefaultThenCustomMetricsPhases(
 				dcgmGPUBurnWorkloadStatus, burnTimeSec, startDCGMGPUBurn, stopDCGMGPUBurn)
 		})

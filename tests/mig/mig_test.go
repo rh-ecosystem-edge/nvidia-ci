@@ -56,8 +56,9 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 			mig.LogCLIParameterValues()
 			nvidiaGPUConfig = nvidiagpuconfig.NewNvidiaGPUConfig()
 			Expect(nvidiaGPUConfig).ToNot(BeNil(), "Failed to initialize NvidiaGPUConfig")
-			nfdConfig, _ = internalNFD.NewNFDConfig()
-			Expect(nfdConfig).ToNot(BeNil(), "Failed to initialize NFD configuration")
+			var err error
+			nfdConfig, err = internalNFD.NewNFDConfig()
+			Expect(err).ToNot(HaveOccurred(), "Failed to load NFD configuration: %v", err)
 
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			By("Report OpenShift version")
