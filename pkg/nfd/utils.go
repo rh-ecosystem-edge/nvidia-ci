@@ -7,6 +7,7 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
 	. "github.com/onsi/gomega"    //nolint:staticcheck
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
@@ -20,9 +21,15 @@ import (
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
 	level glog.Level, installOperator bool) {
 
-	configurationExists, err := ConfigurationExists(apiClient, installOperator)
-	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
-	Expect(configurationExists).To(BeFalse(), "An NFD custom resource already exists")
+	if installOperator {
+		noConfigurationExists, err := NoConfigurationExists(apiClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
+		Expect(noConfigurationExists).To(BeTrue(), "An NFD custom resource already exists")
+	} else {
+		configurationExists, err := ConfigurationExists(apiClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
+		Expect(configurationExists).To(BeFalse(), "An NFD custom resource already exists")
+	}
 
 	artifactsExist, err := InstallationArtifactsExist(apiClient)
 	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD operator installation: %v", err)
@@ -39,10 +46,19 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 
 	Expect(artifactsExist).To(BeTrue(),
 		"NFD_INSTALL_OPERATOR is false, but no existing NFD operator installation was found")
-	installedCSV, err := InstalledOperatorCSV(apiClient)
+	installedOperator, err := deploy.ReuseInstalledOperator(apiClient, level, deploy.OLMInstallConfig{
+		PackageName:                     Package,
+		Namespace:                       OperatorNamespace,
+		DeploymentName:                  OperatorDeploymentName,
+		DeploymentCreationCheckInterval: NFDOperatorCheckInterval,
+		DeploymentCreationTimeout:       NFDOperatorTimeout,
+		DeploymentReadyTimeout:          NFDOperatorTimeout,
+		CSVSucceededCheckInterval:       NFDOperatorCheckInterval,
+		CSVSucceededTimeout:             NFDOperatorTimeout,
+	})
 	Expect(err).ToNot(HaveOccurred(), "The existing NFD operator is not ready: %v", err)
 	nfd.CleanupAfterInstall = false
-	Expect(DeployCRInstanceFromCSV(apiClient, installedCSV.Definition.Name)).To(Succeed(),
+	Expect(DeployCRInstanceFromCSV(apiClient, installedOperator.CSVBuilder.Definition.Name)).To(Succeed(),
 		"Failed to configure the existing NFD operator with a test-owned custom resource")
 }
 

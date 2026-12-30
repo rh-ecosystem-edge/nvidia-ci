@@ -182,7 +182,7 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 		if err != nil {
 			return result, err
 		}
-		csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+		csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 		if err != nil {
 			return result, err
 		}
@@ -200,7 +200,7 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	}
 
 	csvName := csvBuilder.Definition.Name
-	csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 	if err != nil {
 		return result, err
 	}
@@ -225,7 +225,7 @@ func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 	cfg OLMInstallConfig) (*OLMInstallResult, error) {
 	result := &OLMInstallResult{}
 
-	csvBuilder, err := uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	csvBuilder, err := olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 	if err != nil {
 		return result, err
 	}
@@ -261,7 +261,7 @@ func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 			csvBuilder.Definition.Name, cfg.Namespace, err)
 	}
 
-	csvBuilder, err = uniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 	if err != nil {
 		return result, err
 	}
@@ -275,25 +275,6 @@ func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 	result.AlmExamples = almExamples
 
 	return result, nil
-}
-
-// uniquePackageCSV requires exactly one CSV matching packageName in namespace and returns it.
-// Multiple matching CSVs make the installed state ambiguous and are reported as an error.
-func uniquePackageCSV(apiClient *clients.Settings, packageName, namespace string) (*olm.ClusterServiceVersionBuilder, error) {
-	csvBuilders, err := olm.ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list %q CSVs in namespace %q: %w", packageName, namespace, err)
-	}
-	if len(csvBuilders) != 1 {
-		names := make([]string, 0, len(csvBuilders))
-		for _, csvBuilder := range csvBuilders {
-			names = append(names, csvBuilder.Definition.Name)
-		}
-		return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d (%v)",
-			packageName, namespace, len(csvBuilders), names)
-	}
-
-	return csvBuilders[0], nil
 }
 
 // waitForCatalogCSV polls the Subscription until OLM reports the CSV it installed.

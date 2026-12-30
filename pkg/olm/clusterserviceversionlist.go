@@ -100,6 +100,83 @@ func ListClusterServiceVersionWithNamePattern(
 	return finalCsvList, nil
 }
 
+// PackageCSVsExist reports whether at least one CSV whose name contains packageName exists in
+// namespace.
+func PackageCSVsExist(apiClient *clients.Settings, packageName, namespace string) (bool, error) {
+	csvs, err := ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+	if err != nil {
+		return false, fmt.Errorf("failed to list %q CSVs in namespace %q: %w",
+			packageName, namespace, err)
+	}
+
+	return len(csvs) > 0, nil
+}
+
+// PackageCSVsExistInAllNamespaces reports whether at least one CSV whose name contains
+// packageName exists anywhere in the cluster.
+func PackageCSVsExistInAllNamespaces(apiClient *clients.Settings, packageName string) (bool, error) {
+	csvs, err := listClusterServiceVersionWithNamePatternInAllNamespaces(apiClient, packageName)
+	if err != nil {
+		return false, fmt.Errorf("failed to list %q CSVs in all namespaces: %w", packageName, err)
+	}
+
+	return len(csvs) > 0, nil
+}
+
+// listClusterServiceVersionWithNamePatternInAllNamespaces returns a cluster-wide
+// clusterserviceversion inventory filtered by the name pattern.
+func listClusterServiceVersionWithNamePatternInAllNamespaces(
+	apiClient *clients.Settings,
+	namePattern string,
+	options ...metav1.ListOptions) ([]*ClusterServiceVersionBuilder, error) {
+	if namePattern == "" {
+		glog.V(100).Info(
+			"The namePattern field to filter out all relevant clusterserviceversion cannot be empty")
+
+		return nil, fmt.Errorf(
+			"the namePattern field to filter out all relevant clusterserviceversion cannot be empty")
+	}
+
+	notFilteredCsvList, err := ListClusterServiceVersionInAllNamespaces(apiClient, options...)
+	if err != nil {
+		glog.V(100).Infof("Failed to list all clusterserviceversions due to %s", err.Error())
+
+		return nil, err
+	}
+
+	var finalCsvList []*ClusterServiceVersionBuilder
+
+	for _, foundCsv := range notFilteredCsvList {
+		if strings.Contains(foundCsv.Definition.Name, namePattern) {
+			finalCsvList = append(finalCsvList, foundCsv)
+		}
+	}
+
+	return finalCsvList, nil
+}
+
+// UniquePackageCSV returns the only CSV whose name contains packageName in namespace. Multiple
+// matches make the installed state ambiguous and are reported as an error.
+func UniquePackageCSV(
+	apiClient *clients.Settings, packageName, namespace string) (*ClusterServiceVersionBuilder, error) {
+	csvs, err := ListClusterServiceVersionWithNamePattern(apiClient, packageName, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %q CSVs in namespace %q: %w",
+			packageName, namespace, err)
+	}
+	if len(csvs) != 1 {
+		names := make([]string, 0, len(csvs))
+		for _, csv := range csvs {
+			names = append(names, csv.Definition.Name)
+		}
+
+		return nil, fmt.Errorf("expected exactly one %q CSV in namespace %q, found %d (%v)",
+			packageName, namespace, len(csvs), names)
+	}
+
+	return csvs[0], nil
+}
+
 // ListClusterServiceVersionInAllNamespaces returns cluster-wide clusterserviceversion inventory.
 func ListClusterServiceVersionInAllNamespaces(
 	apiClient *clients.Settings,

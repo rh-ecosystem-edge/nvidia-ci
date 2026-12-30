@@ -3,7 +3,6 @@ package nvidiagpu
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiagpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
@@ -15,12 +14,12 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	corev1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	goclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -64,7 +63,8 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 })
 
 // prepareNFD installs or validates NFD according to NFD_INSTALL_OPERATOR. It rejects an
-// unclean or partial installation instead of attempting to repair it.
+// unclean or partial installation instead of attempting to repair it. NVIDIAGPU_CLEANUP gates
+// suite-owned cleanup; CleanupAfterInstall narrows operator teardown to an operator this run owns.
 func prepareNFD(ocpVersion string) {
 	DeferCleanup(func() error {
 		if cleanupAfterTest {
@@ -78,7 +78,8 @@ func prepareNFD(ocpVersion string) {
 }
 
 // prepareGPUOperator installs or validates the GPU Operator according to
-// NVIDIAGPU_INSTALL_OPERATOR. CR selection happens only after this common preflight.
+// NVIDIAGPU_INSTALL_OPERATOR. NVIDIAGPU_CLEANUP gates suite-owned cleanup; gpuOperatorOwned
+// narrows operator teardown to an operator this run owns. CR selection happens after preflight.
 func prepareGPUOperator() {
 
 	ensureNoGPUOperatorConfiguration()
@@ -119,30 +120,25 @@ func prepareGPUOperator() {
 func ensureNoGPUOperatorConfiguration() {
 
 	clusterPolicies := &nvidiagpuv1.ClusterPolicyList{}
-	err := inittools.APIClient.List(context.TODO(), clusterPolicies)
-	if err != nil && !missingKind(err) {
-		Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterPolicy objects: %v", err)
-	}
-	if err == nil {
-		Expect(clusterPolicies.Items).To(BeEmpty(), "ClusterPolicy objects already exist")
-	}
+	clusterPolicyResult, err := clients.ListResources(inittools.APIClient, clusterPolicies,
+		"ClusterPolicy objects")
+	Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterPolicy objects: %v", err)
+	Expect(clusterPolicyResult).To(SatisfyAny(Equal(clients.ResourceListEmpty), Equal(clients.ResourceListMissing)),
+		"ClusterPolicy objects already exist")
 
 	gpuClusters := &nvidiagpuv1alpha1.GPUClusterList{}
-	err = inittools.APIClient.List(context.TODO(), gpuClusters)
-	if err != nil && !missingKind(err) {
-		Expect(err).ToNot(HaveOccurred(), "Failed to list GPUCluster objects: %v", err)
-	}
-	if err == nil {
-		Expect(gpuClusters.Items).To(BeEmpty(), "GPUCluster objects already exist")
-	}
+	gpuClusterResult, err := clients.ListResources(inittools.APIClient, gpuClusters,
+		"GPUCluster objects")
+	Expect(err).ToNot(HaveOccurred(), "Failed to list GPUCluster objects: %v", err)
+	Expect(gpuClusterResult).To(SatisfyAny(Equal(clients.ResourceListEmpty), Equal(clients.ResourceListMissing)),
+		"GPUCluster objects already exist")
 
-	nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
-	if err != nil && !missingKind(err) {
-		Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)
-	}
-	if err == nil {
-		Expect(nvidiaDrivers).To(BeEmpty(), "NVIDIADriver objects already exist")
-	}
+	nvidiaDrivers := &nvidiagpuv1alpha1.NVIDIADriverList{}
+	nvidiaDriverResult, err := clients.ListResources(inittools.APIClient, nvidiaDrivers,
+		"NVIDIADriver objects")
+	Expect(err).ToNot(HaveOccurred(), "Failed to list NVIDIADriver objects: %v", err)
+	Expect(nvidiaDriverResult).To(SatisfyAny(Equal(clients.ResourceListEmpty), Equal(clients.ResourceListMissing)),
+		"NVIDIADriver objects already exist")
 }
 
 // gpuOperatorArtifactsExist reports whether any GPU Operator installation artifact exists.
@@ -209,16 +205,7 @@ func gpuOperatorSubscriptionExists() (bool, error) {
 }
 
 func gpuOperatorCSVsExist() (bool, error) {
-	allCSVs, err := olm.ListClusterServiceVersionInAllNamespaces(inittools.APIClient)
-	if err != nil {
-		return false, fmt.Errorf("failed to list GPU Operator CSVs in all namespaces: %w", err)
-	}
-	for _, csv := range allCSVs {
-		if strings.Contains(csv.Definition.Name, nvidiagpu.Package) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return olm.PackageCSVsExistInAllNamespaces(inittools.APIClient, nvidiagpu.Package)
 }
 
 func gpuOperatorDeploymentExists() (bool, error) {
@@ -235,8 +222,4 @@ func gpuOperatorDeploymentExists() (bool, error) {
 			nvidiagpu.OperatorDeployment, err)
 	}
 	return true, nil
-}
-
-func missingKind(err error) bool {
-	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
 }

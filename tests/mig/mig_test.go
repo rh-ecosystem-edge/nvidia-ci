@@ -79,8 +79,10 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 			// Register before fallible cleanup so a failed Expect still tears down
 			// GPU Operator resources (and still reports the NFD/pod failure).
 			defer mig.CleanupGPUOperatorResources(cleanupAfterTest, burn.Namespace)
-			err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
-			Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
+			if cleanupAfterTest {
+				err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
+				Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
+			}
 			if cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)

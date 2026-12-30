@@ -953,7 +953,11 @@ func clusterPolicyFlow() {
 		// and can be split into separate Its later via the exported helpers.
 		It("Validate DCGM metrics via OpenShift Monitoring", Label("nvidia-ci:gpu", "dcgm-monitoring"), func() {
 			burnTimeSec := mig.ReadBurnTime()
-			DeferCleanup(stopDCGMGPUBurn)
+			DeferCleanup(func() {
+				if cleanupAfterTest {
+					stopDCGMGPUBurn()
+				}
+			})
 			dcgm.RunDefaultThenCustomMetricsPhases(
 				dcgmGPUBurnWorkloadStatus, burnTimeSec, startDCGMGPUBurn, stopDCGMGPUBurn)
 		})
@@ -1061,8 +1065,8 @@ func dcgmGPUBurnWorkloadStatus() (dcgm.WorkloadStatus, error) {
 }
 
 // stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.
-// Confirmed absence is a no-op; lookup API failures fail cleanup so a skipped
-// AfterAll (cleanupAfterTest=false) cannot silently leave the workload behind.
+// Confirmed absence is a no-op; lookup API failures fail cleanup when it runs. The suite's
+// deferred call is intentionally skipped when cleanupAfterTest is false.
 func stopDCGMGPUBurn() {
 	By("Stop/delete gpu-burn pod for DCGM metrics test")
 	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)

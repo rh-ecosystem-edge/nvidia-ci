@@ -14,6 +14,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/testworkloads"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
+	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	corev1 "k8s.io/api/core/v1"
@@ -101,6 +102,9 @@ func gpuClusterFlow() {
 			testNamespace, err = testNamespace.Create()
 			Expect(err).ToNot(HaveOccurred(), "Failed to create namespace %q: %v", gpuClusterGPUNamespace, err)
 			DeferCleanup(func() error {
+				if !cleanupAfterTest {
+					return nil
+				}
 				return testNamespace.DeleteAndWait(2 * time.Minute)
 			})
 
@@ -157,6 +161,9 @@ func gpuClusterFlow() {
 				nvidiagpu.DynamicMIGFeatureGate, err)
 
 			DeferCleanup(func() error {
+				if !cleanupAfterTest {
+					return nil
+				}
 				By("Disable DynamicMIG on GPUCluster")
 				pulledBuilder, err := nvidiagpu.PullGPUCluster(inittools.APIClient, nvidiagpu.GPUClusterName)
 				if err != nil {
@@ -182,6 +189,9 @@ func gpuClusterFlow() {
 			testNamespace, err = testNamespace.Create()
 			Expect(err).ToNot(HaveOccurred(), "Failed to create namespace %q: %v", gpuClusterMIGNamespace, err)
 			DeferCleanup(func() error {
+				if !cleanupAfterTest {
+					return nil
+				}
 				return testNamespace.DeleteAndWait(2 * time.Minute)
 			})
 
@@ -263,7 +273,7 @@ func cleanupGPUClusterResources() error {
 	gpuCluster := &nvidiagpuv1alpha1.GPUCluster{}
 	err := inittools.APIClient.Get(context.TODO(),
 		types.NamespacedName{Name: nvidiagpu.GPUClusterName}, gpuCluster)
-	if err != nil && !missingKind(err) {
+	if err != nil && !clients.IsObjectNotFound(err) && !clients.IsKindNotServed(err) {
 		errs = append(errs, fmt.Errorf("failed to get GPUCluster %q during cleanup: %w",
 			nvidiagpu.GPUClusterName, err))
 	}
@@ -279,12 +289,14 @@ func cleanupGPUClusterResources() error {
 	}
 
 	By("Delete NVIDIADriver")
-	nvidiaDrivers, err := nvidiagpu.ListNVIDIADrivers(inittools.APIClient)
-	if err != nil && !missingKind(err) {
+	nvidiaDrivers := &nvidiagpuv1alpha1.NVIDIADriverList{}
+	nvidiaDriverResult, err := clients.ListResources(inittools.APIClient, nvidiaDrivers,
+		"NVIDIADriver objects")
+	if err != nil {
 		errs = append(errs, fmt.Errorf("failed to list NVIDIADriver objects during cleanup: %w", err))
 	}
-	if err == nil {
-		for _, nvidiaDriver := range nvidiaDrivers {
+	if nvidiaDriverResult == clients.ResourceListHasObjects {
+		for _, nvidiaDriver := range nvidiaDrivers.Items {
 			nvidiaDriverBuilder, pullErr := nvidiagpu.PullNVIDIADriver(inittools.APIClient, nvidiaDriver.Name)
 			if apierrors.IsNotFound(pullErr) {
 				continue

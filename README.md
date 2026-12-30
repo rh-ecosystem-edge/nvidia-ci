@@ -93,7 +93,7 @@ NVIDIA GPU Operator-specific parameters for the script are controlled by the fol
 - `NVIDIAGPU_DEPLOY_FROM_BUNDLE`: boolean flag to deploy GPU operator from bundle image with operator-sdk - Default value is false - _required when deploying from bundle_
 - `NVIDIAGPU_USE_GPUCLUSTER_CRD`: boolean flag that selects the `NVIDIADriver` and `GPUCluster` flow instead of `ClusterPolicy` - Default value is `false`
 - `NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL`: specific subscription channel to upgrade to from previous version.  _required when running operator-upgrade testcase_
-- `NVIDIAGPU_CLEANUP`: boolean flag to cleanup up resources created by testcase after testcase execution - Default value is true - _required only when cleanup is not needed_. See the known issue note in [Cleaning up leftover resources](#cleaning-up-leftover-resources) about automatic cleanup occasionally reporting a spurious NFD-related failure.
+- `NVIDIAGPU_CLEANUP`: controls suite-level cleanup of resources created by the testcase - Default value is `true`. When `true`, the test removes resources it created and uninstalls an operator only when the same run installed it; a pre-installed operator is kept. When `false`, suite-level cleanup is skipped. See the known issue note in [Cleaning up leftover resources](#cleaning-up-leftover-resources) about automatic cleanup occasionally reporting a spurious NFD-related failure - _required only when cleanup is not needed_.
 - `NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE`: custom certified-operators catalogsource index image for GPU package - _required when deploying fallback custom GPU catalogsource_
 - `NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH`: a JSON patch to apply to a default cluster policy from ALM examples, written according to
    [RFC 6902](http://tools.ietf.org/html/rfc6902) (also see [kubectl patch](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_patch/)) - _optional_
@@ -195,9 +195,11 @@ The test framework ensures that the GPU Operator deployment tests run before MPS
 
 #### Cleanup:
 
-`NVIDIAGPU_CLEANUP=true` cleans resources during the same run that installs the operators.
-A later run is not a cleanup mode. If an operator already exists, set its install flag to
-`false`; that later run reuses the operator and does not uninstall it.
+`NVIDIAGPU_CLEANUP=true` cleans resources created during the same run. It uninstalls an
+operator only when that same run installed it; a pre-existing operator is reused and kept.
+`NVIDIAGPU_CLEANUP=false` skips suite-level cleanup. A later run is not a cleanup mode. If an
+operator already exists, set its install flag to `false`; that later run reuses the operator
+and does not uninstall it.
 
 If an earlier run retained an operator, delete that operator manually before you run the
 deployment test again on the same cluster.
@@ -255,7 +257,7 @@ $ make run-mig-tests ARGS="-- --mixed.mig.instances='1,0,1,1' --mixed.mig.pod-de
 
 Set `NVIDIAGPU_CLEANUP=true` in the last MIG execution. This removes the MIG-owned
 `ClusterPolicy` and burn resources. It does not uninstall a GPU Operator that existed before
-the MIG execution.
+the MIG execution. `NVIDIAGPU_CLEANUP=false` skips this suite-level cleanup.
 
 ### Testing Time-Slicing with GPU Operator
 
@@ -333,10 +335,12 @@ the same invocation that deploys and configures the GPU Operator. Increase
 
 #### Cleanup
 
-With `NVIDIAGPU_CLEANUP=true`, suite teardown removes GPU Operator resources after the
-Ordered container finishes (including after DCGM when it ran under `gpu` /
-`nvidia-ci:gpu`). Temporary metrics RBAC objects use run-specific names and are removed
-by the test’s own `DeferCleanup`. See
+With `NVIDIAGPU_CLEANUP=true`, suite teardown removes resources created by this run after
+the Ordered container finishes (including after DCGM when it ran under `gpu` /
+`nvidia-ci:gpu`). It removes GPU Operator OLM resources only when this run installed the
+operator. Temporary metrics RBAC objects use run-specific names and are removed by the DCGM
+test’s own `DeferCleanup`. With `NVIDIAGPU_CLEANUP=false`, suite-level cleanup is skipped,
+while that DCGM-owned cleanup still runs. See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) if you left the
 operator installed with `NVIDIAGPU_CLEANUP=false`.
 
@@ -473,13 +477,15 @@ fails. Ordinary test runs skip this cleanup spec unless explicitly enabled.
 
 #### Removing the GPU Operator
 
-The test removes operator resources only when the same run installed the operator. Set
-`NVIDIAGPU_INSTALL_OPERATOR=false` or `NFD_INSTALL_OPERATOR=false` to reuse an existing
-operator. A run with an install flag set to `false` does not uninstall that operator.
+The test removes operator resources only when `NVIDIAGPU_CLEANUP=true` and the same run
+installed the operator. Set `NVIDIAGPU_INSTALL_OPERATOR=false` or
+`NFD_INSTALL_OPERATOR=false` to reuse an existing operator. A run with an install flag set to
+`false` does not uninstall that operator.
 
-The test always removes the custom resources that it created. Existing `ClusterPolicy`,
-`GPUCluster`, `NVIDIADriver`, and `NodeFeatureDiscovery` custom resources are not allowed
-before the test starts. Delete those resources manually before you run the test again.
+When `NVIDIAGPU_CLEANUP=true`, the test removes the custom resources that it created. Existing
+`ClusterPolicy`, `GPUCluster`, `NVIDIADriver`, and `NodeFeatureDiscovery` custom resources are
+not allowed before the test starts. When `NVIDIAGPU_CLEANUP=false`, suite-level cleanup is
+skipped. Delete retained resources manually before you run the test again.
 
 **Known issue**: `AfterAll`'s automatic cleanup (triggered when `NVIDIAGPU_CLEANUP=true`, the
 default) can occasionally report a spurious failure like `Error cleaning up NFD resources:
