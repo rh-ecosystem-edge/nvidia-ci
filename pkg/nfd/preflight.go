@@ -51,9 +51,8 @@ func CheckPreflight(apiClient *clients.Settings, installOperator bool) error {
 		InstallOperator: installOperator,
 		CustomResources: []deploy.CustomResourceCheck{
 			{
-				List:               &nfdv1.NodeFeatureDiscoveryList{},
-				Name:               "NodeFeatureDiscovery",
-				RequireKindOnReuse: true,
+				List: &nfdv1.NodeFeatureDiscoveryList{},
+				Name: "NodeFeatureDiscovery",
 			},
 		},
 	})

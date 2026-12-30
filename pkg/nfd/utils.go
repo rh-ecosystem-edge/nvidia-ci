@@ -31,10 +31,8 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 	}
 
 	installedOperator, err := deploy.ReuseInstalledOperator(apiClient, level, deploy.OLMInstallConfig{
-		PackageName:               Package,
-		Namespace:                 OperatorNamespace,
-		CSVSucceededCheckInterval: NFDOperatorCheckInterval,
-		CSVSucceededTimeout:       NFDOperatorTimeout,
+		PackageName: Package,
+		Namespace:   OperatorNamespace,
 	})
 	Expect(err).ToNot(HaveOccurred(), "Failed to load the installed NFD CSV: %v", err)
 	nfd.CleanupAfterInstall = false

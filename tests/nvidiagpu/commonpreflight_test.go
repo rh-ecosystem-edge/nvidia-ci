@@ -46,10 +46,9 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			To(Succeed(), "Failed to write OpenShift version report")
 
 		prepareNFD(ocpVersion)
-		prepareGPUOperator()
-
 		verifyNFDOperatorInstallation()
 		verifyNVIDIAPCIDevice()
+		prepareGPUOperator()
 	})
 
 	clusterPolicyFlow()

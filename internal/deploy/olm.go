@@ -228,21 +228,7 @@ func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 	if err != nil {
 		return result, err
 	}
-
-	csvCheckInterval := durationOrDefault(cfg.CSVSucceededCheckInterval, defaultCSVSucceededCheckInterval)
-	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
-
-	glog.V(logLevel).Infof("Waiting up to %s for installed CSV %q to reach the Succeeded phase",
-		csvTimeout, csvBuilder.Definition.Name)
-	if err := wait.CSVSucceeded(apiClient, csvBuilder.Definition.Name, cfg.Namespace, csvCheckInterval, csvTimeout); err != nil {
-		return result, fmt.Errorf("installed CSV %q in namespace %q did not succeed: %w",
-			csvBuilder.Definition.Name, cfg.Namespace, err)
-	}
-
-	csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
-	if err != nil {
-		return result, err
-	}
+	glog.V(logLevel).Infof("Reusing installed CSV %q in namespace %q", csvBuilder.Definition.Name, cfg.Namespace)
 	result.CSVBuilder = csvBuilder
 
 	almExamples, err := csvBuilder.GetAlmExamples()

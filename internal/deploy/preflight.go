@@ -12,8 +12,6 @@ import (
 type CustomResourceCheck struct {
 	List goclient.ObjectList
 	Name string
-	// RequireKindOnReuse rejects reuse when the API does not serve this custom resource kind.
-	RequireKindOnReuse bool
 }
 
 // OperatorPreflightConfig selects the CSV and custom resources to check before setup.
@@ -33,9 +31,6 @@ func CheckOperatorPreflight(apiClient *clients.Settings, cfg OperatorPreflightCo
 		}
 		if result == clients.ResourceListHasObjects {
 			return fmt.Errorf("%s objects already exist", resource.Name)
-		}
-		if result == clients.ResourceListMissing && !cfg.InstallOperator && resource.RequireKindOnReuse {
-			return fmt.Errorf("%s API is not served", resource.Name)
 		}
 	}
 
