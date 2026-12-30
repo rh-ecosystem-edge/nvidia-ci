@@ -76,10 +76,10 @@ type OLMInstallResult struct {
 func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	cfg OLMInstallConfig) (*OLMInstallResult, error) {
 	if cfg.DeployFromBundle && cfg.BundleImage == "" {
-		return nil, fmt.Errorf("OLMInstallConfig.BundleImage must not be empty")
+		return nil, fmt.Errorf("bundle image must be specified when installing from a bundle")
 	}
 	if !cfg.DeployFromBundle && cfg.Channel == "" {
-		return nil, fmt.Errorf("OLMInstallConfig.Channel must not be empty")
+		return nil, fmt.Errorf("subscription channel must be specified when installing from a catalog")
 	}
 
 	result := &OLMInstallResult{}
