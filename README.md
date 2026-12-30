@@ -401,9 +401,10 @@ owned that operator. A pre-installed operator is borrowed and remains installed.
 resources in place for inspection, set `NVIDIAGPU_CLEANUP=false`. See
 [Cleaning up leftover resources](#cleaning-up-leftover-resources) below.
 
-#### Testing dynamic MIG allocation with GPUCluster (`gpu-cluster-mig`)
+#### Testing dynamic MIG allocation with GPUCluster (`dra-dynamic-mig`)
 
-The `gpu-cluster-mig` testcase extends `gpu-cluster`: after the GPUCluster is ready, it enables
+The `dra-dynamic-mig` testcase extends the `nvidia-ci:gpu` GPUCluster smoke test: after the
+GPUCluster is ready, it enables
 the NVIDIA DRA driver's `DynamicMIG` feature gate
 (`GPUCluster.spec.draDriver.featureGates.DynamicMIG = true`) and allocates a MIG device through
 a `ResourceClaimTemplate` (`mig.nvidia.com` DeviceClass), then runs a VectorAdd workload against
@@ -430,7 +431,7 @@ fail when a prerequisite isn't met:
 - `DynamicMIG` is mutually exclusive with the driver's `MPSSupport`, `PassthroughSupport` and
   `NVMLDeviceHealthCheck` feature gates.
 
-Must be run together with `gpu-cluster` in the same invocation, since it reuses the GPUCluster
+Must be run together with `nvidia-ci:gpu` in the same invocation, since it reuses the GPUCluster
 that testcase creates:
 
 ```bash
@@ -438,7 +439,7 @@ $ export KUBECONFIG=/path/to/kubeconfig
 $ export DUMP_FAILED_TESTS=true
 $ export REPORTS_DUMP_DIR=/tmp/nvidia-ci-gpu-logs-dir
 $ export TEST_FEATURES="nvidiagpu"
-$ export TEST_LABELS='nvidia-ci:gpu,gpu-cluster-mig'
+$ export TEST_LABELS='nvidia-ci:gpu || dra-dynamic-mig'
 $ export NVIDIAGPU_USE_GPUCLUSTER_CRD=true
 $ export TEST_TRACE=true
 $ export VERBOSE_LEVEL=100

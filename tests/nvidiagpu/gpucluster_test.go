@@ -134,7 +134,7 @@ func gpuClusterFlow() {
 				workloadBuilder.Error())
 		})
 
-		It("Allocate a dynamically-partitioned MIG device with GPUCluster", Label("gpu-cluster-mig"), func() {
+		It("Allocate a dynamically-partitioned MIG device with GPUCluster", Label("dra-dynamic-mig"), func() {
 			By("Require ready NVIDIADriver and GPUCluster resources")
 			_ = requireReadyNVIDIADriver()
 			gpuClusterBuilder := requireReadyGPUCluster()
