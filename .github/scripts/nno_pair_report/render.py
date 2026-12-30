@@ -55,6 +55,26 @@ def scheduled_stability(builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def validation_label(pair: dict[str, Any], validation: str) -> str:
+    if validation == "signed":
+        return "Signed driver + GPUDirect"
+    if validation == "dynamic":
+        return "Dynamic driver + GPUDirect"
+
+    checks = pair.get("checks", {})
+    metrics = pair.get("metrics", {})
+    deployment = checks.get("nno_deployment") in {"passed", "failed"}
+    rdma_status = checks.get("rdma_shared_device")
+    standard_rdma = rdma_status in {"passed", "failed"} or (
+        rdma_status is None and any(
+            metrics.get(name) is not None for name in ("standard_bandwidth_gbps", "standard_message_rate_mpps")
+        )
+    )
+    if standard_rdma:
+        return "Precompiled deployment + standard RDMA" if deployment else "Precompiled standard RDMA"
+    return "Precompiled deployment" if deployment else "Precompiled driver"
+
+
 def mode_data(history: dict[str, Any], mode: str) -> dict[str, Any]:
     if history.get("schema_version") != 1 or not isinstance(history.get("builds"), list):
         raise ValueError("report history requires schema_version 1 and builds array")
@@ -69,8 +89,8 @@ def mode_data(history: dict[str, Any], mode: str) -> dict[str, Any]:
             pair_mode = "signed" if validation == "precompiled" else pair["mode"]
             if pair_mode != mode or validation not in ({"signed", "precompiled"} if mode == "signed" else {"dynamic"}):
                 continue
-            if pair_mode != pair["mode"] or pair.get("validation") != validation:
-                pair = {**pair, "mode": pair_mode, "validation": validation}
+            pair = {**pair, "mode": pair_mode, "validation": validation,
+                    "validation_label": validation_label(pair, validation)}
             image_target = re.search(
                 r"-((?:rhcos|rhel)\d+(?:\.\d+)+)-(amd64|arm64|ppc64le|s390x)$",
                 pair["driver_requested"].get("image", ""),
@@ -115,7 +135,7 @@ def render_explorer_html(data: dict[str, Any], label: str) -> str:
             .replace("__MATRIX_FILE__", html.escape(MATRIX_OUTPUT_NAMES[mode] + ".html"))
             .replace("__OTHER_LABEL__", html.escape("Signed DOCA/OFED" if other == "signed" else "Standard"))
             .replace("__VALIDATION_NOTE__", html.escape(
-                "Signed flows validate the requested driver on both RDMA workers and require GPUDirect RDMA. Historical precompiled results cover selection and deployment only. No cryptographic signature or Secure Boot check is recorded." if mode == "signed" else
+                "Signed flows validate the requested driver on both RDMA workers and require GPUDirect RDMA. Precompiled results show recorded deployment and standard RDMA coverage. No cryptographic signature or Secure Boot check is recorded." if mode == "signed" else
                 "Dynamic OFED pairs require GPUDirect RDMA to pass."
             ))
             .replace("__REPORT_DATA__", safe_report_data(data)))

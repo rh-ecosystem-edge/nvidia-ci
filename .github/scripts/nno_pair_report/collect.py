@@ -326,10 +326,17 @@ def _step_pair(
             default_ofed_versions.add(default_ofed)
 
         result_checks = result.get("checks", {})
+        is_gpudirect = "gpudirect" in str(result.get("step", "")).lower()
         if isinstance(result_checks, dict):
             for name, value in result_checks.items():
+                if family == "precompiled" and name == "rdma_shared_device" and not is_gpudirect:
+                    rdma_status = _step_check_status(value, status)
+                    if rdma_status in {"passed", "failed"}:
+                        current = pair["checks"].get(name, "planned")
+                        pair["checks"][name] = _combine_check_status(current, rdma_status)
+                    continue
                 if name in {"rdma_shared_device", "rdma_gpudirect"}:
-                    if "gpudirect" not in str(result.get("step", "")).lower():
+                    if not is_gpudirect:
                         continue
                     name = "rdma_gpudirect"
                 if name not in pair["checks"]:
@@ -385,9 +392,9 @@ def _step_pair(
         metrics = result.get("metrics", {})
         if isinstance(metrics, dict):
             is_standard_rdma = (
-                family == "standard" and isinstance(result_checks, dict)
+                isinstance(result_checks, dict)
                 and "rdma_shared_device" in result_checks
-                and "gpudirect" not in str(result.get("step", "")).lower()
+                and not is_gpudirect
             )
             for name, value in metrics.items():
                 if is_standard_rdma and name in {"bandwidth_gbps", "message_rate_mpps"}:
