@@ -77,26 +77,33 @@ def image_digest(image_id, selected=None):
     return qualified
 
 
-def verify_reports(artifact_dir, step, attempt, pair, selected):
-    driver = pair["driver_requested"]
-    tagged = metadata(driver["image"])
-    channel = nno_channel(tagged)
-    # Installer packaging is absent from ClusterVersion; retain release prereleases.
-    requested_version = strip_installer_suffix(pair["openshift_version"])
-    reports = [json.loads(path.read_text()) for path in artifact_dir.glob("nno-step-result-*.json")]
+def checked_reports(directory, step, attempt, image, channel):
+    reports = [json.loads(path.read_text()) for path in directory.glob("nno-step-result-*.json")]
     reports = [report for report in reports if report.get("step") == step and report.get("attempt") == attempt]
     if not reports:
         raise ValueError(f"no result for signed step {step}, attempt {attempt}")
     required = ["requested_driver_policy", "requested_driver_running",
                 "rdma_gpudirect" if step.endswith("gpudirect") else "nic_cluster_policy_ready"]
-    report_digests = set()
     for report in reports:
         if report.get("status") != "passed" or any(report.get("checks", {}).get(check) != "passed" for check in required):
             raise ValueError(f"signed step {step} did not pass all required driver/test checks")
         if not nno_version_matches(channel, report.get("nno_csv_version")):
             raise ValueError(f"installed NNO CSV {report.get('nno_csv_version')!r} does not match requested channel {channel}")
-        selection = report.get("precompiled_selection") or {}
-        if report.get("ocp_version") != requested_version or selection.get("pull_spec") != driver["image"]:
+        if (report.get("precompiled_selection") or {}).get("pull_spec") != image:
+            raise ValueError("result does not prove the requested exact OCP version and image")
+    return reports
+
+
+def verify_reports(artifact_dir, step, attempt, pair, selected):
+    driver = pair["driver_requested"]
+    tagged = metadata(driver["image"])
+    # Installer packaging is absent from ClusterVersion; retain release prereleases.
+    requested_version = strip_installer_suffix(pair["openshift_version"])
+    reports = checked_reports(artifact_dir, step, attempt, driver["image"], nno_channel(tagged))
+    report_digests = set()
+    for report in reports:
+        selection = report["precompiled_selection"]
+        if report.get("ocp_version") != requested_version:
             raise ValueError("result does not prove the requested exact OCP version and image")
         for requested, observed in [("kernel", "kernel_version"), ("architecture", "architecture")]:
             if selection.get(observed) != tagged[requested] or driver.get(requested, selection[observed]) != selection[observed]:
@@ -121,21 +128,42 @@ def verify(artifact_dir, step, attempt, request, workers, selected=None):
     return worker_digests
 
 
-if __name__ == "__main__":
-    try:
-        shared = Path(os.environ["SHARED_DIR"])
+def verify_prepared(directory, step, attempt, image, workers):
+    reports = checked_reports(directory, step, attempt, image, nno_channel(metadata(image)))
+    observed = read_worker_image_ids(directory, step, attempt, image, workers)
+    # Match the runtime ID from the daily handoff without interpreting a bare ID as a digest.
+    reported_ids = {(report.get("configured_ofed_driver") or {}).get("image_id") for report in reports}
+    worker_ids = set(observed)
+    if len(worker_ids) != 1 or worker_ids != reported_ids or not all(
+            isinstance(image_id, str) and image_id.strip() for image_id in worker_ids):
+        raise ValueError("reports and both workers must agree on the running driver image ID")
+    return worker_ids.pop()
+
+
+def verify_from_env(args):
+    if args and args not in (["--preflight", "deploy"], ["--preflight", "gpudirect"]):
+        raise ValueError("expected --preflight deploy|gpudirect or no arguments")
+
+    shared = Path(os.environ["SHARED_DIR"])
+    prepared = os.environ.get("NNO_USE_PREPARED_OFED") == "true"
+    if prepared:
+        image = (shared / "nno-precompiled-pullspec").read_text().strip()
+        if os.environ["NVIDIANETWORK_OFED_DRIVER_PULLSPEC"] != image:
+            raise ValueError("runner image does not match the prepared OFED handoff")
+        if args:
+            print(nno_channel(metadata(image)))
+            return
+    else:
         request = json.loads((shared / "nno-doca2-signed-request.json").read_text())
         pair = request["pairs"][0]
-        tagged = metadata(pair["driver_requested"]["image"])
+        image = pair["driver_requested"]["image"]
+        tagged = metadata(image)
         channel = nno_channel(tagged)
-        if (shared / "dpf-openshift-version").read_text().strip() != pair["openshift_version"] or \
-                (shared / "ofed-pullspec").read_text().strip() != pair["driver_requested"]["image"]:
+        if ((shared / "dpf-openshift-version").read_text().strip() != pair["openshift_version"] or
+                (shared / "ofed-pullspec").read_text().strip() != image):
             raise ValueError("shared handoff does not match the normalized request")
         selected = selected_image(shared, request)
-        args = sys.argv[1:]
-        if args[:1] == ["--preflight"]:
-            if args[1:] not in (["deploy"], ["gpudirect"]):
-                raise ValueError("expected --preflight deploy|gpudirect")
+        if args:
             if compact_ofed_re.fullmatch(tagged["version"]):
                 if selected is None:
                     if args[1] != "deploy":
@@ -144,12 +172,30 @@ if __name__ == "__main__":
                 print(channel, digest(selected["manifest_digest"]), digest(selected["config_digest"]))
             else:
                 print(channel)
-            sys.exit(0)
+            return
         if os.environ.get("NVIDIANETWORK_SUBSCRIPTION_CHANNEL") != channel:
             raise ValueError("NNO subscription channel does not match the staging driver release")
-        verify(os.environ["ARTIFACT_DIR"], os.environ["NNO_STEP_NAME"], os.environ["NNO_STEP_ATTEMPT"], request,
-               [os.environ["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"], os.environ["NVIDIANETWORK_RDMA_SERVER_HOSTNAME"]], selected)
+
+    directory = Path(os.environ["ARTIFACT_DIR"])
+    attempt = os.environ["NNO_STEP_ATTEMPT"]
+    workers = [os.environ["NVIDIANETWORK_RDMA_CLIENT_HOSTNAME"], os.environ["NVIDIANETWORK_RDMA_SERVER_HOSTNAME"]]
+    step = os.environ["NNO_STEP_NAME"]
+    if prepared:
+        image_id = verify_prepared(directory, step, attempt, image, workers)
+        handoff = shared / "nno-precompiled-deployed.json"
+        deployed = {"attempt": attempt, "pull_spec": image, "image_id": image_id}
+        if step.endswith("-deploy"):
+            handoff.write_text(json.dumps(deployed) + "\n")
+        elif json.loads(handoff.read_text()) != deployed:
+            raise ValueError("GPUDirect did not use the OFED image ID verified at deployment for this attempt")
+    else:
+        verify(directory, step, attempt, request, workers, selected)
+    print("Signed DOCA2 step has passing driver evidence on both RDMA workers and test results")
+
+
+if __name__ == "__main__":
+    try:
+        verify_from_env(sys.argv[1:])
     except (KeyError, IndexError, TypeError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"signed DOCA2 result error: {error_message(error)}", file=sys.stderr)
         sys.exit(1)
-    print("Signed DOCA2 step has passing driver evidence on both RDMA workers and test results")

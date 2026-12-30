@@ -2057,7 +2057,9 @@ func prepareDailyOFEDDigest(image, architecture string) error {
 }
 
 func explicitOFEDManifestDigest(selected *nvidianetwork.OFEDImage) (string, error) {
-	if os.Getenv("NNO_STEP_NAME") != nnoStepPrecompiled || !selected.RequiresManifestDigest() {
+	step := os.Getenv("NNO_STEP_NAME")
+	if !selected.RequiresManifestDigest() || (step != nnoStepPrecompiled &&
+		step != nnoStepPrecompiled+"-deploy" && step != nnoStepPrecompiled+"-gpudirect") {
 		return os.Getenv(signedDriverManifestDigestEnv), nil
 	}
 
