@@ -219,8 +219,7 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	return result, nil
 }
 
-// ReuseInstalledOperator validates and returns an already installed operator. It does not
-// create or mutate OLM resources, so callers can preserve a pre-installed operator at cleanup.
+// ReuseInstalledOperator loads an existing operator's CSV and alm-examples without changing OLM resources.
 func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 	cfg OLMInstallConfig) (*OLMInstallResult, error) {
 	result := &OLMInstallResult{}
@@ -230,29 +229,8 @@ func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
 		return result, err
 	}
 
-	deploymentCreationCheckInterval := durationOrDefault(cfg.DeploymentCreationCheckInterval, defaultDeploymentCreationCheckInterval)
-	deploymentCreationTimeout := durationOrDefault(cfg.DeploymentCreationTimeout, defaultDeploymentCreationTimeout)
-	deploymentReadyTimeout := durationOrDefault(cfg.DeploymentReadyTimeout, defaultDeploymentReadyTimeout)
 	csvCheckInterval := durationOrDefault(cfg.CSVSucceededCheckInterval, defaultCSVSucceededCheckInterval)
 	csvTimeout := durationOrDefault(cfg.CSVSucceededTimeout, defaultCSVSucceededTimeout)
-
-	glog.V(logLevel).Infof("Waiting up to %s for installed Deployment %q in namespace %q",
-		deploymentCreationTimeout, cfg.DeploymentName, cfg.Namespace)
-	if !wait.DeploymentCreated(apiClient, cfg.DeploymentName, cfg.Namespace,
-		deploymentCreationCheckInterval, deploymentCreationTimeout) {
-		return result, fmt.Errorf("timed out waiting for installed Deployment %q in namespace %q",
-			cfg.DeploymentName, cfg.Namespace)
-	}
-
-	operatorDeployment, err := deployment.Pull(apiClient, cfg.DeploymentName, cfg.Namespace)
-	if err != nil {
-		return result, fmt.Errorf("failed to pull Deployment %q in namespace %q: %w",
-			cfg.DeploymentName, cfg.Namespace, err)
-	}
-	if !operatorDeployment.IsReady(deploymentReadyTimeout) {
-		return result, fmt.Errorf("installed deployment %q in namespace %q did not become ready within %s",
-			cfg.DeploymentName, cfg.Namespace, deploymentReadyTimeout)
-	}
 
 	glog.V(logLevel).Infof("Waiting up to %s for installed CSV %q to reach the Succeeded phase",
 		csvTimeout, csvBuilder.Definition.Name)

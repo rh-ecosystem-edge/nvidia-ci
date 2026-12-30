@@ -47,16 +47,12 @@ func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVer
 	Expect(artifactsExist).To(BeTrue(),
 		"NFD_INSTALL_OPERATOR is false, but no existing NFD operator installation was found")
 	installedOperator, err := deploy.ReuseInstalledOperator(apiClient, level, deploy.OLMInstallConfig{
-		PackageName:                     Package,
-		Namespace:                       OperatorNamespace,
-		DeploymentName:                  OperatorDeploymentName,
-		DeploymentCreationCheckInterval: NFDOperatorCheckInterval,
-		DeploymentCreationTimeout:       NFDOperatorTimeout,
-		DeploymentReadyTimeout:          NFDOperatorTimeout,
-		CSVSucceededCheckInterval:       NFDOperatorCheckInterval,
-		CSVSucceededTimeout:             NFDOperatorTimeout,
+		PackageName:               Package,
+		Namespace:                 OperatorNamespace,
+		CSVSucceededCheckInterval: NFDOperatorCheckInterval,
+		CSVSucceededTimeout:       NFDOperatorTimeout,
 	})
-	Expect(err).ToNot(HaveOccurred(), "The existing NFD operator is not ready: %v", err)
+	Expect(err).ToNot(HaveOccurred(), "Failed to load the installed NFD CSV: %v", err)
 	nfd.CleanupAfterInstall = false
 	Expect(DeployCRInstanceFromCSV(apiClient, installedOperator.CSVBuilder.Definition.Name)).To(Succeed(),
 		"Failed to configure the existing NFD operator with a test-owned custom resource")
