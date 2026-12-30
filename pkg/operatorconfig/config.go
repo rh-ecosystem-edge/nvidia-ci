@@ -10,6 +10,8 @@ type CustomConfig struct {
 
 	CustomCatalogSource string
 	CatalogSource       string
+	// ConfigurationOwned permits cleanup after preflight finds no NodeFeatureDiscovery object.
+	ConfigurationOwned  bool
 	CleanupAfterInstall bool
 }
 
@@ -22,6 +24,7 @@ func NewCustomConfig() *CustomConfig {
 
 		CustomCatalogSource: UndefinedValue,
 		CatalogSource:       UndefinedValue,
+		ConfigurationOwned:  false,
 		CleanupAfterInstall: false,
 	}
 }

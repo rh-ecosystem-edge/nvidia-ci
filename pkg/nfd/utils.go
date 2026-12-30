@@ -16,36 +16,20 @@ import (
 	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
 )
 
-// EnsureNFDIsInstalled installs or validates NFD according to installOperator. It rejects an
-// existing NFD CR and never repairs a partial operator installation.
+// EnsureNFDIsInstalled installs or reuses NFD according to installOperator. It rejects existing
+// NodeFeatureDiscovery objects and uses a CSV as evidence of an operator installation.
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
 	level glog.Level, installOperator bool) {
+	Expect(CheckPreflight(apiClient, installOperator)).To(Succeed(), "NFD preflight failed")
+	nfd.ConfigurationOwned = true
 
 	if installOperator {
-		noConfigurationExists, err := NoConfigurationExists(apiClient)
-		Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
-		Expect(noConfigurationExists).To(BeTrue(), "An NFD custom resource already exists")
-	} else {
-		configurationExists, err := ConfigurationExists(apiClient)
-		Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD configuration: %v", err)
-		Expect(configurationExists).To(BeFalse(), "An NFD custom resource already exists")
-	}
-
-	artifactsExist, err := InstallationArtifactsExist(apiClient)
-	Expect(err).ToNot(HaveOccurred(), "Failed to inspect the NFD operator installation: %v", err)
-
-	if installOperator {
-		Expect(artifactsExist).To(BeFalse(),
-			"NFD_INSTALL_OPERATOR is true, but an existing NFD operator installation was found; the setup is not clean")
-
 		nfd.CleanupAfterInstall = true
 		resolveNFDInstallationSource(apiClient, nfd, level)
 		DeployNFDOperatorWithRetries(apiClient, nfd, level, ocpVersion)
 		return
 	}
 
-	Expect(artifactsExist).To(BeTrue(),
-		"NFD_INSTALL_OPERATOR is false, but no existing NFD operator installation was found")
 	installedOperator, err := deploy.ReuseInstalledOperator(apiClient, level, deploy.OLMInstallConfig{
 		PackageName:               Package,
 		Namespace:                 OperatorNamespace,

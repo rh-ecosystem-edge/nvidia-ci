@@ -175,7 +175,6 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 	nvidiaNetworkConfig = nvidianetworkconfig.NewNvidiaNetworkConfig()
 
 	Context("DeployNNO", Label("deploy-nno-with-dtk"), func() {
-		nfdSetupStarted := false
 
 		BeforeAll(func() {
 			if nvidiaNetworkConfig.CleanupDriversOnly {
@@ -567,7 +566,6 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 			}
 
-			nfdSetupStarted = true
 			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, networkparams.LogLevel, nfdConfig.InstallOperator)
 
 			// After NFD is installed, we can network operator enabled worker node architecture
@@ -660,7 +658,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 
-			if nfdSetupStarted && !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
+			if nfdInstance.ConfigurationOwned && !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
 				cleanupAfterTest {
 				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)

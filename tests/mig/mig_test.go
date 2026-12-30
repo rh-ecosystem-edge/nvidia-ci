@@ -84,7 +84,7 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 				err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
 				Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
 			}
-			if cleanupAfterTest {
+			if cleanupAfterTest && nfdInstance.ConfigurationOwned {
 				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}

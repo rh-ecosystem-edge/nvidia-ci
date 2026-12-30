@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	nfdv1 "github.com/openshift/cluster-nfd-operator/api/v1"
+	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 )
@@ -40,4 +41,20 @@ func NoConfigurationExists(apiClient *clients.Settings) (bool, error) {
 // Subscription-only failed catalog install.
 func InstallationArtifactsExist(apiClient *clients.Settings) (bool, error) {
 	return olm.PackageCSVsExist(apiClient, Package, OperatorNamespace)
+}
+
+// CheckPreflight checks NFD custom resource instances and CSV presence before setup.
+func CheckPreflight(apiClient *clients.Settings, installOperator bool) error {
+	return deploy.CheckOperatorPreflight(apiClient, deploy.OperatorPreflightConfig{
+		PackageName:     Package,
+		CSVNamespace:    OperatorNamespace,
+		InstallOperator: installOperator,
+		CustomResources: []deploy.CustomResourceCheck{
+			{
+				List:               &nfdv1.NodeFeatureDiscoveryList{},
+				Name:               "NodeFeatureDiscovery",
+				RequireKindOnReuse: true,
+			},
+		},
+	})
 }
