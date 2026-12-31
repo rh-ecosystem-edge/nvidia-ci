@@ -4,6 +4,7 @@ Shared HTML building utilities for CI dashboards.
 
 import html
 import re
+from collections.abc import Callable
 from typing import List, Dict, Any
 from urllib.parse import urlparse
 from datetime import datetime, timezone
@@ -118,7 +119,10 @@ def build_history_bar(
     results: List[Dict[str, Any]],
     title: str,
     success_key: str = "test_status",
-    success_value: str = "SUCCESS"
+    success_value: str = "SUCCESS",
+    *,
+    date_label: str = "Last Job Date:",
+    link_attributes: Callable[[str], str] | None = None,
 ) -> str:
     """
     Build a history bar showing test result squares (success/failure/aborted).
@@ -128,6 +132,8 @@ def build_history_bar(
         title: Title to display above the history bar
         success_key: Key in result dict to check for status
         success_value: Value that indicates success
+        date_label: Label for the most recent run date
+        link_attributes: Function that returns HTML attributes for a run URL
 
     Returns:
         HTML string containing the history bar
@@ -151,7 +157,7 @@ def build_history_bar(
   </div>
   <div class="history-bar-inner history-bar-outer">
     <div style="margin-top: 5px;">
-      <strong>Last Job Date:</strong> {last_date}
+      <strong>{html.escape(date_label)}</strong> {last_date}
     </div>
     """
 
@@ -169,9 +175,10 @@ def build_history_bar(
         ).strftime("%Y-%m-%d %H:%M:%S UTC")
 
         prow_url = result.get("prow_job_url", "#")
+        attributes = link_attributes(prow_url) if link_attributes else ""
         history_html += f"""
     <div class='history-square {status_class}'
-         data-url='{html.escape(prow_url, quote=True)}'
+         data-url='{html.escape(prow_url, quote=True)}'{attributes}
          onclick='window.open(this.dataset.url, "_blank")'>
          <span class="history-square-tooltip">
           Status: {status} | Timestamp: {timestamp_str}

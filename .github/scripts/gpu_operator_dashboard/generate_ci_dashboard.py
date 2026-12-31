@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from common.utils import logger
 from common.templates import load_template
-from common.html_builders import build_toc, build_notes
+from common.html_builders import build_history_bar, build_toc, build_notes
 from common.validation import has_valid_semantic_versions
 from operator_run_pages import must_gather
 from gpu_operator_dashboard.fetch_ci_data import (
@@ -268,49 +268,12 @@ def build_bundle_info(
     *,
     publication_builds: Optional[Set[str]] = None,
 ) -> str:
-    """
-    Build a small HTML snippet that displays info about GPU bundle statuses
-    (shown in a 'history-bar' with colored squares).
-    """
-    if not bundle_results:
-        return ""
-    sorted_bundles = sorted(
-        bundle_results, key=lambda r: int(r["job_timestamp"]), reverse=True)
-    leftmost_bundle = sorted_bundles[0]
-    last_bundle_date = datetime.fromtimestamp(int(
-        leftmost_bundle["job_timestamp"]), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    bundle_html = f"""
-  <div class="section-label">
-    <strong>From main branch (OLM bundle)</strong>
-  </div>
-  <div class="history-bar-inner history-bar-outer">
-    <div style="margin-top: 5px;">
-      <strong>Last Bundle Job Date:</strong> {last_bundle_date}
-    </div>
-    """
-    for bundle in sorted_bundles:
-        status = bundle.get("test_status", "Unknown").upper()
-        if status == "SUCCESS":
-            status_class = "history-success"
-        elif status == "FAILURE":
-            status_class = "history-failure"
-        else:
-            status_class = "history-aborted"
-        bundle_timestamp = datetime.fromtimestamp(
-            int(bundle["job_timestamp"]), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        run_attributes = published_run_attributes(bundle["prow_job_url"], publication_builds)
-        prow_url = html.escape(bundle["prow_job_url"], quote=True)
-        bundle_html += f"""
-    <div class='history-square {status_class}'
-         data-url='{prow_url}'{run_attributes}
-         onclick='window.open(this.dataset.url, "_blank")'>
-         <span class="history-square-tooltip">
-          Status: {status} | Timestamp: {bundle_timestamp}
-         </span>
-    </div>
-        """
-    bundle_html += "</div>"
-    return bundle_html
+    return build_history_bar(
+        bundle_results,
+        "From main branch (OLM bundle)",
+        date_label="Last Bundle Job Date:",
+        link_attributes=lambda prow_url: published_run_attributes(prow_url, publication_builds),
+    )
 
 
 def main():
