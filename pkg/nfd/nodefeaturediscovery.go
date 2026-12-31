@@ -123,6 +123,18 @@ func Pull(apiClient *clients.Settings, name, namespace string) (*Builder, error)
 	return &builder, nil
 }
 
+// NoConfigurationExists reports whether no NodeFeatureDiscovery instance exists. A missing
+// NodeFeatureDiscovery CRD also means that no configuration exists.
+func NoConfigurationExists(apiClient *clients.Settings) (bool, error) {
+	result, err := clients.ListResources(apiClient, &nfdv1.NodeFeatureDiscoveryList{},
+		"NFD custom resources")
+	if err != nil {
+		return false, err
+	}
+
+	return result != clients.ResourceListHasObjects, nil
+}
+
 // Exists checks whether the given NodeFeatureDiscovery exists.
 func (builder *Builder) Exists() bool {
 	if valid, _ := builder.validate(); !valid {

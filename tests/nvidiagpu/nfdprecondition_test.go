@@ -17,6 +17,20 @@ func verifyNFDOperatorInstallation() {
 		inittools.GeneralConfig.WorkerLabelMap, gpuparams.GpuLogLevel)
 }
 
+// prepareNFD installs or reuses NFD according to NFD_INSTALL_OPERATOR. NVIDIAGPU_CLEANUP gates
+// suite-owned cleanup; CleanupAfterInstall narrows operator teardown to an operator this run owns.
+func prepareNFD(ocpVersion string) {
+	DeferCleanup(func() error {
+		if cleanupAfterTest && nfdInstance.ConfigurationOwned {
+			return nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
+		}
+		return nil
+	})
+
+	nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion,
+		gpuparams.GpuLogLevel, nfdConfig.InstallOperator)
+}
+
 func verifyNVIDIAPCIDevice() bool {
 
 	By("Require an NVIDIA PCI device discovered by NFD")

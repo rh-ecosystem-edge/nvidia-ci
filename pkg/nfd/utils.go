@@ -7,6 +7,7 @@ import (
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2" //nolint:staticcheck
 	. "github.com/onsi/gomega"    //nolint:staticcheck
+	nfdv1 "github.com/openshift/cluster-nfd-operator/api/v1"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/deploy"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
@@ -20,7 +21,14 @@ import (
 // NodeFeatureDiscovery objects and uses a CSV as evidence of an operator installation.
 func EnsureNFDIsInstalled(apiClient *clients.Settings, nfd *CustomConfig, ocpVersion string,
 	level glog.Level, installOperator bool) {
-	Expect(CheckPreflight(apiClient, installOperator)).To(Succeed(), "NFD preflight failed")
+	Expect(deploy.CheckOperatorState(apiClient, deploy.OperatorStateRequirements{
+		PackageName:     Package,
+		CSVNamespace:    OperatorNamespace,
+		InstallOperator: installOperator,
+		CustomResources: []deploy.CustomResourceCheck{
+			{List: &nfdv1.NodeFeatureDiscoveryList{}, Name: "NodeFeatureDiscovery"},
+		},
+	})).To(Succeed(), "NFD operator state check failed")
 	nfd.ConfigurationOwned = true
 
 	if installOperator {

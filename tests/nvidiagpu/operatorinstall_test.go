@@ -3,6 +3,8 @@ package nvidiagpu
 import (
 	"fmt"
 
+	nvidiagpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	nvidiagpuv1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/golang/glog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -13,6 +15,50 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 )
+
+var (
+	gpuOperatorInstallResult *deploy.OLMInstallResult
+	gpuOperatorOwned         bool
+)
+
+// prepareGPUOperator installs or validates the GPU Operator according to
+// NVIDIAGPU_INSTALL_OPERATOR. NVIDIAGPU_CLEANUP gates suite-owned cleanup; gpuOperatorOwned
+// narrows operator teardown to an operator this run owns. CR selection happens after the state check.
+func prepareGPUOperator() {
+	Expect(deploy.CheckOperatorState(inittools.APIClient, deploy.OperatorStateRequirements{
+		PackageName:     nvidiagpu.Package,
+		CSVNamespace:    "",
+		InstallOperator: nvidiaGPUConfig.InstallOperator,
+		CustomResources: []deploy.CustomResourceCheck{
+			{List: &nvidiagpuv1.ClusterPolicyList{}, Name: "ClusterPolicy"},
+			{List: &nvidiagpuv1alpha1.GPUClusterList{}, Name: "GPUCluster"},
+			{List: &nvidiagpuv1alpha1.NVIDIADriverList{}, Name: "NVIDIADriver"},
+		},
+	})).To(Succeed(), "GPU Operator state check failed")
+
+	if nvidiaGPUConfig.InstallOperator {
+		gpuOperatorOwned = true
+		DeferCleanup(func() error {
+			if cleanupAfterTest && gpuOperatorOwned {
+				return cleanupOLMResources()
+			}
+			return nil
+		})
+
+		gpuOperatorInstallResult = installGPUOperator(nvidiaGPUConfig, false)
+		return
+	}
+
+	gpuOperatorOwned = false
+	DeferCleanup(func() error {
+		if cleanupAfterTest && gpuOperatorOwned {
+			return cleanupOLMResources()
+		}
+		return nil
+	})
+
+	gpuOperatorInstallResult = installGPUOperator(nvidiaGPUConfig, true)
+}
 
 func installGPUOperator(cfg *nvidiagpuconfig.NvidiaGPUConfig, reuseInstalled bool) *deploy.OLMInstallResult {
 

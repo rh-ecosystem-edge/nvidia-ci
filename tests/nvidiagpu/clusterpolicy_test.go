@@ -123,7 +123,7 @@ func clusterPolicyFlow() {
 			}
 
 			// Register flow-owned cleanup as soon as cleanupAfterTest is known. The
-			// parent preflight owns NFD and GPU Operator cleanup; this flow owns only
+			// parent suite owns NFD and GPU Operator cleanup; this flow owns only
 			// ClusterPolicy and a ScaleCluster MachineSet.
 			if cleanupAfterTest {
 				DeferCleanup(cleanupClusterPolicy)
