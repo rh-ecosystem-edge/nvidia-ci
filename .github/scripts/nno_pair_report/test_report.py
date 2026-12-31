@@ -870,19 +870,18 @@ globalThis.fetch = () => Promise.resolve(response);
 const indexLink = {hidden: true};
 globalThis.document = {
   querySelector: selector => selector === "[data-operator-runs-index]" ? indexLink : null,
-  querySelectorAll: selector => selector === "[data-published-run-id]" ? [decorated, bundle, unpublishedBundle] : [],
+  querySelectorAll: selector => {
+    if (selector !== "[data-published-run-id], [data-published-bundle-run-ids]") return [];
+    return [decorated, bundle, unpublishedBundle];
+  },
   createElement: () => element(),
 };
 const decorated = element();
 decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
 const bundle = element();
-const bundleRow = {hidden: true};
-bundle.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
-bundle.closest = () => bundleRow;
+bundle.dataset = {publishedBundleRunIds: "789 456", publishedRunOperator: "gpu"};
 const unpublishedBundle = element();
-const unpublishedRow = {hidden: true};
-unpublishedBundle.dataset = {publishedRunId: "789", publishedRunOperator: "gpu"};
-unpublishedBundle.closest = () => unpublishedRow;
+unpublishedBundle.dataset = {publishedBundleRunIds: "123 789", publishedRunOperator: "gpu"};
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function test() {
@@ -914,15 +913,16 @@ async function test() {
   if (indexLink.hidden) throw new Error("expected the all-runs link to be visible");
 
   publishedRuns = null;
-  response = {status: 200, ok: true, json: async () => ({456: {operator: "gpu"}})};
+  response = {status: 200, ok: true, json: async () => ({123: {operator: "nno"}, 456: {operator: "gpu"}})};
   const otherOperator = element();
-  addPublishedRunLink(otherOperator, "123");
+  addPublishedRunLink(otherOperator, "456");
   decoratePublishedRunLinks();
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
   assertLink(decorated, "runs/gpu/456/");
   assertLink(bundle, "runs/gpu/456/");
-  if (bundleRow.hidden || !unpublishedRow.hidden) throw new Error("expected only the published bundle row to show");
+  if (bundle.children[0].children[1].textContent !== "View bundle configuration") throw new Error("expected a bundle label");
+  if (unpublishedBundle.children[0]?.children.length) throw new Error("expected no unavailable bundle link");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};

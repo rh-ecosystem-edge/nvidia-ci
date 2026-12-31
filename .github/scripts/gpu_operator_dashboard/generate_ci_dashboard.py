@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 
 from common.utils import logger
 from common.templates import load_template
-from common.html_builders import build_history_bar, build_notes, build_toc, format_job_timestamp
+from common.html_builders import build_history_bar, build_notes, build_toc
 from common.validation import has_valid_semantic_versions
 from operator_run_pages import must_gather
 from gpu_operator_dashboard.fetch_ci_data import (
-    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_ABORTED, STATUS_FAILURE, STATUS_SUCCESS)
+    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_ABORTED)
 
 
 DEFAULT_TITLE = "Test Matrix: NVIDIA GPU Operator on Red Hat OpenShift"
@@ -60,8 +60,10 @@ def sort_ocp_minor_versions(ocp_keys: List[str]) -> List[str]:
     )
 
 
-def published_run_attributes(prow_job_url: str, publication_builds: Optional[Set[str]]) -> str:
-    """Mark an eligible report result and add its path to the publication manifest."""
+def publication_candidate(
+    prow_job_url: str, publication_builds: Optional[Set[str]]
+) -> must_gather.Build | None:
+    """Return an eligible build and add its path to the publication manifest."""
     candidate = (
         prow_job_url
         .removeprefix(must_gather.PROW_URL)
@@ -71,22 +73,26 @@ def published_run_attributes(prow_job_url: str, publication_builds: Optional[Set
     try:
         build = must_gather.parse_build(candidate, "gpu")
     except ValueError:
-        return ""
+        return None
     if build.path != candidate:
-        return ""
+        return None
     if publication_builds is not None:
         publication_builds.add(build.path)
-    return f' data-published-run-id="{build.id}" data-published-run-operator="gpu"'
+    return build
 
 
-def gpu_version_link(version: str, prow_job_url: str, status: str) -> str:
-    style = ""
-    if status == STATUS_SUCCESS:
-        style = ' class="success-link"'
-    elif status == STATUS_FAILURE:
-        style = ' class="failed-link"'
-        version += " (Failed)"
-    return f'<a href="{html.escape(prow_job_url, quote=True)}" target="_blank"{style}>{html.escape(version)}</a>'
+def bundle_candidates(
+    results: List[Dict[str, Any]], publication_builds: Optional[Set[str]]
+) -> dict[tuple[str, str], list[str]]:
+    """Index bundle builds by exact OpenShift and GPU Operator versions, newest first."""
+    by_version: dict[tuple[str, str], list[str]] = {}
+    for result in sorted(results, key=lambda row: int(row["job_timestamp"]), reverse=True):
+        build = publication_candidate(result["prow_job_url"], publication_builds)
+        if build is not None:
+            version = result.get(GPU_OPERATOR_VERSION, "").split("(", 1)[0].strip()
+            key = (result.get(OCP_FULL_VERSION, ""), version)
+            by_version.setdefault(key, []).append(build.id)
+    return by_version
 
 
 def generate_test_matrix(
@@ -138,8 +144,9 @@ def generate_test_matrix(
             regular_results,
             show_driver_branch,
             publication_builds=publication_builds,
+            bundle_builds=bundle_candidates(bundle_results, publication_builds),
         )
-        bundle_info_html = build_bundle_info(bundle_results, publication_builds=publication_builds)
+        bundle_info_html = build_bundle_info(bundle_results)
         table_block = main_table_template
         table_block = table_block.replace("{ocp_key}", ocp_key)
         table_block = table_block.replace("{table_rows}", table_rows_html)
@@ -166,6 +173,7 @@ def build_catalog_table_rows(
     show_driver_branch: bool = False,
     *,
     publication_builds: Optional[Set[str]] = None,
+    bundle_builds: dict[tuple[str, str], list[str]] | None = None,
 ) -> str:
     """
     Build the <tr> rows for the table, grouped by the full OCP version.
@@ -179,6 +187,7 @@ def build_catalog_table_rows(
     - If there are only failed results for a combination, mark as failed
     Display failed combinations with different styling.
     """
+    bundle_builds = bundle_builds or {}
     # Group results by full OCP version
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for result in regular_results:
@@ -231,10 +240,20 @@ def build_catalog_table_rows(
         # Build clickable links for GPU versions with appropriate styling
         gpu_links = []
         for r in sorted_results:
-            run_attributes = published_run_attributes(r["prow_job_url"], publication_builds)
-            link = gpu_version_link(r[GPU_OPERATOR_VERSION], r["prow_job_url"], r["final_status"])
-            if run_attributes:
-                link = f"<span{run_attributes}>{link}</span>"
+            version = r[GPU_OPERATOR_VERSION]
+            build = publication_candidate(r["prow_job_url"], publication_builds)
+            prow_url = html.escape(r["prow_job_url"], quote=True)
+            version_text = html.escape(version)
+            if r["final_status"] == "SUCCESS":
+                link = f'<a href="{prow_url}" target="_blank" class="success-link">{version_text}</a>'
+            else:
+                link = f'<a href="{prow_url}" target="_blank" class="failed-link">{version_text} (Failed)</a>'
+            if build is not None:
+                link = f'<span data-published-run-id="{build.id}" data-published-run-operator="gpu">{link}</span>'
+            bundle_ids = bundle_builds.get((ocp_full, version.split("(", 1)[0].strip()), [])
+            if bundle_ids:
+                ids = " ".join(bundle_ids)
+                link += f'<span data-published-bundle-run-ids="{ids}" data-published-run-operator="gpu"></span>'
             gpu_links.append(link)
 
         gpu_links_html = ", ".join(gpu_links)
@@ -270,34 +289,12 @@ def build_catalog_table_rows(
     return rows_html
 
 
-def build_bundle_info(
-    bundle_results: List[Dict[str, Any]],
-    *,
-    publication_builds: Optional[Set[str]] = None,
-) -> str:
-    history = build_history_bar(
+def build_bundle_info(bundle_results: List[Dict[str, Any]]) -> str:
+    return build_history_bar(
         bundle_results,
         "From main branch (OLM bundle)",
         date_label="Last Bundle Job Date:",
     )
-    links = []
-    for bundle in bundle_results:
-        attributes = published_run_attributes(bundle["prow_job_url"], publication_builds)
-        if not attributes:
-            continue
-        version = bundle.get(GPU_OPERATOR_VERSION, "").removesuffix("(bundle)").strip()
-        label = version if version and version != "master" else "bundle (version unavailable)"
-        version_link = gpu_version_link(label, bundle["prow_job_url"], bundle.get("test_status", "").upper())
-        context = format_job_timestamp(bundle["job_timestamp"])
-        ocp_version = bundle.get(OCP_FULL_VERSION)
-        if ocp_version:
-            context = f"OpenShift {ocp_version} · {context}"
-        links.append(
-            '<div class="bundle-configuration" data-published-run-row hidden>'
-            f'<span{attributes}>GPU Operator {version_link}</span>'
-            f'<small> · {html.escape(context)}</small></div>'
-        )
-    return history + "\n".join(links)
 
 
 def main():
