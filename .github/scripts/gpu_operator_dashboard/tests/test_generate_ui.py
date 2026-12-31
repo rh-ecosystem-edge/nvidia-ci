@@ -76,12 +76,11 @@ class TestBuildBundleInfo(TestCase):
         # Check for required HTML elements and CSS classes
         self.assertIn('<div class="history-bar-inner history-bar-outer"', bundle_html)
         self.assertIn(
-            '<div class=\'history-square history-success\'', bundle_html)
+            '<a class=\'history-square history-success\'', bundle_html)
         self.assertIn(
-            '<div class=\'history-square history-failure\'', bundle_html)
-        self.assertIn("data-url='https://example.com/job1'", bundle_html)
-        self.assertIn("data-url='https://example.com/job2'", bundle_html)
-        self.assertIn("onclick='window.open(this.dataset.url, \"_blank\")'", bundle_html)
+            '<a class=\'history-square history-failure\'', bundle_html)
+        self.assertIn("href='https://example.com/job1'", bundle_html)
+        self.assertIn("href='https://example.com/job2'", bundle_html)
 
     def test_status_classes(self):
         """Test that different statuses get different CSS classes."""
@@ -910,16 +909,27 @@ class TestSiblingLink(TestCase):
         self.assertIn("Driver delivery (VPN)", result)
 
     def test_generated_dashboard_embeds_index_driven_run_links(self):
-        eligible_url = must_gather.PROW_URL + (
+        job_prefix = (
             "pr-logs/pull/rh-ecosystem-edge_nvidia-ci/925/"
             "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
-            "nvidia-gpu-operator-e2e-26-3-x-signed/42"
-        ) + "/artifacts/gpu"
+            "nvidia-gpu-operator-e2e-"
+        )
+        release = f"{job_prefix}26-3-x-signed/42"
+        master = f"{job_prefix}master/44"
+        signed_master = f"{job_prefix}master-signed/45"
+        eligible_url = must_gather.PROW_URL + release + "/artifacts/gpu"
         ineligible_url = "https://storage.googleapis.com/example/older-result/43"
         ocp_data = {
             "4.14": {
                 "notes": [],
-                "bundle_tests": [],
+                "bundle_tests": [
+                    {
+                        "test_status": STATUS_SUCCESS,
+                        "job_timestamp": timestamp,
+                        "prow_job_url": must_gather.PROW_URL + build + "/artifacts/gpu",
+                    }
+                    for timestamp, build in (("300", master), ("400", signed_master))
+                ],
                 "release_tests": [
                     {
                         OCP_FULL_VERSION: "4.14.1",
@@ -936,14 +946,17 @@ class TestSiblingLink(TestCase):
             },
         }
 
-        html_result = generate_test_matrix(ocp_data)
+        publication_builds = set()
+        html_result = generate_test_matrix(ocp_data, publication_builds=publication_builds)
 
+        self.assertEqual(publication_builds, {release, master, signed_master})
         self.assertIn('fetch("runs/index.json"', html_result)
         self.assertIn("showPublishedRunIndex();", html_result)
         self.assertIn("decoratePublishedRunLinks();", html_result)
-        self.assertIn('data-published-run-id="42"', html_result)
+        for build_id in ("42", "44", "45"):
+            self.assertIn(f'data-published-run-id="{build_id}"', html_result)
         self.assertIn('data-published-run-operator="gpu"', html_result)
-        self.assertEqual(html_result.count("data-published-run-id="), 1)
+        self.assertEqual(html_result.count("data-published-run-id="), 3)
         self.assertIn('href="runs/" data-operator-runs-index hidden', html_result)
 
     def test_sibling_link_escapes_html(self):

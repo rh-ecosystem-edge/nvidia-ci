@@ -39,7 +39,7 @@ _BUILD_PATH = re.compile(r"logs/([A-Za-z0-9_.-]+)/([0-9]+)")
 _GPU_BUILD_PATH = re.compile(
     r"pr-logs/pull/rh-ecosystem-edge_nvidia-ci/(?P<pr>[0-9]+)/"
     r"(?P<job>pull-ci-rh-ecosystem-edge-nvidia-ci-main-[0-9]+\.[0-9]+-stable-"
-    r"nvidia-gpu-operator-e2e-(?P<variant>[0-9]+-[0-9]+-x(?:-signed)?))/"
+    r"nvidia-gpu-operator-e2e-(?P<variant>(?:[0-9]+-[0-9]+-x|master)(?:-signed)?))/"
     r"(?P<id>[0-9]+)"
 )
 _STEP_ARTIFACT = re.compile(

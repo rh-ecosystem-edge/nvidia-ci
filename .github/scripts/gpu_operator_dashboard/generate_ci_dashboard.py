@@ -60,8 +60,8 @@ def sort_ocp_minor_versions(ocp_keys: List[str]) -> List[str]:
     )
 
 
-def publication_candidate(prow_job_url: str) -> str | None:
-    """Return one report-selected GPU build path eligible for publication."""
+def published_run_attributes(prow_job_url: str, publication_builds: Optional[Set[str]]) -> str:
+    """Mark an eligible report result and add its path to the publication manifest."""
     candidate = (
         prow_job_url
         .removeprefix(must_gather.PROW_URL)
@@ -71,8 +71,12 @@ def publication_candidate(prow_job_url: str) -> str | None:
     try:
         build = must_gather.parse_build(candidate, "gpu")
     except ValueError:
-        return None
-    return build.path if build.path == candidate else None
+        return ""
+    if build.path != candidate:
+        return ""
+    if publication_builds is not None:
+        publication_builds.add(build.path)
+    return f' data-published-run-id="{build.id}" data-published-run-operator="gpu"'
 
 
 def generate_test_matrix(
@@ -125,7 +129,7 @@ def generate_test_matrix(
             show_driver_branch,
             publication_builds=publication_builds,
         )
-        bundle_info_html = build_bundle_info(bundle_results)
+        bundle_info_html = build_bundle_info(bundle_results, publication_builds=publication_builds)
         table_block = main_table_template
         table_block = table_block.replace("{ocp_key}", ocp_key)
         table_block = table_block.replace("{table_rows}", table_rows_html)
@@ -217,20 +221,13 @@ def build_catalog_table_rows(
         # Build clickable links for GPU versions with appropriate styling
         gpu_links = []
         for r in sorted_results:
-            candidate = publication_candidate(r["prow_job_url"])
-            if publication_builds is not None:
-                if candidate is not None:
-                    publication_builds.add(candidate)
+            run_attributes = published_run_attributes(r["prow_job_url"], publication_builds)
             if r["final_status"] == "SUCCESS":
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="success-link">{r[GPU_OPERATOR_VERSION]}</a>'
             else:
                 link = f'<a href="{r["prow_job_url"]}" target="_blank" class="failed-link">{r[GPU_OPERATOR_VERSION]} (Failed)</a>'
-            if candidate is not None:
-                build = must_gather.parse_build(candidate, "gpu")
-                link = (
-                    f'<span data-published-run-id="{build.id}" '
-                    f'data-published-run-operator="gpu">{link}</span>'
-                )
+            if run_attributes:
+                link = f"<span{run_attributes}>{link}</span>"
             gpu_links.append(link)
 
         gpu_links_html = ", ".join(gpu_links)
@@ -266,7 +263,11 @@ def build_catalog_table_rows(
     return rows_html
 
 
-def build_bundle_info(bundle_results: List[Dict[str, Any]]) -> str:
+def build_bundle_info(
+    bundle_results: List[Dict[str, Any]],
+    *,
+    publication_builds: Optional[Set[str]] = None,
+) -> str:
     """
     Build a small HTML snippet that displays info about GPU bundle statuses
     (shown in a 'history-bar' with colored squares).
@@ -297,15 +298,16 @@ def build_bundle_info(bundle_results: List[Dict[str, Any]]) -> str:
             status_class = "history-aborted"
         bundle_timestamp = datetime.fromtimestamp(
             int(bundle["job_timestamp"]), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        run_attributes = published_run_attributes(bundle["prow_job_url"], publication_builds)
         prow_url = html.escape(bundle["prow_job_url"], quote=True)
+        status_label = html.escape(status, quote=True)
         bundle_html += f"""
-    <div class='history-square {status_class}'
-         data-url='{prow_url}'
-         onclick='window.open(this.dataset.url, "_blank")'>
-         <span class="history-square-tooltip">
-          Status: {status} | Timestamp: {bundle_timestamp}
+    <a class='history-square {status_class}' href='{prow_url}' target="_blank" rel="noopener"
+       aria-label="GPU bundle run: {status_label} at {bundle_timestamp}"{run_attributes}>
+         <span class="history-square-tooltip" data-published-run-tooltip>
+          Status: {status_label} | Timestamp: {bundle_timestamp}
          </span>
-    </div>
+    </a>
         """
     bundle_html += "</div>"
     return bundle_html

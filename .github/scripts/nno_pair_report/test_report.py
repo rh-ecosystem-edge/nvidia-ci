@@ -870,11 +870,23 @@ globalThis.fetch = () => Promise.resolve(response);
 const indexLink = {hidden: true};
 globalThis.document = {
   querySelector: selector => selector === "[data-operator-runs-index]" ? indexLink : null,
-  querySelectorAll: selector => selector === "[data-published-run-id]" ? [decorated] : [],
+  querySelectorAll: selector => selector === "[data-published-run-id]" ? [decorated, bundle, unpublishedBundle] : [],
   createElement: () => element(),
 };
 const decorated = element();
 decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
+const prowHref = "https://example.com/prow";
+const tooltip = element();
+const bundle = {
+  tagName: "A",
+  href: prowHref,
+  dataset: {publishedRunId: "456", publishedRunOperator: "gpu"},
+  querySelector: selector => selector === "[data-published-run-tooltip]" ? tooltip : null,
+};
+const unpublishedBundle = {
+  ...bundle,
+  dataset: {publishedRunId: "789", publishedRunOperator: "gpu"},
+};
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function test() {
@@ -907,6 +919,9 @@ async function test() {
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
   assertLink(decorated, "runs/gpu/456/");
+  if (bundle.href !== "runs/gpu/456/") throw new Error("expected the bundle to link to its configuration");
+  if (tooltip.children.length !== 1) throw new Error("expected a single configuration tooltip label");
+  if (unpublishedBundle.href !== prowHref) throw new Error("expected the unpublished bundle to link to Prow");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};
