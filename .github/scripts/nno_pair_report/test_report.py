@@ -875,11 +875,11 @@ globalThis.document = {
 };
 const decorated = element();
 decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
-const prowHref = "https://example.com/prow";
-const tooltip = element();
 const bundle = {
-  dataset: {publishedRunId: "456", publishedRunOperator: "gpu", url: prowHref},
-  querySelector: selector => selector === ".history-square-tooltip" ? tooltip : null,
+  tagName: "A",
+  hidden: true,
+  textContent: "View configuration for GPU Operator 26.3.1",
+  dataset: {publishedRunId: "456", publishedRunOperator: "gpu"},
 };
 const unpublishedBundle = {
   ...bundle,
@@ -923,9 +923,9 @@ async function test() {
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
   assertLink(decorated, "runs/gpu/456/");
-  if (bundle.dataset.url !== "runs/gpu/456/") throw new Error("expected the bundle to link to its configuration");
-  if (tooltip.children.length !== 1) throw new Error("expected a single configuration tooltip label");
-  if (unpublishedBundle.dataset.url !== prowHref) throw new Error("expected the unpublished bundle to link to Prow");
+  if (bundle.hidden || bundle.href !== "runs/gpu/456/") throw new Error("expected a visible bundle configuration link");
+  if (bundle.textContent !== "View configuration for GPU Operator 26.3.1") throw new Error("expected the bundle link to keep its version label");
+  if (!unpublishedBundle.hidden || unpublishedBundle.href) throw new Error("expected no link for the unpublished bundle");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};

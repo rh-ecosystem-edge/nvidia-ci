@@ -921,6 +921,8 @@ class TestSiblingLink(TestCase):
             "4.14": {
                 "notes": [],
                 "bundle_tests": [{
+                    OCP_FULL_VERSION: "4.14.1",
+                    GPU_OPERATOR_VERSION: "26.3.1(bundle)",
                     "test_status": STATUS_SUCCESS,
                     "job_timestamp": "300",
                     "prow_job_url": bundle_url,
@@ -952,7 +954,12 @@ class TestSiblingLink(TestCase):
         self.assertIn("showPublishedRunIndex();", html_result)
         self.assertIn("decoratePublishedRunLinks();", html_result)
         self.assertIn('data-published-run-id="42"', html_result)
-        self.assertIn(f'data-url=\'{bundle_url}\' data-published-run-id="44"', html_result)
+        self.assertIn(f"data-url='{bundle_url}'\n         onclick=", html_result)
+        self.assertIn('<a class="bundle-configuration-link" hidden data-published-run-id="44"', html_result)
+        self.assertIn(
+            "View configuration for GPU Operator 26.3.1 on OpenShift 4.14.1 · 1970-01-01 00:05:00 UTC",
+            html_result,
+        )
         self.assertIn('data-published-run-operator="gpu"', html_result)
         self.assertEqual(html_result.count("data-published-run-id="), 2)
         self.assertIn('href="runs/" data-operator-runs-index hidden', html_result)

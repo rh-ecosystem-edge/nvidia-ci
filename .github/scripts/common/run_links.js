@@ -32,21 +32,19 @@ function addPublishedRunLink(parent, buildId, operator = "nno") {
   const configuredOperator = String(operator || "nno");
   if (!/^[0-9]+$/.test(id)) return;
   if (!["nno", "gpu"].includes(configuredOperator)) return;
-  const container = parent.dataset?.url ? null : document.createElement("span");
+  const container = parent.tagName === "A" ? null : document.createElement("span");
   if (container) parent.append(container);
   loadPublishedRuns().then(runs => {
     const run = runs?.[id];
     if (run?.operator !== configuredOperator) return;
-    const href = `runs/${configuredOperator}/${id}/`;
-    if (!container) {
-      parent.dataset.url = href;
-      parent.querySelector(".history-square-tooltip")?.append(" · View configuration");
-      return;
+    const link = container ? document.createElement("a") : parent;
+    link.href = `runs/${configuredOperator}/${id}/`;
+    if (container) {
+      link.textContent = "View configuration";
+      container.append(" · ", link);
+    } else {
+      link.hidden = false;
     }
-    const link = document.createElement("a");
-    link.href = href;
-    link.textContent = "View configuration";
-    container.append(" · ", link);
   });
 }
 

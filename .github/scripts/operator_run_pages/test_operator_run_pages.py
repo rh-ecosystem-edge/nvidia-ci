@@ -335,7 +335,7 @@ def test_prepare_build_stages_gpu_yaml(tmp_path, monkeypatch):
         / "nvidia-gpu-operator-e2e-26-3-x-signed/gpu-operator-e2e/nodefeaturediscovery.yaml"
     ).read_text() == nfd
     page = (run_dir / "index.html").read_text()
-    assert "GPU Operator configuration" in page
+    assert "<h1>GPU Operator configuration</h1>" in page
 
 
 def test_prepare_build_uses_the_gpu_artifact_filter(tmp_path, monkeypatch):

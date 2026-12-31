@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from common.utils import logger
 from common.templates import load_template
-from common.html_builders import build_history_bar, build_toc, build_notes
+from common.html_builders import build_history_bar, build_notes, build_toc, format_job_timestamp
 from common.validation import has_valid_semantic_versions
 from operator_run_pages import must_gather
 from gpu_operator_dashboard.fetch_ci_data import (
@@ -268,12 +268,27 @@ def build_bundle_info(
     *,
     publication_builds: Optional[Set[str]] = None,
 ) -> str:
-    return build_history_bar(
+    history = build_history_bar(
         bundle_results,
         "From main branch (OLM bundle)",
         date_label="Last Bundle Job Date:",
-        link_attributes=lambda prow_url: published_run_attributes(prow_url, publication_builds),
     )
+    links = []
+    for bundle in bundle_results:
+        attributes = published_run_attributes(bundle["prow_job_url"], publication_builds)
+        if not attributes:
+            continue
+        version = bundle.get(GPU_OPERATOR_VERSION, "").removesuffix("(bundle)").strip()
+        version_label = f"GPU Operator {version}" if version and version != "master" else "GPU Operator bundle"
+        ocp_version = bundle.get(OCP_FULL_VERSION)
+        if ocp_version:
+            version_label += f" on OpenShift {ocp_version}"
+        timestamp = format_job_timestamp(bundle["job_timestamp"])
+        links.append(
+            f'<div><a class="bundle-configuration-link" hidden{attributes}>'
+            f'View configuration for {html.escape(version_label)} · {timestamp}</a></div>'
+        )
+    return history + "\n".join(links)
 
 
 def main():

@@ -4,7 +4,6 @@ Shared HTML building utilities for CI dashboards.
 
 import html
 import re
-from collections.abc import Callable
 from typing import List, Dict, Any
 from urllib.parse import urlparse
 from datetime import datetime, timezone
@@ -115,6 +114,10 @@ def build_notes(notes: List[str]) -> str:
     """
 
 
+def format_job_timestamp(timestamp: int | str) -> str:
+    return datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def build_history_bar(
     results: List[Dict[str, Any]],
     title: str,
@@ -122,7 +125,6 @@ def build_history_bar(
     success_value: str = "SUCCESS",
     *,
     date_label: str = "Last Job Date:",
-    link_attributes: Callable[[str], str] | None = None,
 ) -> str:
     """
     Build a history bar showing test result squares (success/failure/aborted).
@@ -133,7 +135,6 @@ def build_history_bar(
         success_key: Key in result dict to check for status
         success_value: Value that indicates success
         date_label: Label for the most recent run date
-        link_attributes: Function that returns HTML attributes for a run URL
 
     Returns:
         HTML string containing the history bar
@@ -147,9 +148,7 @@ def build_history_bar(
     )
 
     leftmost_result = sorted_results[0]
-    last_date = datetime.fromtimestamp(
-        int(leftmost_result.get("job_timestamp", 0)), timezone.utc
-    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+    last_date = format_job_timestamp(leftmost_result.get("job_timestamp", 0))
 
     history_html = f"""
   <div class="section-label">
@@ -170,15 +169,12 @@ def build_history_bar(
         else:
             status_class = "history-aborted"
 
-        timestamp_str = datetime.fromtimestamp(
-            int(result.get("job_timestamp", 0)), timezone.utc
-        ).strftime("%Y-%m-%d %H:%M:%S UTC")
+        timestamp_str = format_job_timestamp(result.get("job_timestamp", 0))
 
         prow_url = result.get("prow_job_url", "#")
-        attributes = link_attributes(prow_url) if link_attributes else ""
         history_html += f"""
     <div class='history-square {status_class}'
-         data-url='{html.escape(prow_url, quote=True)}'{attributes}
+         data-url='{html.escape(prow_url, quote=True)}'
          onclick='window.open(this.dataset.url, "_blank")'>
          <span class="history-square-tooltip">
           Status: {status} | Timestamp: {timestamp_str}
