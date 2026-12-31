@@ -300,14 +300,14 @@ def build_bundle_info(
             int(bundle["job_timestamp"]), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         run_attributes = published_run_attributes(bundle["prow_job_url"], publication_builds)
         prow_url = html.escape(bundle["prow_job_url"], quote=True)
-        status_label = html.escape(status, quote=True)
         bundle_html += f"""
-    <a class='history-square {status_class}' href='{prow_url}' target="_blank" rel="noopener"
-       aria-label="GPU bundle run: {status_label} at {bundle_timestamp}"{run_attributes}>
-         <span class="history-square-tooltip" data-published-run-tooltip>
-          Status: {status_label} | Timestamp: {bundle_timestamp}
+    <div class='history-square {status_class}'
+         data-url='{prow_url}'{run_attributes}
+         onclick='window.open(this.dataset.url, "_blank")'>
+         <span class="history-square-tooltip">
+          Status: {status} | Timestamp: {bundle_timestamp}
          </span>
-    </a>
+    </div>
         """
     bundle_html += "</div>"
     return bundle_html

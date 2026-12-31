@@ -878,14 +878,12 @@ decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
 const prowHref = "https://example.com/prow";
 const tooltip = element();
 const bundle = {
-  tagName: "A",
-  href: prowHref,
-  dataset: {publishedRunId: "456", publishedRunOperator: "gpu"},
-  querySelector: selector => selector === "[data-published-run-tooltip]" ? tooltip : null,
+  dataset: {publishedRunId: "456", publishedRunOperator: "gpu", url: prowHref},
+  querySelector: selector => selector === ".history-square-tooltip" ? tooltip : null,
 };
 const unpublishedBundle = {
   ...bundle,
-  dataset: {publishedRunId: "789", publishedRunOperator: "gpu"},
+  dataset: {...bundle.dataset, publishedRunId: "789"},
 };
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -905,10 +903,16 @@ async function test() {
   addPublishedRunLink(published, "123");
   const gpu = element();
   addPublishedRunLink(gpu, "456", "gpu");
+  const selection = element();
+  addPublishedRunLink(selection, "123");
+  selection.children.length = 0;
+  addPublishedRunLink(selection, "456", "gpu");
   showPublishedRunIndex();
   await flush();
   assertLink(published, "runs/nno/123/");
   assertLink(gpu, "runs/gpu/456/");
+  assertLink(selection, "runs/gpu/456/");
+  if (selection.children.length !== 1) throw new Error("expected only the current selection's link");
   if (indexLink.hidden) throw new Error("expected the all-runs link to be visible");
 
   publishedRuns = null;
@@ -919,9 +923,9 @@ async function test() {
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
   assertLink(decorated, "runs/gpu/456/");
-  if (bundle.href !== "runs/gpu/456/") throw new Error("expected the bundle to link to its configuration");
+  if (bundle.dataset.url !== "runs/gpu/456/") throw new Error("expected the bundle to link to its configuration");
   if (tooltip.children.length !== 1) throw new Error("expected a single configuration tooltip label");
-  if (unpublishedBundle.href !== prowHref) throw new Error("expected the unpublished bundle to link to Prow");
+  if (unpublishedBundle.dataset.url !== prowHref) throw new Error("expected the unpublished bundle to link to Prow");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};
