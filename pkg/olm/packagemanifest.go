@@ -18,6 +18,18 @@ import (
 // ErrPackageManifestNotFound means a successful catalog lookup returned no matching package.
 var ErrPackageManifestNotFound = errors.New("no matching PackageManifests were found")
 
+// ErrPackageChannelNotFound means a catalog lookup could not resolve the requested package and
+// channel pair. Callers can use IsPackageChannelNotFound to decide whether a fallback catalog
+// can supply the same installation source.
+var ErrPackageChannelNotFound = errors.New("package or channel not found in catalog")
+
+// IsPackageChannelNotFound reports whether err means that either the package or the selected
+// channel was absent from a successfully queried catalog.
+func IsPackageChannelNotFound(err error) bool {
+	return errors.Is(err, ErrPackageManifestNotFound) ||
+		errors.Is(err, ErrPackageChannelNotFound)
+}
+
 // PackageManifestBuilder provides a struct for PackageManifest object from the cluster
 // and a PackageManifest definition.
 type PackageManifestBuilder struct {
@@ -120,6 +132,61 @@ func PullPackageManifestByCatalogWithTimeout(apiClient *clients.Settings, name, 
 		return nil, fmt.Errorf("more than one matching PackageManifests were found")
 	}
 	return pkgManifestObjects[0], nil
+}
+
+// ResolvePackageChannel resolves a package and its requested channel from a catalog. An empty
+// requestedChannel selects the package manifest's default channel. It returns
+// ErrPackageManifestNotFound or ErrPackageChannelNotFound when the installation source cannot be
+// resolved from that catalog.
+func ResolvePackageChannel(apiClient *clients.Settings, packageName, packageNamespace,
+	catalogSource, requestedChannel string) (string, error) {
+	packageManifest, err := PullPackageManifestByCatalog(apiClient, packageName,
+		packageNamespace, catalogSource)
+	if err != nil {
+		return "", err
+	}
+
+	return resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
+}
+
+// ResolvePackageChannelWithTimeout resolves a package and its requested channel while allowing a
+// newly created catalog source time to publish its PackageManifest. An empty requestedChannel
+// selects the package manifest's default channel.
+func ResolvePackageChannelWithTimeout(apiClient *clients.Settings, packageName, packageNamespace,
+	catalogSource, requestedChannel string, pollInterval, timeout time.Duration) (string, error) {
+	packageManifest, err := PullPackageManifestByCatalogWithTimeout(apiClient, packageName,
+		packageNamespace, catalogSource, pollInterval, timeout)
+	if err != nil {
+		return "", err
+	}
+
+	return resolvePackageManifestChannel(packageManifest, requestedChannel, catalogSource)
+}
+
+// resolvePackageManifestChannel validates that the requested or default channel is present in the
+// package manifest. It deliberately does not enumerate the other channels in its error.
+func resolvePackageManifestChannel(packageManifest *PackageManifestBuilder,
+	requestedChannel, catalogSource string) (string, error) {
+	channel := requestedChannel
+	channelKind := "requested"
+	if channel == "" {
+		channel = packageManifest.Object.Status.DefaultChannel
+		channelKind = "default"
+	}
+
+	if channel == "" {
+		return "", fmt.Errorf("%w: package %q in catalog %q has no default channel",
+			ErrPackageChannelNotFound, packageManifest.Object.Name, catalogSource)
+	}
+
+	for _, manifestChannel := range packageManifest.Object.Status.Channels {
+		if manifestChannel.Name == channel {
+			return channel, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: %s channel %q was not found for package %q in catalog %q",
+		ErrPackageChannelNotFound, channelKind, channel, packageManifest.Object.Name, catalogSource)
 }
 
 // PullPackageManifestByCatalog loads an existing PackageManifest from specified catalog into Builder struct.

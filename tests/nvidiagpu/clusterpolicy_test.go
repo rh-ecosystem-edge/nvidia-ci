@@ -3,6 +3,7 @@ package nvidiagpu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"strings"
@@ -16,7 +17,6 @@ import (
 	_ "github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/machine"
-	nfd "github.com/rh-ecosystem-edge/nvidia-ci/pkg/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/operatorconfig"
@@ -33,7 +33,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/get"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuburn"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/gpuparams"
-	"github.com/rh-ecosystem-edge/nvidia-ci/internal/tsparams"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/wait"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/dcgm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/mig"
@@ -96,15 +95,13 @@ const (
 	jsonPatchKeyValue = "value"
 )
 
-var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
-	nfdConfig, _ = internalNFD.NewNFDConfig()
-
-	Context("DeployGpu", Label("deploy-gpu-with-dtk"), func() {
+func clusterPolicyFlow() {
+	Context("ClusterPolicy", Label("deploy-gpu-with-dtk"), func() {
 
 		BeforeAll(func() {
-			glog.V(0).Infof("Start of the test case, BeforeAll")
-			if nvidiaGPUConfig.UseGPUCluster {
-				Skip("NVIDIAGPU_USE_GPU_CLUSTER is true; using the GPUCluster flow")
+			glog.V(0).Infof("Start of the ClusterPolicy flow")
+			if nvidiaGPUConfig.UseGPUClusterCRD {
+				Skip("NVIDIAGPU_USE_GPUCLUSTER_CRD is true; using the GPUCluster flow")
 			}
 			if nvidiaGPUConfig.InstanceType == "" {
 				glog.V(gpuparams.GpuLogLevel).Infof("env variable NVIDIAGPU_GPU_MACHINESET_INSTANCE_TYPE" +
@@ -125,19 +122,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					" is set to '%s'", nvidiaGPUConfig.ClusterPolicyPatch)
 			}
 
-			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
-			glog.V(0).Infof("CleanupAfterTest: %v", cleanupAfterTest)
-
-			// Register MachineSet + operator/OLM teardown as soon as cleanupAfterTest
-			// is known (CleanupAfterAll), before EnsureNFDIsInstalled or later BeforeAll
-			// steps can fail and skip registration. On Ginkgo v2.32.1, AfterAll runs
-			// before the final It's DeferCleanup (onsi/ginkgo#1284); tearing down
-			// ClusterPolicy or a ScaleCluster MachineSet in AfterAll would race DCGM's
-			// metrics-config restore. CleanupAfterEach (DCGM restore) runs before
-			// CleanupAfterAll; then LIFO: MachineSet, ClusterPolicy, operator/OLM.
-			// Still runs for standalone dcgm-monitoring when cleanupAfterTest is set.
+			// Register flow-owned cleanup as soon as cleanupAfterTest is known. The
+			// parent suite owns NFD and GPU Operator cleanup; this flow owns only
+			// ClusterPolicy and a ScaleCluster MachineSet.
 			if cleanupAfterTest {
-				DeferCleanup(cleanupOLMResources)
 				DeferCleanup(cleanupClusterPolicy)
 				DeferCleanup(cleanupScaledGPUMachineSet)
 			}
@@ -171,42 +159,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 					"NVIDIAGPU_SUBSCRIPTION_UPGRADE_TO_CHANNEL value '%s'", OperatorUpgradeToChannel)
 			}
 
-			if nfdConfig.FallbackCatalogSourceIndexImage != "" {
-				glog.V(gpuparams.GpuLogLevel).Infof("env variable "+
-					"NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE is set, and has value: '%s'",
-					nfdConfig.FallbackCatalogSourceIndexImage)
-
-				nfdInstance.CustomCatalogSourceIndexImage = nfdConfig.FallbackCatalogSourceIndexImage
-
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting flag to create custom NFD operator catalogsource" +
-					" from fall back index image to True")
-
-				nfdInstance.CreateCustomCatalogsource = true
-
-				nfdInstance.CustomCatalogSource = nfd.CatalogSourceDefault + "-custom"
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting custom NFD catalogsource name to '%s'",
-					nfdInstance.CustomCatalogSource)
-
-			} else {
-				glog.V(gpuparams.GpuLogLevel).Infof("Setting flag to create custom NFD operator catalogsource" +
-					" from fall back index image to False")
-				nfdInstance.CreateCustomCatalogsource = false
-			}
-
-			By("Report OpenShift version")
-			ocpVersion, err := inittools.GetOpenShiftVersion()
-			glog.V(gpuparams.GpuLogLevel).Infof("Current OpenShift cluster version is: '%s'", ocpVersion)
-
-			if err != nil {
-				glog.Error("Error getting OpenShift version: ", err)
-			} else if err := inittools.GeneralConfig.WriteReport(OpenShiftVersionFile, []byte(ocpVersion)); err != nil {
-				glog.Error("Error writing an OpenShift version file: ", err)
-			}
-
-			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
-			verifyNFDOperatorInstallation()
-			gpuNodeFound = verifyNVIDIAPCIDevice()
-
 			// Parsing and logging the parameters for MIG testcases and nvidia-ci parameters
 			if mig.AnyLabelInFilter("single-mig", "mixed-mig", "time-slicing") || mig.IsFlagProvided("nvidia-ci.burntime") {
 				mig.ParseCLIParameters()
@@ -226,6 +178,10 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 			glog.V(gpuparams.Gpu10LogLevel).Infof("cleanup in AfterAll")
+			// Ginkgo still runs AfterAll after BeforeAll skips this flow.
+			if nvidiaGPUConfig == nil || nvidiaGPUConfig.UseGPUClusterCRD {
+				return
+			}
 			// Burn + NFD stay here (independent of MachineSet/operator CleanupAfterAll).
 			// MachineSet is BeforeAll DeferCleanup so DCGM restore still has a GPU node
 			// on ScaleCluster; retain labels remain inside cleanupScaledGPUMachineSet.
@@ -233,10 +189,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				defer cleanupGPUBurnNamespace()
 				defer cleanupGPUBurnConfigmap()
 				defer cleanupGPUBurnPod()
-			}
-			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
-				err := nfd.Cleanup(inittools.APIClient)
-				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
 		})
 
@@ -321,7 +273,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				clusterArchitecture)
 
 			By("Install GPU Operator")
-			installResult := installGPUOperator(nvidiaGPUConfig)
+			installResult := gpuOperatorInstallResult
 
 			CurrentCSV = installResult.CSVBuilder.Definition.Name
 			CurrentCSVVersion = installResult.CSVBuilder.Definition.Spec.Version.String()
@@ -332,35 +284,6 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 			if err := inittools.GeneralConfig.WriteReport(OperatorVersionFile, []byte(csvVersionString)); err != nil {
 				glog.Error("Error writing an operator version file: ", err)
 			}
-
-			namespaceBuilder := installResult.NamespaceBuilder
-			operatorGroupBuilder := installResult.OperatorGroupBuilder
-			subscriptionBuilder := installResult.SubscriptionBuilder
-			clusterCSV := installResult.CSVBuilder
-			defer func() {
-				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && namespaceBuilder != nil {
-					Expect(namespaceBuilder.Delete()).To(Succeed())
-				}
-			}()
-			defer func() {
-				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && operatorGroupBuilder != nil {
-					Expect(operatorGroupBuilder.Delete()).To(Succeed())
-				}
-			}()
-			defer func() {
-				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && subscriptionBuilder != nil {
-					Expect(subscriptionBuilder.Delete()).To(Succeed())
-				}
-			}()
-			defer func() {
-				defer GinkgoRecover()
-				if cleanupAfterTest && !mig.ShouldKeepOperator(labelsToCheck) && clusterCSV != nil {
-					Expect(clusterCSV.Delete()).To(Succeed())
-				}
-			}()
 
 			almExamples := installResult.AlmExamples
 
@@ -1035,7 +958,7 @@ var _ = Describe("GPU", Ordered, Label(tsparams.LabelSuite), func() {
 				dcgmGPUBurnWorkloadStatus, burnTimeSec, startDCGMGPUBurn, stopDCGMGPUBurn)
 		})
 	})
-})
+}
 
 // ensureDCGMGPUBurnNamespace creates the gpu-burn namespace (with monitoring/PSA
 // labels) and entrypoint ConfigMap if they are not already present.
@@ -1138,8 +1061,8 @@ func dcgmGPUBurnWorkloadStatus() (dcgm.WorkloadStatus, error) {
 }
 
 // stopDCGMGPUBurn deletes any existing gpu-burn pod used by the DCGM metrics test.
-// Confirmed absence is a no-op; lookup API failures fail cleanup so a skipped
-// AfterAll (cleanupAfterTest=false) cannot silently leave the workload behind.
+// Confirmed absence is a no-op; lookup API failures fail cleanup when it runs. The suite's
+// deferred call is intentionally skipped when cleanupAfterTest is false.
 func stopDCGMGPUBurn() {
 	By("Stop/delete gpu-burn pod for DCGM metrics test")
 	existing, err := pod.Pull(inittools.APIClient, burn.PodName, burn.Namespace)
@@ -1218,11 +1141,14 @@ func cleanupScaledGPUMachineSet() {
 }
 
 // cleanupOLMResources deletes the GPU Operator OLM resources after the Ordered suite.
-func cleanupOLMResources() {
-	cleanupCSV()
-	cleanupSubscription()
-	cleanupOperatorGroup()
-	cleanupGPUOperatorNamespace()
+// Every step is attempted, and errors are joined so one failure cannot skip the rest.
+func cleanupOLMResources() error {
+	return errors.Join(
+		cleanupCSV(),
+		cleanupSubscription(),
+		cleanupOperatorGroup(),
+		cleanupGPUOperatorNamespace(),
+	)
 }
 
 // cleanupClusterPolicy deletes the ClusterPolicy resource
@@ -1238,58 +1164,107 @@ func cleanupClusterPolicy() {
 	}
 }
 
-// cleanupCSV deletes the ClusterServiceVersion resources
-func cleanupCSV() {
+// cleanupCSV deletes the GPU Operator ClusterServiceVersions.
+func cleanupCSV() error {
 	By("Deleting CSV")
-	// Since this is out of defer functions, the CSV need to be listed before deleting gpu-operator CSV.
 	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
-	Expect(err).ToNot(HaveOccurred(), "Error listing CSV: %v", err)
+	if err != nil {
+		return fmt.Errorf("failed to list CSVs in namespace %q: %w", nvidiagpu.SubscriptionNamespace, err)
+	}
+
+	var errs []error
 	for _, csv := range csvList {
-		if strings.Contains(csv.Definition.Name, "gpu-operator") {
-			err := csv.Delete()
-			Expect(err).ToNot(HaveOccurred(), "Error deleting CSV: %v", err)
-			glog.V(gpuparams.GpuLogLevel).Infof("CSV %s deleted successfully", csv.Definition.Name)
+		if !strings.Contains(csv.Definition.Name, "gpu-operator") {
+			continue
 		}
+		if err := csv.Delete(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to delete CSV %q: %w", csv.Definition.Name, err))
+			continue
+		}
+		glog.V(gpuparams.GpuLogLevel).Infof("CSV %s deleted successfully", csv.Definition.Name)
 	}
+
+	return errors.Join(errs...)
 }
 
-// cleanupSubscription deletes the Subscription resource
-func cleanupSubscription() {
+// cleanupSubscription deletes the test Subscription. Confirmed absence is a no-op.
+func cleanupSubscription() error {
 	By("Deleting Subscription")
-	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace)
-	if err == nil && subBuilder.Exists() {
-		err = subBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting Subscription: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Subscription deleted successfully")
-	} else {
-		glog.V(gpuparams.GpuLogLevel).Infof("Subscription not found or already deleted")
+	_, err := inittools.APIClient.Subscriptions(nvidiagpu.SubscriptionNamespace).Get(
+		context.TODO(), nvidiagpu.SubscriptionName, metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
+		glog.V(gpuparams.GpuLogLevel).Infof("Subscription %s not found or already deleted", nvidiagpu.SubscriptionName)
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("failed to get Subscription %q in namespace %q: %w",
+			nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace, err)
+	}
+
+	err = inittools.APIClient.Subscriptions(nvidiagpu.SubscriptionNamespace).Delete(
+		context.TODO(), nvidiagpu.SubscriptionName, metav1.DeleteOptions{})
+	if k8serrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to delete Subscription %q: %w", nvidiagpu.SubscriptionName, err)
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof("Subscription deleted successfully")
+	return nil
 }
 
-// cleanupOperatorGroup deletes the OperatorGroup resource
-func cleanupOperatorGroup() {
+// cleanupOperatorGroup deletes the test OperatorGroup. Confirmed absence is a no-op.
+func cleanupOperatorGroup() error {
 	By("Deleting OperatorGroup")
-	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.SubscriptionNamespace)
-	if err == nil && ogBuilder.Exists() {
-		err = ogBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting OperatorGroup: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("OperatorGroup deleted successfully")
-	} else {
-		glog.V(gpuparams.GpuLogLevel).Infof("OperatorGroup not found or already deleted")
+	_, err := inittools.APIClient.OperatorGroups(nvidiagpu.SubscriptionNamespace).Get(
+		context.TODO(), nvidiagpu.OperatorGroupName, metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
+		glog.V(gpuparams.GpuLogLevel).Infof("OperatorGroup %s not found or already deleted", nvidiagpu.OperatorGroupName)
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("failed to get OperatorGroup %q in namespace %q: %w",
+			nvidiagpu.OperatorGroupName, nvidiagpu.SubscriptionNamespace, err)
+	}
+
+	err = inittools.APIClient.OperatorGroups(nvidiagpu.SubscriptionNamespace).Delete(
+		context.TODO(), nvidiagpu.OperatorGroupName, metav1.DeleteOptions{})
+	if k8serrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to delete OperatorGroup %q: %w", nvidiagpu.OperatorGroupName, err)
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof("OperatorGroup deleted successfully")
+	return nil
 }
 
-// cleanupGPUOperatorNamespace deletes the GPU Operator namespace
-func cleanupGPUOperatorNamespace() {
+// cleanupGPUOperatorNamespace deletes the GPU Operator namespace. Confirmed absence is a no-op.
+func cleanupGPUOperatorNamespace() error {
 	By("Deleting GPU Operator Namespace")
-	nsBuilder, err := namespace.Pull(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
-	if err == nil && nsBuilder.Exists() {
-		err = nsBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting namespace: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", nvidiagpu.SubscriptionNamespace)
-	} else {
+	_, err := inittools.APIClient.CoreV1Interface.Namespaces().Get(
+		context.TODO(), nvidiagpu.SubscriptionNamespace, metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
 		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s not found or already deleted", nvidiagpu.SubscriptionNamespace)
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("failed to get namespace %q: %w", nvidiagpu.SubscriptionNamespace, err)
+	}
+
+	err = inittools.APIClient.CoreV1Interface.Namespaces().Delete(
+		context.TODO(), nvidiagpu.SubscriptionNamespace, metav1.DeleteOptions{})
+	if k8serrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to delete namespace %q: %w", nvidiagpu.SubscriptionNamespace, err)
+	}
+
+	glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", nvidiagpu.SubscriptionNamespace)
+	return nil
 }
 
 // cleanupGPUBurnPod deletes the GPU Burn pod

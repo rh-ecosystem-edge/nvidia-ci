@@ -14,6 +14,7 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	apiwait "k8s.io/apimachinery/pkg/util/wait"
+	goclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -60,7 +61,7 @@ type OLMInstallConfig struct {
 	CSVSucceededTimeout             time.Duration
 }
 
-// OLMInstallResult captures the objects created or observed by InstallOperator.
+// OLMInstallResult captures objects created or observed by the operator installation helpers.
 type OLMInstallResult struct {
 	NamespaceBuilder     *namespace.Builder
 	OperatorGroupBuilder *olm.OperatorGroupBuilder
@@ -70,16 +71,65 @@ type OLMInstallResult struct {
 	AlmExamples string
 }
 
+// CustomResourceCheck describes a custom resource kind that must contain no objects.
+type CustomResourceCheck struct {
+	List goclient.ObjectList
+	Name string
+}
+
+// OperatorStateRequirements describes the expected CSV and custom resource state.
+type OperatorStateRequirements struct {
+	PackageName     string
+	CSVNamespace    string // Empty searches all namespaces.
+	InstallOperator bool
+	CustomResources []CustomResourceCheck
+}
+
+// CheckOperatorState rejects existing custom resources and checks CSV presence for the selected installation mode.
+func CheckOperatorState(apiClient *clients.Settings, cfg OperatorStateRequirements) error {
+	for _, resource := range cfg.CustomResources {
+		result, err := clients.ListResources(apiClient, resource.List, resource.Name+" objects")
+		if err != nil {
+			return err
+		}
+		if result == clients.ResourceListHasObjects {
+			return fmt.Errorf("%s objects already exist", resource.Name)
+		}
+	}
+
+	var (
+		csvExists bool
+		err       error
+	)
+	if cfg.CSVNamespace == "" {
+		csvExists, err = olm.PackageCSVsExistInAllNamespaces(apiClient, cfg.PackageName)
+	} else {
+		csvExists, err = olm.PackageCSVsExist(apiClient, cfg.PackageName, cfg.CSVNamespace)
+	}
+	if err != nil {
+		return err
+	}
+
+	if cfg.InstallOperator && csvExists {
+		return fmt.Errorf("a %q CSV already exists", cfg.PackageName)
+	}
+	if !cfg.InstallOperator && !csvExists {
+		return fmt.Errorf("no %q CSV exists for the pre-installed operator", cfg.PackageName)
+	}
+
+	return nil
+}
+
 // InstallOperator installs an operator from a catalog source or a bundle image.
 // It returns the installed CSV and its alm-examples so callers can create the
 // operator's custom resources.
 func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	cfg OLMInstallConfig) (*OLMInstallResult, error) {
 	if cfg.DeployFromBundle && cfg.BundleImage == "" {
-		return nil, fmt.Errorf("OLMInstallConfig.BundleImage must not be empty")
+		return nil, fmt.Errorf("bundle image must be specified when installing from a bundle")
 	}
 	if !cfg.DeployFromBundle && cfg.Channel == "" {
-		return nil, fmt.Errorf("OLMInstallConfig.Channel must not be empty")
+		return nil, fmt.Errorf("subscription channel must be specified when installing from a catalog")
 	}
 
 	result := &OLMInstallResult{}
@@ -182,9 +232,13 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 		if err != nil {
 			return result, err
 		}
-		csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+		csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 		if err != nil {
-			return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
+			return result, err
+		}
+		if csvBuilder.Definition.Name != csvName {
+			return result, fmt.Errorf("subscription %q reports CSV %q, but the unique %q CSV is %q",
+				cfg.SubscriptionName, csvName, cfg.PackageName, csvBuilder.Definition.Name)
 		}
 	}
 
@@ -196,15 +250,41 @@ func InstallOperator(apiClient *clients.Settings, logLevel glog.Level,
 	}
 
 	csvName := csvBuilder.Definition.Name
-	csvBuilder, err = olm.PullClusterServiceVersion(apiClient, csvName, cfg.Namespace)
+	csvBuilder, err = olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
 	if err != nil {
-		return result, fmt.Errorf("failed to pull CSV %q in namespace %q: %w", csvName, cfg.Namespace, err)
+		return result, err
+	}
+	if csvBuilder.Definition.Name != csvName {
+		return result, fmt.Errorf("expected the unique %q CSV to remain %q, but it is now %q",
+			cfg.PackageName, csvName, csvBuilder.Definition.Name)
 	}
 	result.CSVBuilder = csvBuilder
 
 	almExamples, err := csvBuilder.GetAlmExamples()
 	if err != nil {
 		return result, fmt.Errorf("failed to get alm-examples from CSV %q: %w", csvName, err)
+	}
+	result.AlmExamples = almExamples
+
+	return result, nil
+}
+
+// ReuseInstalledOperator loads an existing operator's CSV and alm-examples without changing OLM resources.
+func ReuseInstalledOperator(apiClient *clients.Settings, logLevel glog.Level,
+	cfg OLMInstallConfig) (*OLMInstallResult, error) {
+	result := &OLMInstallResult{}
+
+	csvBuilder, err := olm.UniquePackageCSV(apiClient, cfg.PackageName, cfg.Namespace)
+	if err != nil {
+		return result, err
+	}
+	glog.V(logLevel).Infof("Reusing installed CSV %q in namespace %q", csvBuilder.Definition.Name, cfg.Namespace)
+	result.CSVBuilder = csvBuilder
+
+	almExamples, err := csvBuilder.GetAlmExamples()
+	if err != nil {
+		return result, fmt.Errorf("failed to get alm-examples from installed CSV %q: %w",
+			csvBuilder.Definition.Name, err)
 	}
 	result.AlmExamples = almExamples
 

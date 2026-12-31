@@ -58,7 +58,6 @@ var (
 
 	// NvidiaNetworkConfig provides access to general configuration parameters.
 	nvidiaNetworkConfig *nvidianetworkconfig.NvidiaNetworkConfig
-	nfdConfig           *internalNFD.NFDConfig
 	CatalogSource                         = UndefinedValue
 	SubscriptionChannel                   = UndefinedValue
 	InstallPlanApproval v1alpha1.Approval = "Automatic"
@@ -174,7 +173,6 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 	}
 
 	nvidiaNetworkConfig = nvidianetworkconfig.NewNvidiaNetworkConfig()
-	nfdConfig, _ = internalNFD.NewNFDConfig()
 
 	Context("DeployNNO", Label("deploy-nno-with-dtk"), func() {
 
@@ -225,6 +223,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				Expect(rdmaClientHostname).NotTo(Equal(rdmaServerHostname), "preparation requires two distinct RDMA workers")
 				return
 			}
+
+			nfdConfig, err := internalNFD.NewNFDConfig()
+			Expect(err).ToNot(HaveOccurred(), "Failed to load NFD configuration: %v", err)
 
 			if nvidiaNetworkConfig.CleanupAfterTest {
 				glog.V(networkparams.LogLevel).Infof("env variable NVIDIANETWORK_CLEANUP" +
@@ -565,7 +566,7 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 				}
 			}
 
-			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, networkparams.LogLevel)
+			nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, networkparams.LogLevel, nfdConfig.InstallOperator)
 
 			// After NFD is installed, we can network operator enabled worker node architecture
 			By("Get Cluster Architecture from first NVIDIA Network enabled worker node")
@@ -657,9 +658,9 @@ var _ = Describe("NNO", Ordered, Label(tsparams.LabelSuite), func() {
 
 		AfterAll(func() {
 
-			if !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
-				nfdInstance.CleanupAfterInstall && cleanupAfterTest {
-				err := nfd.Cleanup(inittools.APIClient)
+			if nfdInstance.ConfigurationOwned && !nvidiaNetworkConfig.PreparePrecompiledOnly && !nvidiaNetworkConfig.CleanupDriversOnly &&
+				cleanupAfterTest {
+				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
 

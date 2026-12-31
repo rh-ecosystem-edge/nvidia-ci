@@ -31,7 +31,6 @@ import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/namespace"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nodes"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/nvidiagpu"
-	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/olm"
 	"github.com/rh-ecosystem-edge/nvidia-ci/pkg/pod"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -692,10 +691,8 @@ func TestGPUWorkloadWithTimeslicing(nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUCo
 
 }
 
-// CleanupGPUOperatorResources performs cleanup of GPU Operator resources.
-// It checks if cleanup should run based on cleanupAfterTest. Each teardown
-// step is registered independently (defer LIFO) so an Expect failure in an
-// earlier step still attempts the remaining deletions.
+// CleanupGPUOperatorResources removes the custom resources and burn resources that the MIG
+// suite owns. It does not remove a pre-installed GPU Operator or its OLM resources.
 func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Cleanup GPU Operator Resources"))
 	if !cleanupAfterTest {
@@ -708,76 +705,20 @@ func CleanupGPUOperatorResources(cleanupAfterTest bool, burnNamespace string) {
 		glog.V(gpuparams.GpuLogLevel).Infof("Completed cleanup of GPU Operator Resources")
 	}()
 	defer cleanupGPUBurnNamespace(burnNamespace)
-	defer cleanupGPUOperatorNamespace()
-	defer cleanupOperatorGroup()
-	defer cleanupSubscription()
-	defer cleanupCSV()
 	cleanupClusterPolicy()
 }
 
-// cleanupClusterPolicy deletes the ClusterPolicy resource if it exists
+// cleanupClusterPolicy deletes the ClusterPolicy resource if it exists.
 func cleanupClusterPolicy() {
 	By("Deleting ClusterPolicy")
 	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete ClusterPolicy"))
 	clusterPolicyBuilder, err := nvidiagpu.Pull(inittools.APIClient, nvidiagpu.ClusterPolicyName)
 	if err == nil && clusterPolicyBuilder.Exists() {
-		_, err := clusterPolicyBuilder.Delete()
+		_, err = clusterPolicyBuilder.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Error deleting ClusterPolicy: %v", err)
 		glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy deleted successfully")
 	} else {
 		glog.V(gpuparams.GpuLogLevel).Infof("ClusterPolicy not found or already deleted")
-	}
-}
-
-// cleanupCSV deletes the ClusterServiceVersion resources if they exist
-func cleanupCSV() {
-	By("Deleting CSV")
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete CSV"))
-	csvList, err := olm.ListClusterServiceVersion(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
-	if err == nil && len(csvList) > 0 {
-		for _, csv := range csvList {
-			if strings.Contains(csv.Definition.Name, "gpu-operator") {
-				err := csv.Delete()
-				Expect(err).ToNot(HaveOccurred(), "Error deleting CSV: %v", err)
-				glog.V(gpuparams.GpuLogLevel).Infof("CSV %s deleted successfully", csv.Definition.Name)
-			}
-		}
-	}
-}
-
-// cleanupSubscription deletes the Subscription resource if it exists
-func cleanupSubscription() {
-	By("Deleting Subscription")
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete Subscription"))
-	subBuilder, err := olm.PullSubscription(inittools.APIClient, nvidiagpu.SubscriptionName, nvidiagpu.SubscriptionNamespace)
-	if err == nil && subBuilder.Exists() {
-		err := subBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting Subscription: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Subscription deleted successfully")
-	}
-}
-
-// cleanupOperatorGroup deletes the OperatorGroup resource if it exists
-func cleanupOperatorGroup() {
-	By("Deleting OperatorGroup")
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete OperatorGroup"))
-	ogBuilder, err := olm.PullOperatorGroup(inittools.APIClient, nvidiagpu.OperatorGroupName, nvidiagpu.SubscriptionNamespace)
-	if err == nil && ogBuilder.Exists() {
-		err := ogBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting OperatorGroup: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("OperatorGroup deleted successfully")
-	}
-}
-
-// cleanupGPUOperatorNamespace deletes the GPU Operator namespace if it exists
-func cleanupGPUOperatorNamespace() {
-	By("Deleting GPU Operator Namespace")
-	glog.V(gpuparams.Gpu10LogLevel).Infof("%s", colorLog(colorCyan+colorBold, "Delete GPU Operator Namespace"))
-	nsBuilder := namespace.NewBuilder(inittools.APIClient, nvidiagpu.SubscriptionNamespace)
-	if nsBuilder.Exists() {
-		err := nsBuilder.Delete()
-		Expect(err).ToNot(HaveOccurred(), "Error deleting namespace: %v", err)
-		glog.V(gpuparams.GpuLogLevel).Infof("Namespace %s deleted successfully", nvidiagpu.SubscriptionNamespace)
 	}
 }
 

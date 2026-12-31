@@ -2,6 +2,7 @@ package mig
 
 import (
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/inittools"
+	internalNFD "github.com/rh-ecosystem-edge/nvidia-ci/internal/nfd"
 	"github.com/rh-ecosystem-edge/nvidia-ci/internal/nvidiagpuconfig"
 	_ "github.com/rh-ecosystem-edge/nvidia-ci/pkg/clients"
 	. "github.com/rh-ecosystem-edge/nvidia-ci/pkg/global"
@@ -33,6 +34,7 @@ var (
 
 	// NvidiaGPUConfig provides access to general configuration parameters.
 	nvidiaGPUConfig *nvidiagpuconfig.NvidiaGPUConfig
+	nfdConfig       *internalNFD.NFDConfig
 
 	ScaleCluster        = false
 	UseSingleMIGProfile = false
@@ -54,6 +56,9 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 			mig.LogCLIParameterValues()
 			nvidiaGPUConfig = nvidiagpuconfig.NewNvidiaGPUConfig()
 			Expect(nvidiaGPUConfig).ToNot(BeNil(), "Failed to initialize NvidiaGPUConfig")
+			var err error
+			nfdConfig, err = internalNFD.NewNFDConfig()
+			Expect(err).ToNot(HaveOccurred(), "Failed to load NFD configuration: %v", err)
 
 			cleanupAfterTest = nvidiaGPUConfig.CleanupAfterTest
 			By("Report OpenShift version")
@@ -75,10 +80,12 @@ var _ = Describe("MIG", Ordered, Label(tsparams.LabelSuite), func() {
 			// Register before fallible cleanup so a failed Expect still tears down
 			// GPU Operator resources (and still reports the NFD/pod failure).
 			defer mig.CleanupGPUOperatorResources(cleanupAfterTest, burn.Namespace)
-			err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
-			Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
-			if nfdInstance.CleanupAfterInstall && cleanupAfterTest {
-				err := nfd.Cleanup(inittools.APIClient)
+			if cleanupAfterTest {
+				err := mig.DeletePods(inittools.APIClient, burn.Namespace, burn.PodLabel)
+				Expect(err).ToNot(HaveOccurred(), "Error deleting gpu-burn pods in AfterAll: %v", err)
+			}
+			if cleanupAfterTest && nfdInstance.ConfigurationOwned {
+				err := nfd.Cleanup(inittools.APIClient, nfdInstance.CleanupAfterInstall)
 				Expect(err).ToNot(HaveOccurred(), "Error cleaning up NFD resources: %v", err)
 			}
 		})
@@ -126,5 +133,5 @@ func ReportOpenShiftVersionAndEnsureNFD(nfdInstance *operatorconfig.CustomConfig
 		glog.Error("Error writing an OpenShift version file: ", err)
 	}
 
-	nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel)
+	nfd.EnsureNFDIsInstalled(inittools.APIClient, nfdInstance, ocpVersion, gpuparams.GpuLogLevel, nfdConfig.InstallOperator)
 }
