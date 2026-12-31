@@ -875,16 +875,14 @@ globalThis.document = {
 };
 const decorated = element();
 decorated.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
-const bundle = {
-  tagName: "A",
-  hidden: true,
-  textContent: "View configuration for GPU Operator 26.3.1",
-  dataset: {publishedRunId: "456", publishedRunOperator: "gpu"},
-};
-const unpublishedBundle = {
-  ...bundle,
-  dataset: {...bundle.dataset, publishedRunId: "789"},
-};
+const bundle = element();
+const bundleRow = {hidden: true};
+bundle.dataset = {publishedRunId: "456", publishedRunOperator: "gpu"};
+bundle.closest = () => bundleRow;
+const unpublishedBundle = element();
+const unpublishedRow = {hidden: true};
+unpublishedBundle.dataset = {publishedRunId: "789", publishedRunOperator: "gpu"};
+unpublishedBundle.closest = () => unpublishedRow;
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function test() {
@@ -923,9 +921,8 @@ async function test() {
   await flush();
   if (otherOperator.children[0]?.children.length) throw new Error("expected no non-NNO link");
   assertLink(decorated, "runs/gpu/456/");
-  if (bundle.hidden || bundle.href !== "runs/gpu/456/") throw new Error("expected a visible bundle configuration link");
-  if (bundle.textContent !== "View configuration for GPU Operator 26.3.1") throw new Error("expected the bundle link to keep its version label");
-  if (!unpublishedBundle.hidden || unpublishedBundle.href) throw new Error("expected no link for the unpublished bundle");
+  assertLink(bundle, "runs/gpu/456/");
+  if (bundleRow.hidden || !unpublishedRow.hidden) throw new Error("expected only the published bundle row to show");
 
   publishedRuns = null;
   response = {status: 200, ok: true, json: async () => ({})};

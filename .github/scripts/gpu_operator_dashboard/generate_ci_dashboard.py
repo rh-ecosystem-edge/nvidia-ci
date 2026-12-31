@@ -14,7 +14,7 @@ from common.html_builders import build_history_bar, build_notes, build_toc, form
 from common.validation import has_valid_semantic_versions
 from operator_run_pages import must_gather
 from gpu_operator_dashboard.fetch_ci_data import (
-    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_ABORTED)
+    OCP_FULL_VERSION, GPU_OPERATOR_VERSION, DRIVER_BRANCH, STATUS_ABORTED, STATUS_FAILURE, STATUS_SUCCESS)
 
 
 DEFAULT_TITLE = "Test Matrix: NVIDIA GPU Operator on Red Hat OpenShift"
@@ -77,6 +77,16 @@ def published_run_attributes(prow_job_url: str, publication_builds: Optional[Set
     if publication_builds is not None:
         publication_builds.add(build.path)
     return f' data-published-run-id="{build.id}" data-published-run-operator="gpu"'
+
+
+def gpu_version_link(version: str, prow_job_url: str, status: str) -> str:
+    style = ""
+    if status == STATUS_SUCCESS:
+        style = ' class="success-link"'
+    elif status == STATUS_FAILURE:
+        style = ' class="failed-link"'
+        version += " (Failed)"
+    return f'<a href="{html.escape(prow_job_url, quote=True)}" target="_blank"{style}>{html.escape(version)}</a>'
 
 
 def generate_test_matrix(
@@ -222,10 +232,7 @@ def build_catalog_table_rows(
         gpu_links = []
         for r in sorted_results:
             run_attributes = published_run_attributes(r["prow_job_url"], publication_builds)
-            if r["final_status"] == "SUCCESS":
-                link = f'<a href="{r["prow_job_url"]}" target="_blank" class="success-link">{r[GPU_OPERATOR_VERSION]}</a>'
-            else:
-                link = f'<a href="{r["prow_job_url"]}" target="_blank" class="failed-link">{r[GPU_OPERATOR_VERSION]} (Failed)</a>'
+            link = gpu_version_link(r[GPU_OPERATOR_VERSION], r["prow_job_url"], r["final_status"])
             if run_attributes:
                 link = f"<span{run_attributes}>{link}</span>"
             gpu_links.append(link)
@@ -279,14 +286,16 @@ def build_bundle_info(
         if not attributes:
             continue
         version = bundle.get(GPU_OPERATOR_VERSION, "").removesuffix("(bundle)").strip()
-        version_label = f"GPU Operator {version}" if version and version != "master" else "GPU Operator bundle"
+        label = version if version and version != "master" else "bundle (version unavailable)"
+        version_link = gpu_version_link(label, bundle["prow_job_url"], bundle.get("test_status", "").upper())
+        context = format_job_timestamp(bundle["job_timestamp"])
         ocp_version = bundle.get(OCP_FULL_VERSION)
         if ocp_version:
-            version_label += f" on OpenShift {ocp_version}"
-        timestamp = format_job_timestamp(bundle["job_timestamp"])
+            context = f"OpenShift {ocp_version} · {context}"
         links.append(
-            f'<div><a class="bundle-configuration-link" hidden{attributes}>'
-            f'View configuration for {html.escape(version_label)} · {timestamp}</a></div>'
+            '<div class="bundle-configuration" data-published-run-row hidden>'
+            f'<span{attributes}>GPU Operator {version_link}</span>'
+            f'<small> · {html.escape(context)}</small></div>'
         )
     return history + "\n".join(links)
 
