@@ -915,11 +915,27 @@ class TestSiblingLink(TestCase):
             "pull-ci-rh-ecosystem-edge-nvidia-ci-main-4.22-stable-"
             "nvidia-gpu-operator-e2e-26-3-x-signed/42"
         ) + "/artifacts/gpu"
+        bundle_url = eligible_url.replace("26-3-x-signed/42", "master/44")
+        newest_bundle = bundle_url.replace("/44/", "/45/")
+        other_patch_bundle = bundle_url.replace("/44/", "/46/")
         ineligible_url = "https://storage.googleapis.com/example/older-result/43"
         ocp_data = {
             "4.14": {
                 "notes": [],
-                "bundle_tests": [],
+                "bundle_tests": [
+                    {
+                        OCP_FULL_VERSION: ocp_patch,
+                        GPU_OPERATOR_VERSION: "26.3.1(bundle)",
+                        "test_status": STATUS_SUCCESS,
+                        "job_timestamp": timestamp,
+                        "prow_job_url": url,
+                    }
+                    for ocp_patch, timestamp, url in (
+                        ("4.14.1", "300", bundle_url),
+                        ("4.14.1", "400", newest_bundle),
+                        ("4.14.2", "500", other_patch_bundle),
+                    )
+                ],
                 "release_tests": [
                     {
                         OCP_FULL_VERSION: "4.14.1",
@@ -936,12 +952,23 @@ class TestSiblingLink(TestCase):
             },
         }
 
-        html_result = generate_test_matrix(ocp_data)
+        publication_builds = set()
+        html_result = generate_test_matrix(ocp_data, publication_builds=publication_builds)
 
+        self.assertEqual(publication_builds, {
+            url.removeprefix(must_gather.PROW_URL).removesuffix("/artifacts/gpu")
+            for url in (eligible_url, bundle_url, newest_bundle, other_patch_bundle)
+        })
         self.assertIn('fetch("runs/index.json"', html_result)
         self.assertIn("showPublishedRunIndex();", html_result)
         self.assertIn("decoratePublishedRunLinks();", html_result)
         self.assertIn('data-published-run-id="42"', html_result)
+        self.assertIn(f"data-url='{bundle_url}'\n         onclick=", html_result)
+        self.assertIn(
+            '>26.3.1</a></span><span data-published-bundle-run-ids="45 44" data-published-run-operator="gpu"></span>',
+            html_result,
+        )
+        self.assertEqual(html_result.count('data-published-bundle-run-ids="'), 1)
         self.assertIn('data-published-run-operator="gpu"', html_result)
         self.assertEqual(html_result.count("data-published-run-id="), 1)
         self.assertIn('href="runs/" data-operator-runs-index hidden', html_result)

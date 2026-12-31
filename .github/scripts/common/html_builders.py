@@ -114,11 +114,17 @@ def build_notes(notes: List[str]) -> str:
     """
 
 
+def format_job_timestamp(timestamp: int | str) -> str:
+    return datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def build_history_bar(
     results: List[Dict[str, Any]],
     title: str,
     success_key: str = "test_status",
-    success_value: str = "SUCCESS"
+    success_value: str = "SUCCESS",
+    *,
+    date_label: str = "Last Job Date:",
 ) -> str:
     """
     Build a history bar showing test result squares (success/failure/aborted).
@@ -128,6 +134,7 @@ def build_history_bar(
         title: Title to display above the history bar
         success_key: Key in result dict to check for status
         success_value: Value that indicates success
+        date_label: Label for the most recent run date
 
     Returns:
         HTML string containing the history bar
@@ -141,9 +148,7 @@ def build_history_bar(
     )
 
     leftmost_result = sorted_results[0]
-    last_date = datetime.fromtimestamp(
-        int(leftmost_result.get("job_timestamp", 0)), timezone.utc
-    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+    last_date = format_job_timestamp(leftmost_result.get("job_timestamp", 0))
 
     history_html = f"""
   <div class="section-label">
@@ -151,7 +156,7 @@ def build_history_bar(
   </div>
   <div class="history-bar-inner history-bar-outer">
     <div style="margin-top: 5px;">
-      <strong>Last Job Date:</strong> {last_date}
+      <strong>{html.escape(date_label)}</strong> {last_date}
     </div>
     """
 
@@ -164,9 +169,7 @@ def build_history_bar(
         else:
             status_class = "history-aborted"
 
-        timestamp_str = datetime.fromtimestamp(
-            int(result.get("job_timestamp", 0)), timezone.utc
-        ).strftime("%Y-%m-%d %H:%M:%S UTC")
+        timestamp_str = format_job_timestamp(result.get("job_timestamp", 0))
 
         prow_url = result.get("prow_job_url", "#")
         history_html += f"""

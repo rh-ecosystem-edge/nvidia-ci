@@ -66,9 +66,11 @@ def render_run_page(run: dict, yamls: dict[str, str]) -> str:
             )
         )
 
+    title = must_gather.OPERATOR_TITLES[run["operator"]]
     content = render_template(
         "run_page.html",
         {
+            "__TITLE__": escape(title),
             "__STATUS_BADGE__": status_badge(run["result"]),
             "__JOB__": escape(run["job"]),
             "__PROW_URL__": escape(run["prow_url"], quote=True),
@@ -77,7 +79,7 @@ def render_run_page(run: dict, yamls: dict[str, str]) -> str:
         },
     )
     return render_page(
-        must_gather.OPERATOR_TITLES[run["operator"]],
+        title,
         content,
         "../../../",
         load_template("styles.css"),

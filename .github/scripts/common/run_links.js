@@ -27,29 +27,31 @@ function showPublishedRunIndex() {
   });
 }
 
-function addPublishedRunLink(parent, buildId, operator = "nno") {
-  const id = String(buildId ?? "");
+function addPublishedRunLink(parent, buildIds, operator = "nno", label = "View configuration") {
+  const ids = String(buildIds ?? "").split(" ").filter(id => /^[0-9]+$/.test(id));
   const configuredOperator = String(operator || "nno");
-  if (!/^[0-9]+$/.test(id)) return;
+  if (!ids.length) return;
   if (!["nno", "gpu"].includes(configuredOperator)) return;
   const container = document.createElement("span");
   parent.append(container);
   loadPublishedRuns().then(runs => {
-    const run = runs?.[id];
-    if (run?.operator !== configuredOperator) return;
+    const id = ids.find(id => runs?.[id]?.operator === configuredOperator);
+    if (!id) return;
     const link = document.createElement("a");
     link.href = `runs/${configuredOperator}/${id}/`;
-    link.textContent = "View configuration";
+    link.textContent = label;
     container.append(" · ", link);
   });
 }
 
 function decoratePublishedRunLinks() {
-  document.querySelectorAll("[data-published-run-id]").forEach(parent => {
+  document.querySelectorAll("[data-published-run-id], [data-published-bundle-run-ids]").forEach(parent => {
+    const bundleIds = parent.dataset.publishedBundleRunIds;
     addPublishedRunLink(
       parent,
-      parent.dataset.publishedRunId,
-      parent.dataset.publishedRunOperator || "nno"
+      bundleIds ?? parent.dataset.publishedRunId,
+      parent.dataset.publishedRunOperator || "nno",
+      bundleIds ? "View bundle configuration" : undefined
     );
   });
 }
