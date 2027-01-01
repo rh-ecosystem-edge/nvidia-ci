@@ -344,5 +344,31 @@
       "nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml",
       "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml"
     ]
+  },
+  "2138734486580367360": {
+    "build_id": "2138734486580367360",
+    "operator": "nno",
+    "job": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-doca2-nno-e2e/2138734486580367360",
+    "files": [
+      "nno-e2e/gpu-operator-e2e/cluster_policy.yaml",
+      "nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml",
+      "nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml",
+      "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml"
+    ]
+  },
+  "2138794964077776896": {
+    "build_id": "2138794964077776896",
+    "operator": "nno",
+    "job": "periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e",
+    "result": "SUCCESS",
+    "prow_url": "https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/periodic-ci-rh-ecosystem-edge-nvidia-ci-main-nno-4.21-nno-e2e/2138794964077776896",
+    "files": [
+      "nno-e2e/gpu-operator-e2e/cluster_policy.yaml",
+      "nno-e2e/gpu-operator-e2e/nodefeaturediscovery.yaml",
+      "nno-e2e/network-operator-e2e-precompiled/nic-cluster-policy.yaml",
+      "nno-e2e/network-operator-e2e-shared-device/nic-cluster-policy.yaml"
+    ]
   }
 }
