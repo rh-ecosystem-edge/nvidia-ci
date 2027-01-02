@@ -1,0 +1,35 @@
+apiVersion: mellanox.com/v1alpha1
+kind: NicClusterPolicy
+metadata:
+  name: nic-cluster-policy
+spec:
+  ofedDriver:
+    env:
+    - name: UNLOAD_STORAGE_MODULES
+      value: "true"
+    - name: RESTORE_DRIVER_ON_POD_TERMINATION
+      value: "true"
+    - name: CREATE_IFNAMES_UDEV
+      value: "true"
+    - name: ENTRYPOINT_DEBUG
+      value: "true"
+    forcePrecompiled: false
+    image: doca-driver
+    livenessProbe:
+      initialDelaySeconds: 30
+      periodSeconds: 30
+    readinessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 30
+    repository: nvcr.io/nvidia/mellanox
+    startupProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+    terminationGracePeriodSeconds: 300
+    upgradePolicy: '[redacted]'
+    version: doca3.5.0-26.07-0.7.7.0-1
+  rdmaSharedDevicePlugin:
+    config: '{"configList":[{"rdmaHcaMax":63,"resourceName":"rdma_shared_device_ib","selectors":{"ifNames":["[redacted]"]}},{"rdmaHcaMax":63,"resourceName":"rdma_shared_device_eth","selectors":{"ifNames":["[redacted]"]}}]}'
+    image: k8s-rdma-shared-dev-plugin
+    repository: nvcr.io/nvidia/mellanox
+    version: sha256:842b3816c66623cef061daf9d904c411085c525898e8b95777e531d77b3a7b4e
